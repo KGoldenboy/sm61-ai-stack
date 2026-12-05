@@ -1,0 +1,74 @@
+#!/usr/bin/env bash
+# Download models from models.lock. Direct/verify entries use Hugging Face;
+# search/derived entries print the manual step.
+# Usage: ./scripts/download-models.sh [--list] [--only PREFIX] [--dry-run]
+set -euo pipefail
+
+STACK_DIR="$(cd "$(dirname "$0")/.." && pwd)"
+LOCK="$STACK_DIR/models.lock"
+HOME_DIR="${HOME:?HOME is not set}"
+LIST=0
+ONLY=""
+DRY=0
+while [[ $# -gt 0 ]]; do
+  case "$1" in
+    --list) LIST=1; shift ;;
+    --only) ONLY="${2:?value required}"; shift 2 ;;
+    --only=*) ONLY="${1#*=}"; shift ;;
+    --dry-run) DRY=1; shift ;;
+    -h|--help) sed -n '2,5p' "$0"; exit 0 ;;
+    *) echo "unknown option: $1" >&2; exit 2 ;;
+  esac
+done
+
+python3 - "$LOCK" "$ONLY" <<'PY' > /tmp/sm61-models.tsv
+import json, sys
+lock, only = sys.argv[1], sys.argv[2]
+for m in json.load(open(lock))['models']:
+    if only and not m['role'].startswith(only):
+        continue
+    print('|'.join(str(m.get(k,'')).replace('|','/') for k in ('role','status','repo','file','dest','search','recipe')))
+PY
+
+if (( LIST )); then
+  column -t -s '|' /tmp/sm61-models.tsv
+  exit 0
+fi
+
+HF_CMD=""
+if command -v hf >/dev/null 2>&1; then HF_CMD="hf"; elif command -v huggingface-cli >/dev/null 2>&1; then HF_CMD="huggingface-cli"; fi
+
+while IFS='|' read -r role status repo file dest search recipe; do
+  [[ -n "$role" ]] || continue
+  case "$status" in
+    direct|verify)
+      local_dest="$HOME_DIR/$dest"
+      if [[ -e "$local_dest" ]]; then
+        echo "[skip] $role exists: $local_dest"; continue
+      fi
+      if [[ -z "$HF_CMD" || -z "$repo" || -z "$file" ]]; then
+        echo "[manual] $role -> $local_dest"; [[ -n "$search" ]] && echo "         $search"; continue
+      fi
+      mkdir -p "$(dirname "$local_dest")"
+      echo "[download] $role <- $repo/$file"
+      (( DRY )) && continue
+      if ! $HF_CMD download "$repo" "$file" --local-dir "$(dirname "$local_dest")"; then
+        echo "[warn] download failed; verify the exact file in https://huggingface.co/$repo/tree/main" >&2
+        continue
+      fi
+      [[ -e "$local_dest" ]] || {
+        found="$(find "$(dirname "$local_dest")" -type f -name "$(basename "$local_dest")" | head -n 1 || true)"
+        [[ -n "$found" ]] && mv "$found" "$local_dest"
+      }
+      ;;
+    search)
+      echo "[manual] $role -> $HOME_DIR/$dest"; [[ -n "$search" ]] && echo "         $search" ;;
+    derived)
+      echo "[derived] $role -> $HOME_DIR/$dest"; [[ -n "$recipe" ]] && echo "          $recipe" ;;
+    *)
+      echo "[skip] $role status=$status" ;;
+  esac
+done < /tmp/sm61-models.tsv
+
+rm -f /tmp/sm61-models.tsv
+echo "[download] done (manual/derived entries above)"

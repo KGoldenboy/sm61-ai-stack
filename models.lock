@@ -1,0 +1,497 @@
+{
+  "version": 1,
+  "note": "status=direct|verify|search|derived; dest is relative to $HOME",
+  "models": [
+    {
+      "role": "llama/spark",
+      "dest": "apps/koboldcpp/models/Spark-X2.6-4B-abliterated-Q4_K_M.gguf",
+      "status": "verify",
+      "repo": "FrostWolfAI/Spark-X2.6-4B-abliterated-GGUF",
+      "file": "Spark-X2.6-4B-abliterated-Q4_K_M.gguf"
+    },
+    {
+      "role": "llama/spark-draft",
+      "dest": "apps/koboldcpp/models/Spark-X2.6-4B-DSpark.gguf",
+      "status": "verify",
+      "repo": "XHToken/Spark-X2.6-4B-DSpark-GGUF",
+      "file": "Spark-X2.6-4B-DSpark.gguf"
+    },
+    {
+      "role": "llama/minicpm5",
+      "dest": "apps/koboldcpp/models/MiniCPM5-2B-heretic-abliterated-Q6_K.gguf",
+      "status": "verify",
+      "repo": "mradermacher/MiniCPM5-2B-heretic-abliterated-GGUF",
+      "file": "MiniCPM5-2B-heretic-abliterated-Q6_K.gguf"
+    },
+    {
+      "role": "llama/minicpm5-draft",
+      "dest": "apps/koboldcpp/models/MiniCPM5-2B-DSpark-Q8_0.gguf",
+      "status": "verify",
+      "repo": "aj9o9/MiniCPM5-2B-DSpark-GGUF",
+      "file": "MiniCPM5-2B-DSpark-Q8_0.gguf"
+    },
+    {
+      "role": "llama/lfm25",
+      "dest": "apps/koboldcpp/models/lfm25-8b-abliterated-Q4_K_M.gguf",
+      "status": "verify",
+      "repo": "DuoNeural/LFM2.5-8B-A1B-Abliterated-GGUF",
+      "file": "lfm25-8b-abliterated-Q4_K_M.gguf"
+    },
+    {
+      "role": "llama/nemotron",
+      "dest": "apps/koboldcpp/models/Nemotron-3.5-Bolt-E4B-Heretic-UD-Q4_K_XL.gguf",
+      "status": "verify",
+      "repo": "grumd0/Nemotron-3.5-Bolt-E4B-Heretic-GGUF",
+      "file": "Nemotron-3.5-Bolt-E4B-Heretic-UD-Q4_K_XL.gguf"
+    },
+    {
+      "role": "llama/nemotron-draft",
+      "dest": "apps/koboldcpp/models/Nemotron-3.5-Bolt-E4B-DFlash-Q8_0.gguf",
+      "status": "derived",
+      "base_repo": "nvidia/NVIDIA-Nemotron-3.5-Bolt-E4B-4GB-DFlash",
+      "base_file": "Nemotron-3.5-Bolt-E4B-DFlash-BF16.gguf",
+      "recipe": "llama-quantize BF16.gguf Q8_0"
+    },
+    {
+      "role": "llama/ministral3",
+      "dest": "apps/koboldcpp/models/Ministral-3-8B-Uncensored.i1-Q4_K_M.gguf",
+      "status": "verify",
+      "repo": "mradermacher/Ministral-3-8B-Uncensored-i1-GGUF",
+      "file": "Ministral-3-8B-Uncensored.i1-Q4_K_M.gguf"
+    },
+    {
+      "role": "llama/aion",
+      "dest": "apps/koboldcpp/models/Aion-1.0-Instruct-2.3B-Uncensored-AD-Q6_K.gguf",
+      "status": "verify",
+      "repo": "AtomicChat/Aion-1.0-Instruct-2.3B-Uncensored-GGUF",
+      "file": "Aion-1.0-Instruct-2.3B-Uncensored-AD-Q6_K.gguf"
+    },
+    {
+      "role": "llama/ornith",
+      "dest": "apps/koboldcpp/models/Ornith-1.5-9B-uncensored.i1-IQ4_XS.gguf",
+      "status": "verify",
+      "repo": "mradermacher/Ornith-1.5-9B-uncensored-GGUF",
+      "file": "Ornith-1.5-9B-uncensored.i1-IQ4_XS.gguf"
+    },
+    {
+      "role": "llama/ornith-draft",
+      "dest": "apps/koboldcpp/models/Ornith-1.5-9B-DFlash-Q4_K_M.gguf",
+      "status": "derived",
+      "base_repo": "aminya/Ornith-1.5-9B-DFlash-GGUF",
+      "recipe": "quantize the DFlash BF16 to Q4_K_M"
+    },
+    {
+      "role": "llama/ornith-mmproj",
+      "dest": "apps/koboldcpp/models/Ornith-1.5-9B-uncensored.mmproj-Q8_0.gguf",
+      "status": "verify",
+      "repo": "mradermacher/Ornith-1.5-9B-uncensored-GGUF",
+      "file": "Ornith-1.5-9B-uncensored.mmproj-Q8_0.gguf"
+    },
+    {
+      "role": "llama/twil",
+      "dest": "apps/koboldcpp/models/TwIL-8B-Q4_K_M-verbose-heretic.gguf",
+      "status": "verify",
+      "repo": "Neppkun/TwIL-8B-GGUF-Heretic",
+      "file": "TwIL-8B-Q4_K_M-verbose-heretic.gguf"
+    },
+    {
+      "role": "llama/twil-lora",
+      "dest": "apps/koboldcpp/models/TwIL-8B-harbor-hermes-lora-F16.gguf",
+      "status": "search",
+      "search": "https://huggingface.co/models?search=TwIL-8B-harbor-hermes-lora"
+    },
+    {
+      "role": "llama/voltron",
+      "dest": "apps/koboldcpp/models/Voltron-1.1-Mini-Uncensored-AD-Q6_K.gguf",
+      "status": "verify",
+      "repo": "AtomicChat/Voltron-1.1-Mini-Uncensored-GGUF",
+      "file": "Voltron-1.1-Mini-Uncensored-AD-Q6_K.gguf"
+    },
+    {
+      "role": "llama/lfm3",
+      "dest": "apps/koboldcpp/models/LFM3-1.7B-Uncensored-AD-Q6_K.gguf",
+      "status": "verify",
+      "repo": "AtomicChat/LFM3-1.7B-Uncensored-GGUF",
+      "file": "LFM3-1.7B-Uncensored-AD-Q6_K.gguf"
+    },
+    {
+      "role": "kindi/bonsai",
+      "dest": "apps/koboldcpp/models/Ternary-Bonsai-2.5-27B-Uncensored-PTQ1_0.gguf",
+      "status": "verify",
+      "repo": "prism-ml/Ternary-Bonsai-2.5-27B-GGUF",
+      "file": "Ternary-Bonsai-2.5-27B-Uncensored-PTQ1_0.gguf"
+    },
+    {
+      "role": "kindi/gemma",
+      "dest": "apps/koboldcpp/models/gemma-4-12B-it-QUASAR-Q4_0.gguf",
+      "status": "verify",
+      "repo": "QUASAR-QAT/gemma-4-12B-it-QUASAR-Q4_0-GGUF",
+      "file": "gemma-4-12B-it-QUASAR-Q4_0.gguf"
+    },
+    {
+      "role": "kindi/aurum",
+      "dest": "apps/koboldcpp/models/Aurum-2B-Q8_0.gguf",
+      "status": "search",
+      "search": "https://huggingface.co/models?search=Aurum-2B-GGUF"
+    },
+    {
+      "role": "kindi/aurum-uncensored",
+      "dest": "apps/koboldcpp/models/Aurum-2B-Uncensored.i1-Q6_K.gguf",
+      "status": "search",
+      "search": "https://huggingface.co/models?search=Aurum-2B-Uncensored-i1-GGUF"
+    },
+    {
+      "role": "kindi/voltron",
+      "dest": "apps/koboldcpp/models/voltron-1-mini-abliterated.Q4_K_M.gguf",
+      "status": "verify",
+      "repo": "mradermacher/voltron-1-mini-abliterated-GGUF",
+      "file": "voltron-1-mini-abliterated.Q4_K_M.gguf"
+    },
+    {
+      "role": "kindi/lfm3",
+      "dest": "apps/koboldcpp/models/LFM3-1.7B-Uncensored-Peymandc-V2.Q8_0.gguf",
+      "status": "verify",
+      "repo": "Peymandc/LFM3-1.7B-Uncensored-Peymandc-V2-GGUF",
+      "file": "LFM3-1.7B-Uncensored-Peymandc-V2.Q8_0.gguf"
+    },
+    {
+      "role": "kindi/zero-cool",
+      "dest": "apps/koboldcpp/models/Zero-Cool-Mini-IQ2_M.gguf",
+      "status": "verify",
+      "repo": "freakyskittle/Zero-Cool-Mini-GGUF",
+      "file": "Zero-Cool-Mini-IQ2_M.gguf"
+    },
+    {
+      "role": "kindi/lightning",
+      "dest": ".kindi/models/Ternary-Nemotron-3.5-Lightning-30B-A3B-GGUF.gguf",
+      "status": "direct",
+      "repo": "boro64/Ternary-Nemotron-3.5-Lightning-30B-A3B-GGUF",
+      "file": "Ternary-Nemotron-3.5-Lightning-30B-A3B-GGUF.gguf"
+    },
+    {
+      "role": "qwen4/main",
+      "dest": "apps/qwen4-nvme/obliteratus/qwen4-obliteratus-trunk40.gguf",
+      "status": "verify",
+      "repo": "dmognie/Qwen4-35B-A3B-OBLITERATED-GGUF",
+      "file": "qwen4-obliteratus-trunk40.gguf"
+    },
+    {
+      "role": "qwen4/ple",
+      "dest": "apps/qwen4-nvme/qwen4-engram-ple-iq4.gguf",
+      "status": "verify",
+      "repo": "dmognie/Qwen4-35B-A3B-OBLITERATED-GGUF",
+      "file": "qwen4-engram-ple-iq4.gguf"
+    },
+    {
+      "role": "qwen4/pack",
+      "dest": "apps/qwen4-nvme/obliteratus/pack-trunk40",
+      "status": "derived",
+      "recipe": "python terminal/tools/iq_pack.py --gguf qwen4-obliteratus-trunk40.gguf --out pack-trunk40"
+    },
+    {
+      "role": "qwen4/expert-profile",
+      "dest": "apps/qwen4-nvme/obliteratus/expert-profile.bin",
+      "status": "derived",
+      "recipe": "python terminal/tools/make_profile.py --n-layer 40 --out expert-profile.bin"
+    },
+    {
+      "role": "qwen4/poly-profile",
+      "dest": "apps/qwen4-nvme/obliteratus/poly-expert-profile.bin",
+      "status": "derived",
+      "recipe": "generated by the PolyStrata run"
+    },
+    {
+      "role": "qwen4/mtp",
+      "dest": "apps/qwen4-nvme/mtp-rt-q4",
+      "status": "derived",
+      "recipe": "python terminal/tools/mtp_pack.py --src <mtp-bf16> --experts q4_0 --out mtp-rt-q4"
+    },
+    {
+      "role": "qwen4/dflash2",
+      "dest": "apps/qwen4-nvme/dflash2-qwen4",
+      "status": "derived",
+      "recipe": "python terminal/tools/dflash2_pack.py <model.safetensors> <config.json> dflash2-qwen4 --q4_0"
+    },
+    {
+      "role": "tti/twinflow",
+      "dest": "apps/TTI/models/diffusion/TwinFlow_Z_Image_Turbo_exp-Q5_0.gguf",
+      "status": "verify",
+      "repo": "inclusionAI/TwinFlow-Z-Image-Turbo",
+      "file": "TwinFlow_Z_Image_Turbo_exp-Q5_0.gguf"
+    },
+    {
+      "role": "tti/z-image",
+      "dest": "apps/TTI/models/diffusion/z_image_turbo-Q4_K.gguf",
+      "status": "verify",
+      "repo": "leejet/Z-Image-Turbo-GGUF",
+      "file": "z_image_turbo-Q4_K.gguf"
+    },
+    {
+      "role": "tti/qwen-image",
+      "dest": "apps/TTI/models/diffusion/Qwen-Image-2.1-Turbo-AD-Q4_K.gguf",
+      "status": "verify",
+      "repo": "AtomicChat/Qwen-Image-2.1-Turbo-Uncensored-GGUF",
+      "file": "Qwen-Image-2.1-Turbo-AD-Q4_K.gguf"
+    },
+    {
+      "role": "tti/flux3",
+      "dest": "apps/TTI/models/diffusion/FLUX-3-Image-Klein-AD-Q4_K.gguf",
+      "status": "verify",
+      "repo": "leejet/flux-3-image-klein-GGUF",
+      "file": "FLUX-3-Image-Klein-AD-Q4_K.gguf"
+    },
+    {
+      "role": "tti/flux2",
+      "dest": "apps/TTI/models/diffusion/flux-2-klein-4b-Q5_K_M.gguf",
+      "status": "verify",
+      "repo": "leejet/FLUX.2-klein-4B-GGUF",
+      "file": "flux-2-klein-4b-Q5_K_M.gguf"
+    },
+    {
+      "role": "tti/anima",
+      "dest": "apps/TTI/models/diffusion/anima-turbo-v1.2b-Q8_0.gguf",
+      "status": "verify",
+      "repo": "EternalDragon/Anima-Turbo-V1.2b-GGUF",
+      "file": "anima-turbo-v1.2b-Q8_0.gguf"
+    },
+    {
+      "role": "tti/bigasp",
+      "dest": "apps/TTI/models/checkpoints/bigaspv25-20250716.safetensors",
+      "status": "search",
+      "search": "https://huggingface.co/models?search=bigaspv25"
+    },
+    {
+      "role": "tti/controlnet",
+      "dest": "apps/TTI/models/controlnet/Z-Image-Turbo-Fun-Controlnet-Union-2.1-lite-2602-8steps.safetensors",
+      "status": "verify",
+      "repo": "alibaba-pai/Z-Image-Turbo-Fun-Controlnet-Union-2.1",
+      "file": "Z-Image-Turbo-Fun-Controlnet-Union-2.1-lite-2602-8steps.safetensors"
+    },
+    {
+      "role": "tti/qwen3-4b",
+      "dest": "apps/TTI/models/llm/Qwen3-4B-Instruct-2507-Q4_K_M.gguf",
+      "status": "search",
+      "search": "https://huggingface.co/models?search=Qwen3-4B-Instruct-2507-GGUF"
+    },
+    {
+      "role": "tti/qwen3-vl-4b",
+      "dest": "apps/TTI/models/llm/Qwen3-VL-4B-Instruct-Uncensored-AD-Q4_K.gguf",
+      "status": "search",
+      "search": "https://huggingface.co/models?search=Qwen3-VL-4B-Instruct-Uncensored-GGUF"
+    },
+    {
+      "role": "tti/qwen3-06b",
+      "dest": "apps/TTI/models/llm/Qwen3-0.6B-Base.Q8_0.gguf",
+      "status": "search",
+      "search": "https://huggingface.co/models?search=Qwen3-0.6B-Base-GGUF"
+    },
+    {
+      "role": "tti/qwen-image-vae",
+      "dest": "apps/TTI/qwen_image_2.1_vae_bf16.safetensors",
+      "status": "verify",
+      "repo": "Comfy-Org/Qwen-Image-2.1",
+      "file": "qwen_image_2.1_vae_bf16.safetensors"
+    },
+    {
+      "role": "tti/flux1-vae",
+      "dest": "apps/TTI/models/vae/flux1_ae.safetensors",
+      "status": "direct",
+      "repo": "black-forest-labs/FLUX.1-dev",
+      "file": "ae.safetensors"
+    },
+    {
+      "role": "tti/flux2-vae",
+      "dest": "apps/TTI/models/vae/flux2_small_decoder.safetensors",
+      "status": "verify",
+      "repo": "black-forest-labs/FLUX.2-dev",
+      "file": "flux2_small_decoder.safetensors"
+    },
+    {
+      "role": "tti/taef1",
+      "dest": "apps/TTI/models/vae/taef1.safetensors",
+      "status": "direct",
+      "repo": "madebyollin/taef1",
+      "file": "taef1.safetensors"
+    },
+    {
+      "role": "tti/taef2",
+      "dest": "apps/TTI/models/vae/taef2.safetensors",
+      "status": "direct",
+      "repo": "madebyollin/taef2",
+      "file": "taef2.safetensors"
+    },
+    {
+      "role": "tti/taeqi21",
+      "dest": "apps/TTI/models/vae/taeqi2_1.safetensors",
+      "status": "direct",
+      "repo": "madebyollin/taeqi2_1",
+      "file": "taeqi2_1.safetensors"
+    },
+    {
+      "role": "tti/taew21",
+      "dest": "apps/TTI/models/vae/taew2_1.safetensors",
+      "status": "direct",
+      "repo": "madebyollin/taew2_1",
+      "file": "taew2_1.safetensors"
+    },
+    {
+      "role": "tti/taesdxl",
+      "dest": "apps/TTI/models/vae/taesdxl.safetensors",
+      "status": "direct",
+      "repo": "madebyollin/taesdxl",
+      "file": "taesdxl.safetensors"
+    },
+    {
+      "role": "tti/realesrgan",
+      "dest": "apps/TTI/models/upscale/RealESRGAN_x4plus.pth",
+      "status": "verify",
+      "repo": "xinntao/Real-ESRGAN",
+      "file": "RealESRGAN_x4plus.pth"
+    },
+    {
+      "role": "tti/dmd2",
+      "dest": "apps/TTI/models/lora/sdxl/dmd2_sdxl_4step_lora_fp16.safetensors",
+      "status": "verify",
+      "repo": "tianweiy/DMD2",
+      "file": "dmd2_sdxl_4step_lora_fp16.safetensors"
+    },
+    {
+      "role": "tti/zitnsfw",
+      "dest": "apps/TTI/models/lora/ZITnsfwLoRA.safetensors",
+      "status": "verify",
+      "repo": "Amberamberamber/ZITnsfwLoRAv3",
+      "file": "ZITnsfwLoRA.safetensors"
+    },
+    {
+      "role": "ttv/fastwan",
+      "dest": "apps/TTI/models/diffusion/FastWan2.2-TI2V-5B-q6_k.gguf",
+      "status": "verify",
+      "repo": "Green-Sky/FastWan2.2-TI2V-5B-FullAttn-GGUF",
+      "file": "FastWan2.2-TI2V-5B-q6_k.gguf"
+    },
+    {
+      "role": "ttv/umt5",
+      "dest": "apps/TTI/models/llm/nsfw_wan_umt5-xxl-Q4_K.gguf",
+      "status": "verify",
+      "repo": "NSFW-API/NSFW-Wan-UMT5-XXL",
+      "file": "nsfw_wan_umt5-xxl-Q4_K.gguf"
+    },
+    {
+      "role": "ttv/wan22-vae",
+      "dest": "apps/TTI/models/vae/wan2.2_vae.safetensors",
+      "status": "verify",
+      "repo": "Wan-AI/Wan2.2",
+      "file": "wan2.2_vae.safetensors"
+    },
+    {
+      "role": "ttv/wan21-vae",
+      "dest": "apps/TTI/models/vae/wan_2.1_vae.safetensors",
+      "status": "verify",
+      "repo": "Wan-AI/Wan2.1",
+      "file": "wan_2.1_vae.safetensors"
+    },
+    {
+      "role": "ttv/vace",
+      "dest": "apps/TTI/models/diffusion/wan2.1-v3-vace-1.3b-q8_0.gguf",
+      "status": "verify",
+      "repo": "Comfy-Org/Wan_2.1_ComfyUI_repackaged",
+      "file": "wan2.1-v3-vace-1.3b-q8_0.gguf"
+    },
+    {
+      "role": "ttv/vace-fast",
+      "dest": "apps/TTI/models/diffusion/Wan2.1_T2V_1.3B_SelfForcing_DMD_VACE-Q6_K.gguf",
+      "status": "verify",
+      "repo": "lym00/Wan2.1_T2V_1.3B_SelfForcing_VACE-GGUF",
+      "file": "Wan2.1_T2V_1.3B_SelfForcing_DMD_VACE-Q6_K.gguf"
+    },
+    {
+      "role": "ttv/wan-fun",
+      "dest": "apps/TTI/models/diffusion/wan2.1-fun-inpaint-1.3b-q8_0.gguf",
+      "status": "verify",
+      "repo": "alibaba-pai/Wan2.1-Fun-1.3B-InP",
+      "file": "wan2.1-fun-inpaint-1.3b-q8_0.gguf"
+    },
+    {
+      "role": "ttv/selfforcing-lora",
+      "dest": "apps/TTI/models/lora/wan21/Wan2.1_T2V_1.3B_SelfForcing_DMD-FP16-LoRA-Rank32.safetensors",
+      "status": "search",
+      "search": "https://huggingface.co/models?search=Wan2.1-T2V-1.3B-SelfForcing-LoRA"
+    },
+    {
+      "role": "ttv/causvid-lora",
+      "dest": "apps/TTI/models/lora/wan21/Wan_1.3B_CausVid_LoRA_misubi_DiffusersConversion.safetensors",
+      "status": "search",
+      "search": "https://huggingface.co/models?search=Wan-1.3B-CausVid-LoRA"
+    },
+    {
+      "role": "ttv/relayvsr",
+      "dest": "apps/TTI/models/upscale/relayvsr_x2_lightx2v_int8_convrot.safetensors",
+      "status": "verify",
+      "repo": "Comfy-Org/RelayVSR",
+      "file": "relayvsr_x2_lightx2v_int8_convrot.safetensors"
+    },
+    {
+      "role": "tti/qwen-image-base",
+      "dest": "apps/TTI/qwen-image-2.1-Q4_K_M.gguf",
+      "status": "search",
+      "search": "https://huggingface.co/models?search=Qwen-Image-2.1-GGUF"
+    },
+    {
+      "role": "tti/pup",
+      "dest": "apps/TTI/models/llm/FLUX-3-Image-Klein-pup-Uncensored-AD-IQ4_XS.gguf",
+      "status": "search",
+      "search": "https://huggingface.co/models?search=FLUX-3-Image-Klein-pup-Uncensored"
+    },
+    {
+      "role": "tti/pup-mmproj",
+      "dest": "apps/TTI/models/llm/mmproj-FLUX-3-Image-Klein-pup-Uncensored-F16.gguf",
+      "status": "search",
+      "search": "https://huggingface.co/models?search=FLUX-3-Image-Klein-pup-Uncensored-mmproj"
+    },
+    {
+      "role": "tti/qwen-image-te",
+      "dest": "apps/TTI/models/llm/Qwen-Image-2.1-Turbo-Uncensored-AD-Q4_K.gguf",
+      "status": "search",
+      "search": "https://huggingface.co/models?search=Qwen-Image-2.1-Turbo-Uncensored-GGUF"
+    },
+    {
+      "role": "tti/qwen-image-mmproj",
+      "dest": "apps/TTI/models/llm/mmproj-Qwen-Image-2.1-Turbo-Uncensored-BF16.gguf",
+      "status": "search",
+      "search": "https://huggingface.co/models?search=Qwen-Image-2.1-Turbo-Uncensored-mmproj"
+    },
+    {
+      "role": "tti/flux2-te",
+      "dest": "apps/TTI/models/llm/flux2-klein-4b-uncensored-q4_k_m.gguf",
+      "status": "search",
+      "search": "https://huggingface.co/models?search=flux2-klein-4b-uncensored"
+    },
+    {
+      "role": "tti/taew22",
+      "dest": "apps/TTI/models/vae/taew2_2.safetensors",
+      "status": "direct",
+      "repo": "madebyollin/taew2_2",
+      "file": "taew2_2.safetensors"
+    },
+    {
+      "role": "tti/flux3-vae",
+      "dest": "apps/TTI/models/vae/flux3_ae.safetensors",
+      "status": "verify",
+      "repo": "black-forest-labs/flux-3-image-klein",
+      "file": "flux3_ae.safetensors"
+    },
+    {
+      "role": "tti/relayvsr-flash",
+      "dest": "apps/TTI/models/upscale/relayvsr_flash_vae_x2_fp32.safetensors",
+      "status": "verify",
+      "repo": "Comfy-Org/RelayVSR",
+      "file": "relayvsr_flash_vae_x2_fp32.safetensors"
+    },
+    {
+      "role": "ttv/clip-vision",
+      "dest": "apps/TTI/models/clip_vision/clip_vision_h.safetensors",
+      "status": "search",
+      "search": "https://huggingface.co/models?search=clip_vision_h.safetensors"
+    }
+  ]
+}

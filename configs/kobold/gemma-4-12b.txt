@@ -1,0 +1,15 @@
+# gemma-4-12B-it-QUASAR Q4_0 (6.5 GiB) -- 100 % GPU sur la GTX 1080 (8 Go).
+# Mesuré : 23,1 tok/s decode, 215 tok/s prefill, 6997 MiB de VRAM à 16K de contexte.
+# Flash Attention ON + KV q4_0 obligatoires : sans FA le V q4_0 est refusé, et 16K ne tient plus.
+--model models/gemma-4-12B-it-QUASAR-Q4_0.gguf
+--flashattention
+--contextsize 16384
+--batchsize 128
+--ubatchsize 64
+--threads 4
+--quantkv q4_0
+--multiuser 4
+--parallelrequests 1
+--port 5001
+--host 127.0.0.1
+--launch

@@ -1,0 +1,121 @@
+# Models — current setup
+
+No model weights are stored in this repository. Links point to upstream
+Hugging Face repositories; the exact quant may be a local conversion.
+
+Legend:
+
+- **direct** — exact upstream file is known/used.
+- **verify** — repo is known; confirm the exact file name before downloading.
+- **derived** — produced locally from a base model with the command shown.
+- **search** — public source not yet pinned; use the HF search link.
+
+> Some models are uncensored/NSFW. Keep that in mind before making the
+> repository public or sharing the model list.
+
+## LLM — `llama-server` profiles
+
+| Profile | Local file | Source | Status |
+|---|---|---|---|
+| `spark` | `Spark-X2.6-4B-abliterated-Q4_K_M.gguf` | [FrostWolfAI/Spark-X2.6-4B-abliterated-GGUF](https://huggingface.co/FrostWolfAI/Spark-X2.6-4B-abliterated-GGUF) | verify |
+| `spark` drafter | `Spark-X2.6-4B-DSpark.gguf` | [XHToken/Spark-X2.6-4B-DSpark-GGUF](https://huggingface.co/XHToken/Spark-X2.6-4B-DSpark-GGUF) | verify |
+| `minicpm5` | `MiniCPM5-2B-heretic-abliterated-Q6_K.gguf` | [mradermacher/MiniCPM5-2B-heretic-abliterated-GGUF](https://huggingface.co/mradermacher/MiniCPM5-2B-heretic-abliterated-GGUF) | verify |
+| `minicpm5` drafter | `MiniCPM5-2B-DSpark-Q8_0.gguf` | [aj9o9/MiniCPM5-2B-DSpark-GGUF](https://huggingface.co/aj9o9/MiniCPM5-2B-DSpark-GGUF) | verify |
+| `lfm25` | `lfm25-8b-abliterated-Q4_K_M.gguf` | [DuoNeural/LFM2.5-8B-A1B-Abliterated-GGUF](https://huggingface.co/DuoNeural/LFM2.5-8B-A1B-Abliterated-GGUF) | verify |
+| `nemotron-bolt` | `Nemotron-3.5-Bolt-E4B-Heretic-UD-Q4_K_XL.gguf` | [grumd0/Nemotron-3.5-Bolt-E4B-Heretic-GGUF](https://huggingface.co/grumd0/Nemotron-3.5-Bolt-E4B-Heretic-GGUF) | verify |
+| `nemotron-bolt` drafter | `Nemotron-3.5-Bolt-E4B-DFlash-Q8_0.gguf` | [nvidia/NVIDIA-Nemotron-3.5-Bolt-E4B-4GB-DFlash](https://huggingface.co/nvidia/NVIDIA-Nemotron-3.5-Bolt-E4B-4GB-DFlash) → Q8_0 | derived |
+| `ministral3` | `Ministral-3-8B-Uncensored.i1-Q4_K_M.gguf` | [mradermacher/Ministral-3-8B-Uncensored-i1-GGUF](https://huggingface.co/mradermacher/Ministral-3-8B-Uncensored-i1-GGUF) | verify |
+| `aion` | `Aion-1.0-Instruct-2.3B-Uncensored-AD-Q6_K.gguf` | [AtomicChat/Aion-1.0-Instruct-2.3B-Uncensored-GGUF](https://huggingface.co/AtomicChat/Aion-1.0-Instruct-2.3B-Uncensored-GGUF) | verify |
+| `ornith` / `ornith-vl` | `Ornith-1.5-9B-uncensored.i1-IQ4_XS.gguf` | [mradermacher/Ornith-1.5-9B-uncensored-GGUF](https://huggingface.co/mradermacher/Ornith-1.5-9B-uncensored-GGUF) | verify |
+| `ornith` / `ornith-vl` drafter | `Ornith-1.5-9B-DFlash-Q4_K_M.gguf` | [aminya/Ornith-1.5-9B-DFlash-GGUF](https://huggingface.co/aminya/Ornith-1.5-9B-DFlash-GGUF) → Q4_K_M | derived |
+| `ornith-vl` mmproj | `Ornith-1.5-9B-uncensored.mmproj-Q8_0.gguf` | same Ornith repo as the main model | verify |
+| `twil` / `twil-hermes` | `TwIL-8B-Q4_K_M-verbose-heretic.gguf` | [Neppkun/TwIL-8B-GGUF-Heretic](https://huggingface.co/Neppkun/TwIL-8B-GGUF-Heretic) | verify |
+| `twil-hermes` LoRA | `TwIL-8B-harbor-hermes-lora-F16.gguf` | [HF search](https://huggingface.co/models?search=TwIL-8B-harbor-hermes-lora) | verify |
+| `voltron-1.1` | `Voltron-1.1-Mini-Uncensored-AD-Q6_K.gguf` | [AtomicChat/Voltron-1.1-Mini-Uncensored-GGUF](https://huggingface.co/AtomicChat/Voltron-1.1-Mini-Uncensored-GGUF) | verify |
+| `lfm3-atomic` | `LFM3-1.7B-Uncensored-AD-Q6_K.gguf` | [AtomicChat/LFM3-1.7B-Uncensored-GGUF](https://huggingface.co/AtomicChat/LFM3-1.7B-Uncensored-GGUF) | verify |
+
+## LLM — Kindi
+
+Kindi models are converted to packs with:
+
+```bash
+python -m kindi convert <model.gguf> --out ~/.kindi/packs/<id>
+```
+
+| ID | Local file | Source | Status |
+|---|---|---|---|
+| `bonsai` | `Ternary-Bonsai-2.5-27B-Uncensored-PTQ1_0.gguf` | [prism-ml/Ternary-Bonsai-2.5-27B-GGUF](https://huggingface.co/prism-ml/Ternary-Bonsai-2.5-27B-GGUF) | verify (uncensored variant) |
+| `gemma-quasar` | `gemma-4-12B-it-QUASAR-Q4_0.gguf` | [QUASAR-QAT/gemma-4-12B-it-QUASAR-Q4_0-GGUF](https://huggingface.co/QUASAR-QAT/gemma-4-12B-it-QUASAR-Q4_0-GGUF) | verify |
+| `aurum` | `Aurum-2B-Q8_0.gguf` | [HF search](https://huggingface.co/models?search=Aurum-2B-GGUF) | verify |
+| `aurum-uncensored-q6` | `Aurum-2B-Uncensored.i1-Q6_K.gguf` | [HF search](https://huggingface.co/models?search=Aurum-2B-Uncensored-i1-GGUF) | verify |
+| `voltron` | `voltron-1-mini-abliterated.Q4_K_M.gguf` | [mradermacher/voltron-1-mini-abliterated-GGUF](https://huggingface.co/mradermacher/voltron-1-mini-abliterated-GGUF) | verify |
+| `lfm3` | `LFM3-1.7B-Uncensored-Peymandc-V2.Q8_0.gguf` | [Peymandc/LFM3-1.7B-Uncensored-Peymandc-V2-GGUF](https://huggingface.co/Peymandc/LFM3-1.7B-Uncensored-Peymandc-V2-GGUF) | verify |
+| `zero-cool-iq2m` | `Zero-Cool-Mini-IQ2_M.gguf` | [freakyskittle/Zero-Cool-Mini-GGUF](https://huggingface.co/freakyskittle/Zero-Cool-Mini-GGUF) | verify |
+| `lightning` | `Ternary-Nemotron-3.5-Lightning-30B-A3B-GGUF.gguf` | [boro64/Ternary-Nemotron-3.5-Lightning-30B-A3B-GGUF](https://huggingface.co/boro64/Ternary-Nemotron-3.5-Lightning-30B-A3B-GGUF) | direct |
+
+## Qwen4 — Strata / PolyStrata
+
+| Artifact | Local path | Source | Status |
+|---|---|---|---|
+| Main GGUF | `qwen4-nvme/obliteratus/qwen4-obliteratus-trunk40.gguf` | [dmognie/Qwen4-35B-A3B-OBLITERATED-GGUF](https://huggingface.co/dmognie/Qwen4-35B-A3B-OBLITERATED-GGUF) | verify |
+| PLE | `qwen4-nvme/qwen4-engram-ple-iq4.gguf` | same Qwen4 repo (or its PLE artifact) | verify |
+| Pack | `qwen4-nvme/obliteratus/pack-trunk40/` | derived: `terminal/tools/iq_pack.py` | derived |
+| Expert profile | `qwen4-nvme/obliteratus/expert-profile.bin` | derived: `terminal/tools/make_profile.py --n-layer 40` | derived |
+| Poly profile | `qwen4-nvme/obliteratus/poly-expert-profile.bin` | derived from the PolyStrata run | derived |
+| MTP | `qwen4-nvme/mtp-rt-q4/` | `terminal/tools/mtp_pack.py` (or upstream MTP fetch) | derived |
+| DFlash2 | `qwen4-nvme/dflash2-qwen4/` | `terminal/tools/dflash2_pack.py` | derived |
+
+Optional second Qwen4 source: [Chungulus/Qwen4-35B-A3B-Uncensored-IQ4_XS-GGUF](https://huggingface.co/Chungulus/Qwen4-35B-A3B-Uncensored-IQ4_XS-GGUF).
+
+## TTI — `sd.cpp`
+
+| Role | Local file | Source | Status |
+|---|---|---|---|
+| TwinFlow | `diffusion/TwinFlow_Z_Image_Turbo_exp-Q5_0.gguf` | [inclusionAI/TwinFlow-Z-Image-Turbo](https://huggingface.co/inclusionAI/TwinFlow-Z-Image-Turbo) | verify |
+| Z-Image Turbo | `diffusion/z_image_turbo-Q4_K.gguf` | [Tongyi-MAI/Z-Image-Turbo](https://huggingface.co/Tongyi-MAI/Z-Image-Turbo) · [unsloth GGUF](https://huggingface.co/unsloth/Z-Image-Turbo-GGUF) | verify |
+| Qwen-Image 2.1 Turbo | `diffusion/Qwen-Image-2.1-Turbo-AD-Q4_K.gguf` | [Qwen/Qwen-Image-2.1-Turbo](https://huggingface.co/Qwen/Qwen-Image-2.1-Turbo) · [leejet GGUF](https://huggingface.co/leejet/Qwen-Image-2.1-GGUF) | verify |
+| Qwen-Image 2.1 base | `qwen-image-2.1-Q4_K_M.gguf` | [leejet/Qwen-Image-2.1-GGUF](https://huggingface.co/leejet/Qwen-Image-2.1-GGUF) | verify |
+| FLUX.3 Klein | `diffusion/FLUX-3-Image-Klein-AD-Q4_K.gguf` | [black-forest-labs/flux-3-image-klein](https://huggingface.co/black-forest-labs/flux-3-image-klein) · [leejet GGUF](https://huggingface.co/leejet/flux-3-image-klein-GGUF) | verify |
+| FLUX.2 Klein 4B | `diffusion/flux-2-klein-4b-Q5_K_M.gguf` | [black-forest-labs/FLUX.2-klein-4B](https://huggingface.co/black-forest-labs/FLUX.2-klein-4B) · [GGUF search](https://huggingface.co/models?search=FLUX.2-klein-4B-GGUF) | verify |
+| Anima Turbo v1.2b | `diffusion/anima-turbo-v1.2b-Q8_0.gguf` | [EternalDragon/Anima-Turbo-V1.2b-GGUF](https://huggingface.co/EternalDragon/Anima-Turbo-V1.2b-GGUF) | verify |
+| SDXL BigASP v2.5 | `checkpoints/bigaspv25-20250716.safetensors` | [HF search](https://huggingface.co/models?search=bigaspv25) | verify |
+| Z-Image ControlNet | `controlnet/Z-Image-Turbo-Fun-Controlnet-Union-2.1-lite-2602-8steps.safetensors` | [alibaba-pai/Z-Image-Turbo-Fun-Controlnet-Union-2.1](https://huggingface.co/alibaba-pai/Z-Image-Turbo-Fun-Controlnet-Union-2.1) | verify |
+| Qwen3-4B TE | `llm/Qwen3-4B-Instruct-2507-Q4_K_M.gguf` | [Qwen/Qwen3-4B-Instruct-2507](https://huggingface.co/Qwen/Qwen3-4B-Instruct-2507) | verify |
+| Qwen3-VL-4B TE | `llm/Qwen3-VL-4B-Instruct-Uncensored-AD-Q4_K.gguf` | [Qwen/Qwen3-VL-4B-Instruct](https://huggingface.co/Qwen/Qwen3-VL-4B-Instruct) | verify |
+| Qwen3-0.6B TE | `llm/Qwen3-0.6B-Base.Q8_0.gguf` | [Qwen/Qwen3-0.6B-Base](https://huggingface.co/Qwen/Qwen3-0.6B-Base) | verify |
+| Qwen-Image TE (uncensored) | `llm/Qwen-Image-2.1-Turbo-Uncensored-AD-Q4_K.gguf` | [HF search](https://huggingface.co/models?search=Qwen-Image-2.1-Turbo-Uncensored-GGUF) | search |
+| Qwen-Image mmproj | `llm/mmproj-Qwen-Image-2.1-Turbo-Uncensored-BF16.gguf` | [HF search](https://huggingface.co/models?search=Qwen-Image-2.1-Turbo-Uncensored-mmproj) | search |
+| FLUX.2 TE (uncensored) | `llm/flux2-klein-4b-uncensored-q4_k_m.gguf` | [HF search](https://huggingface.co/models?search=flux2-klein-4b-uncensored) | search |
+| PUP model | `llm/FLUX-3-Image-Klein-pup-Uncensored-AD-IQ4_XS.gguf` | [HF search](https://huggingface.co/models?search=FLUX-3-Image-Klein-pup-Uncensored) | search |
+| PUP mmproj | `llm/mmproj-FLUX-3-Image-Klein-pup-Uncensored-F16.gguf` | [HF search](https://huggingface.co/models?search=FLUX-3-Image-Klein-pup-Uncensored-mmproj) | search |
+| Wan2.2 TAE | `vae/taew2_2.safetensors` | [madebyollin/taew2_2](https://huggingface.co/madebyollin/taew2_2) | direct |
+| FLUX.3 VAE | `vae/flux3_ae.safetensors` | [black-forest-labs/flux-3-image-klein](https://huggingface.co/black-forest-labs/flux-3-image-klein) | verify |
+| RelayVSR flash VAE | `upscale/relayvsr_flash_vae_x2_fp32.safetensors` | [Comfy-Org/RelayVSR](https://huggingface.co/Comfy-Org/RelayVSR) | verify |
+| Qwen-Image VAE | `qwen_image_2.1_vae_bf16.safetensors` | [Comfy-Org/Qwen-Image-2.1](https://huggingface.co/Comfy-Org/Qwen-Image-2.1) | verify |
+| FLUX.1 VAE | `vae/flux1_ae.safetensors` | [black-forest-labs/FLUX.1-dev](https://huggingface.co/black-forest-labs/FLUX.1-dev) | direct |
+| FLUX.2/3 VAE | `vae/flux2_small_decoder.safetensors`, `vae/flux3_ae.safetensors` | [black-forest-labs/FLUX.2-dev](https://huggingface.co/black-forest-labs/FLUX.2-dev) | verify |
+| TAE | `vae/taef1.safetensors`, `taef2`, `taeqi2_1`, `taew2_1`, `taesdxl` | [madebyollin/taef1](https://huggingface.co/madebyollin/taef1) and sibling repos | direct |
+| RealESRGAN | `upscale/RealESRGAN_x4plus.pth` | [xinntao/Real-ESRGAN](https://huggingface.co/xinntao/Real-ESRGAN) | verify |
+| DMD2 SDXL LoRA | `lora/sdxl/dmd2_sdxl_4step_lora_fp16.safetensors` | [tianweiy/DMD2](https://huggingface.co/tianweiy/DMD2) | verify |
+| Z-Image NSFW LoRA | `lora/ZITnsfwLoRA.safetensors` | [Amberamberamber/ZITnsfwLoRAv3](https://huggingface.co/Amberamberamber/ZITnsfwLoRAv3) | verify |
+
+## TTV / I2V — `sd.cpp`
+
+| Role | Local file | Source | Status |
+|---|---|---|---|
+| FastWan2.2 TI2V 5B | `diffusion/FastWan2.2-TI2V-5B-q6_k.gguf` | [Green-Sky/FastWan2.2-TI2V-5B-FullAttn-GGUF](https://huggingface.co/Green-Sky/FastWan2.2-TI2V-5B-FullAttn-GGUF) | verify |
+| Wan UMT5 XXL (uncensored) | `llm/nsfw_wan_umt5-xxl-Q4_K.gguf` | [NSFW-API/NSFW-Wan-UMT5-XXL](https://huggingface.co/NSFW-API/NSFW-Wan-UMT5-XXL) | verify |
+| Wan2.2 VAE | `vae/wan2.2_vae.safetensors` | [Wan-AI/Wan2.2](https://huggingface.co/Wan-AI/Wan2.2) | verify |
+| Wan2.1 VAE | `vae/wan_2.1_vae.safetensors` | [Wan-AI/Wan2.1](https://huggingface.co/Wan-AI/Wan2.1) | verify |
+| Wan2.1 VACE 1.3B | `diffusion/wan2.1-v3-vace-1.3b-q8_0.gguf` | [Comfy-Org/Wan_2.1_ComfyUI_repackaged](https://huggingface.co/Comfy-Org/Wan_2.1_ComfyUI_repackaged) | verify |
+| SelfForcing VACE Q6_K | `diffusion/Wan2.1_T2V_1.3B_SelfForcing_DMD_VACE-Q6_K.gguf` | [lym00/Wan2.1_T2V_1.3B_SelfForcing_VACE-GGUF](https://huggingface.co/lym00/Wan2.1_T2V_1.3B_SelfForcing_VACE-GGUF) | verify |
+| Wan2.1 Fun 1.3B InP | `diffusion/wan2.1-fun-inpaint-1.3b-q8_0.gguf` | [alibaba-pai/Wan2.1-Fun-1.3B-InP](https://huggingface.co/alibaba-pai/Wan2.1-Fun-1.3B-InP) | verify |
+| SelfForcing LoRA | `lora/wan21/Wan2.1_T2V_1.3B_SelfForcing_DMD-FP16-LoRA-Rank32.safetensors` | [HF search](https://huggingface.co/models?search=Wan2.1-T2V-1.3B-SelfForcing-LoRA) | verify |
+| CausVid LoRA | `lora/wan21/Wan_1.3B_CausVid_LoRA_misubi_DiffusersConversion.safetensors` | [HF search](https://huggingface.co/models?search=Wan-1.3B-CausVid-LoRA) | verify |
+| RelayVSR x2 | `upscale/relayvsr_x2_lightx2v_int8_convrot.safetensors`, `relayvsr_flash_vae_x2_fp32.safetensors` | [Comfy-Org/RelayVSR](https://huggingface.co/Comfy-Org/RelayVSR) | verify |
+
+## Derived artifacts (recipes)
+
+See [`docs/QWEN4_PACK.md`](docs/QWEN4_PACK.md) for the Qwen4 pack/profile/MTP/DFlash2
+commands. For other derived files, see the recipe column above and
+`scripts/download-models.sh --list`.

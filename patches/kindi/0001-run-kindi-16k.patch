@@ -1,0 +1,13 @@
+diff --git a/run_kindi.sh b/run_kindi.sh
+index 97403a7..2127677 100755
+--- a/run_kindi.sh
++++ b/run_kindi.sh
+@@ -29,7 +29,7 @@ REGISTRY=(
+   "voltron|voltron-1-mini-abliterated.Q4_K_M.gguf|16384||1.7B LFM3 Q4_K_M (1.4 GiB, 139 tok/s)"
+   "lfm3|LFM3-1.7B-Uncensored-Peymandc-V2.Q8_0.gguf|16384||1.7B LFM3 Q8_0 (2.3 GiB, 107 tok/s)"
+   "zero-cool-iq2m|Zero-Cool-Mini-IQ2_M.gguf|12288|$HOME/.kindi/packs/zero-cool-iq2m|26B MoE Zero-Cool-Mini IQ2_M (7.4 GiB, uncensored ~29 tok/s gpu_full)"
+-  "lightning|Ternary-Nemotron-3.5-Lightning-30B-A3B-GGUF.gguf|8192|$HOME/.kindi/packs/lightning-30b|30B MoE ternaire (experts hôte, ~90 tok/s à 8K)"
++  "lightning|Ternary-Nemotron-3.5-Lightning-30B-A3B-GGUF.gguf|16384|$HOME/.kindi/packs/lightning-30b|30B MoE ternaire (experts hôte, ~105 tok/s à 16K)"
+ )
+ 
+ print_list() {

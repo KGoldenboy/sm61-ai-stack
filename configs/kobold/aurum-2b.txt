@@ -1,0 +1,16 @@
+# Aurum-2B-Q8_0 (1.9 GiB) -- petit modèle rapide, 100 % GPU.
+# Mesuré (koboldcpp 1.125.1) : 70,5 tok/s decode, 660 tok/s prefill, 2225 MiB à 16K (KV q8_0).
+# Réf. llama-server/Prism : 78,5 tok/s, 2117 MiB à 8K. Q4_K_M = 99 tok/s pour 1363 MiB.
+# Vision : ajouter --mmproj models/mmproj-Aurum-2B-F16.gguf (2939 MiB pic, 78 tok/s sous Prism).
+--model models/Aurum-2B-Q8_0.gguf
+--flashattention
+--contextsize 16384
+--batchsize 128
+--ubatchsize 64
+--threads 4
+--quantkv q8_0
+--multiuser 4
+--parallelrequests 1
+--port 5001
+--host 127.0.0.1
+--launch

@@ -1,0 +1,30 @@
+{
+  "exe": "@HOME@/apps/strata-qwen4/build-q4lite/strata",
+  "cwd": "@HOME@/apps/qwen4-nvme",
+  "tokenizer": "@HOME@/apps/qwen4-nvme/obliteratus/pack-trunk40/tokenizer",
+  "model_name": "Qwen4-35B-A3B-OBLITERATED-UD-IQ4_XS",
+  "log": "/tmp/strata-qwen4-obliteratus.log",
+  "args": [
+    "--pack", "@HOME@/apps/qwen4-nvme/obliteratus/pack-trunk40",
+    "--native", "@HOME@/apps/qwen4-nvme/obliteratus/qwen4-obliteratus-trunk40.gguf",
+    "--native-dense-gguf", "@HOME@/apps/qwen4-nvme/obliteratus/qwen4-obliteratus-trunk40.gguf",
+    "--ple-gguf", "@HOME@/apps/qwen4-nvme/qwen4-engram-ple-iq4.gguf",
+    "--expert-profile", "@HOME@/apps/qwen4-nvme/obliteratus/expert-profile.bin",
+    "--expert-profile-save", "@HOME@/apps/qwen4-nvme/obliteratus/expert-profile.bin",
+    "--expert-cache", "auto",
+    "--prefill", "512",
+    "--ple-io", "direct",
+    "--kv", "int8",
+    "--kv-grow",
+    "--max-context", "32768",
+    "--vram-reserve-mib", "256",
+    "--prompt-cache", "3",
+    "--conversation-cache-slots", "1",
+    "--conversation-cache-mib", "1024",
+    "--mtp", "@HOME@/apps/qwen4-nvme/mtp-rt-q4",
+    "--mtp-q4", "all",
+    "--mtp-hnorm", "stream",
+    "--spec", "2",
+    "--spec-min-p", "0.35"
+  ]
+}

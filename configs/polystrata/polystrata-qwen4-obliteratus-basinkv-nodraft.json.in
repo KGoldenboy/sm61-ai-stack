@@ -1,0 +1,19 @@
+{
+  "exe": "@HOME@/apps/polystrata/build-sm61/strata-poly",
+  "cwd": "@HOME@/apps/qwen4-nvme",
+  "tokenizer": "@HOME@/apps/qwen4-nvme/obliteratus/pack-trunk40/tokenizer",
+  "model_name": "Qwen4-35B-A3B-OBLITERATED-UD-IQ4_XS",
+  "arch": "qwen4exp",
+  "log": "/tmp/polystrata-qwen4-obliteratus-nodraft.log",
+  "args": [
+    "--model", "@HOME@/apps/qwen4-nvme/obliteratus/qwen4-obliteratus-trunk40.gguf",
+    "--ple-gguf", "@HOME@/apps/qwen4-nvme/qwen4-engram-ple-iq4.gguf",
+    "--expert-profile", "@HOME@/apps/qwen4-nvme/obliteratus/poly-expert-profile.bin",
+    "--max-context", "131072",
+    "--basinkv",
+    "--no-draft",
+    "--defer-rank", "4",
+    "--ram-experts-mib", "13312",
+    "--prompt-cache", "3"
+  ]
+}

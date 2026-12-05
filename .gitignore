@@ -1,0 +1,39 @@
+# Model weights — never commit
+*.gguf
+*.safetensors
+*.pth
+*.ckpt
+*.bin
+*.pack
+*.npz
+
+# Generated configs (templates are *.json.in)
+configs/strata/*.json
+!configs/strata/*.json.in
+configs/polystrata/*.json
+!configs/polystrata/*.json.in
+
+# Builds / Python
+build/
+build-*/
+sd.cpp/
+.venv/
+__pycache__/
+*.pyc
+*.o
+*.so
+
+# Runtime outputs / logs
+outputs/
+*.log
+bench/last.log
+bench/results.jsonl
+logs/
+
+# Secrets and local state
+.env
+.env.*
+auth.json
+.cache/
+*_history
+.DS_Store
