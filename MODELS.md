@@ -10,8 +10,9 @@ Legend:
 - **derived** — produced locally from a base model with the command shown.
 - **search** — public source not yet pinned; use the HF search link.
 
-> Some models are uncensored/NSFW. Keep that in mind before making the
-> repository public or sharing the model list.
+> **NSFW / 18+:** several models below are uncensored/NSFW. They are listed
+> as links only; no weights are stored here. Keep this in mind before sharing
+> the model list.
 
 ## LLM — `llama-server` profiles
 

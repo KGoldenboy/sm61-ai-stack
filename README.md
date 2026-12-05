@@ -12,9 +12,9 @@ Tested on:
 - CUDA 12.8, Linux
 - NVMe for models, optional LUKS/external disk for cold models
 
-> **Content warning:** several linked models are uncensored/NSFW. They are
-> listed only as links and recipes; no weights or generated media are in this
-> repository.
+> **NSFW / 18+ content warning:** several linked models are
+> uncensored/NSFW. They are listed only as links and recipes; no weights or
+> generated media are in this repository.
 
 ## What is in the box
 
