@@ -10,7 +10,7 @@
 |---|---|---|---|
 | Strata Qwen4 | 0.1.73 | branche `qwen4-sm61`, `65e47aa` | `$HOME/apps/strata-qwen4` |
 | PolyStrata | 0.2.20-poly.10 | branche + tag `qwen4-sm61-poly10`, `1cc0767` | `$HOME/apps/polystrata` |
-| Extensa | fork `KGoldenboy/extensa` | branche `qwen4-sm61`, tag **`sm61-dp4a-v1`** (`e0c9f80`), PR amont #6/#7 | `$HOME/apps/extensa` |
+| Extensa | fork `KGoldenboy/extensa` | branche `qwen4-sm61`, tag **`sm61-dp4a-v1`** (`4fd5ecf`), PR amont #6/#7 | `$HOME/apps/extensa` |
 | Kindi | 0.9.0 | branche `feat/pascal-v0.9`, `b088ff2` | `$HOME/apps/kindi` |
 | KoboldCpp | 1.125.1 | binaire | `$HOME/apps/koboldcpp` |
 | stable-diffusion.cpp | master (`f036d77`, 2026-12-05) | `f036d77` | `$HOME/apps/TTI/sd.cpp` |
