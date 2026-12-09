@@ -13,6 +13,7 @@ Documentation technique de la machine locale : moteurs d'inférence, répartitio
 flowchart LR
     Client["Clients / CLI / UI"] -->|":8080"| Strata["Strata (strata-qwen4)<br/>Qwen4 35B-A3B 32K"]
     Client -->|":8081"| Poly["PolyStrata (strata-poly)<br/>Qwen4 35B-A3B 128K BasinKV"]
+    Client -->|":8084"| Ext["Extensa (dp4a)<br/>Qwen4 35B-A3B NVFP4 128K<br/>75 tok/s · 46 @16K"]
     Client -->|":8082"| LlamaSrv["llama-server b12974 sm_61<br/>12 profils (Spark, MiniCPM5, LFM2.5, Bolt, Ministral, Aion, Ornith, TwIL)"]
     Client -->|":8093"| Kindi["Kindi 0.9<br/>Bonsai 64K / Zero-Cool 12K / etc."]
     Client -->|":5001"| Kobold["KoboldCpp<br/>Gemma 4 / Aurum / Vision"]
@@ -21,6 +22,7 @@ flowchart LR
 
     Strata --> NVMeQwen["NVMe: $HOME/apps/qwen4-nvme (32 Go)"]
     Poly --> NVMeQwen
+    Ext --> NVMeQwen
     LlamaSrv --> NVMeModels["NVMe: koboldcpp/models (60 Go)"]
     Kindi --> NVMeKindi["NVMe: ~/.kindi (27 Go) + models/"]
     Kobold --> NVMeModels
@@ -57,6 +59,19 @@ flowchart LR
   - 32K KV q8_0 (`32k`) : [polystrata-qwen4-obliteratus-32k.json](configs/polystrata/polystrata-qwen4-obliteratus-32k.json.in)
 - **Profil / cache** : `--expert-profile $HOME/apps/qwen4-nvme/obliteratus/poly-expert-profile.bin` (`92 Ko`) sur les 3 configs ; `--ram-experts-mib 13312` + `--prompt-cache 3` sur les profils `128K` ; `--vram-pool` sur `32k`.
 - **Performances mesurées** : ~17,8–23,1 tok/s en 128K, 2 228 → 2 202 slots VRAM (`3,50 GiB`), ~524–552 MiB VRAM libres (100 % NVMe).
+
+### 2c. Extensa — Port `8084` (recommandé pour Qwen4 128K)
+- **Binaire** : `$HOME/apps/extensa/build/extensa` (moteur C++20 + CUDA, zéro Python au runtime, serveur OpenAI-compatible).
+- **Version / tag** : fork [KGoldenboy/extensa](https://github.com/KGoldenboy/extensa), branche `qwen4-sm61`, tag **`sm61-dp4a-v1`** ; PR amont [#6](https://github.com/dialectmaterial/extensa/pull/6) (fix dflash2) + [#7](https://github.com/dialectmaterial/extensa/pull/7) (port dp4a complet).
+- **Lanceur** : `PORT=8084 $HOME/apps/extensa/run_extensa.sh` (détails : [extensa/README.md](extensa/README.md)).
+- **Modèle & artefacts** (`RadixArk/Qwen4-35B-A3B-NVFP4`) : safetensors HF chargés directement (aucune reconversion) —
+  - `$HOME/apps/qwen4-nvme/extensa/qwen4-35b-a3b-nvfp4/` (`44 Go`, 11 shards NVFP4 modelopt)
+  - Drafter DFlash2 : `$HOME/apps/qwen4-nvme/extensa/qwen4-35b-a3b-dflash2/` (`~750 Mo`)
+  - Variante uncensored (optionnelle) : `qwen4-35b-a3b-uncensored-nvfp4/` (`44 Go`, benthecarman)
+- **Paramètres clés** : `--ctx 131072`, `--idle-sleep 300` (libère tout le VRAM au repos), `EXTENSA_CPU_THREADS=4`, `EXTENSA_DISABLE_THP_PIN=1` ; knobs spec laissés aux défauts mesurés (`0.015/0.14`).
+- **Technique** : experts MoE NVFP4 épinglés en RAM + dual-bus PCIe/CPU, projections denses Q6_32, PLE N-gram (`19 GiB`) via `io_uring` O_DIRECT, draft DFlash2 ; **`__dp4a` int8** sur le decode Q6 dense, le MoE groupé NVFP4, l'attention QSA INT8 et les 5 couches du drafter ; préfill dense FP32 `cublasSgemm` (Pascal n'a pas de tensor cores BF16).
+- **Performances mesurées** (prompt 418 tok, temp 0, machine idle) : decode **68,98–74,95 tok/s** (accept DFlash2 68,5 %, 4,44 tok/round), **45,67 tok/s @ 16K ctx** ; prefill **236,7–238,4 tok/s**, **472,1 tok/s @ 16K** (restores inter-chunks différés : 3×16 ms + 1×154 ms) ; VRAM planifiée 7,56 GiB, 0 octet d'extra vs le port de base ; GPU série/round **87,7 → 30,5 ms**.
+- **Qualité / tests** : 63/63 PASS (top-64 lm_head bit-exact sur 248 320 tokens, IDs greedy exacts, LUT E2M1 exacte sur les 16 codes) ; rapport complet : [extensa/SM61_DP4A_REPORT.md](extensa/SM61_DP4A_REPORT.md).
 
 ### 2b. `llama-server` `sm_61` (`run_llama.sh`) — Port `8082`
 - **Binaire** : `$HOME/apps/llama-qwen4/build/bin/llama-server` (`b12974`, branche `feat/spark-dspark-aion` `bce709a`, CUDA `sm_61`, `--jinja -np 1 -ngl 999 -fa on -t 4`)
