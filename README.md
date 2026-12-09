@@ -24,13 +24,15 @@ Tested on:
 | Kindi | `8093` | Small/ternary/long-context | `voltron` 139 · `lfm3` 107 · `lightning` 105 @16K · `bonsai` 28 @64K |
 | Strata | `8080` | Qwen4 35B-A3B, 32K, NVMe experts | 354.6 prefill / 31.5–35.0 decode |
 | PolyStrata | `8081` | Qwen4 35B-A3B, 128K BasinKV | 20.9–23.1 tok/s |
+| Extensa | `8084` | Qwen4 35B-A3B NVFP4, 128K, `dp4a` MoE + DFlash2 | 74.95 decode / 45.67 @16K · 238.4 prefill |
 | KoboldCpp | `5001` | Optional RP/story WebUI | `gemma` 23.1 · `aurum` 70.5 |
 | TTI (`sd.cpp`) | CLI / `1234` | Text-to-image | `fast --tae --i8` 28.05 s · `klein2` 34.9 s |
 | TTV/I2V (`sd.cpp`) | CLI | Text/image-to-video | `fast-tae` 16.17 s · `fast` 137.78 s |
 
 Full tables: [`All_benchmarks.md`](All_benchmarks.md) · model/engine map:
 [`architectures.md`](architectures.md) · Strata/PolyStrata/Kindi details:
-[`strata_poly_kindi_configs.md`](strata_poly_kindi_configs.md).
+[`strata_poly_kindi_configs.md`](strata_poly_kindi_configs.md) · Extensa
+details: [`extensa/README.md`](extensa/README.md).
 
 ## Quick start
 
@@ -81,6 +83,7 @@ scripts/                       bootstrap, build, download, run, verify
 patches/                       local patches for upstream engines
 bench/                         harness + sanitized metrics JSONL
 docs/                          pack generation, TTI/TTV, troubleshooting
+extensa/                       Extensa engine: README, sm61 dp4a report, bench prompt + sweep
 ```
 
 ## What is intentionally not included
@@ -94,10 +97,15 @@ docs/                          pack generation, TTI/TTV, troubleshooting
 The model manifest links to upstream Hugging Face repositories; for custom
 quants, `MODELS.md` gives the base model + conversion/derivation command.
 
+`extensa/` holds the docs and bench harness for the Extensa engine itself
+(README, full sm_61 dp4a report, fixed benchmark prompt, sweep script);
+the engine runs from the external `KGoldenboy/extensa` fork — see
+[`extensa/README.md`](extensa/README.md).
+
 ## Hardware rules
 
-- One heavy GPU engine at a time: `Strata`, `PolyStrata`, `llama-server`,
-  Kindi, KoboldCpp or TTI `sd.cpp`.
+- One heavy GPU engine at a time: `Strata`, `PolyStrata`, `Extensa`,
+  `llama-server`, Kindi, KoboldCpp or TTI `sd.cpp`.
 - `scripts/check_gpu_free.sh` refuses to start under 500 MiB free (LLMs) or
   6,500 MiB (TTI), and blocks if `sd-server` is running.
 - `run-llama.sh` uses `-np 1`; override with `-np 4` only if you need
@@ -108,7 +116,8 @@ quants, `MODELS.md` gives the base model + conversion/derivation command.
 ## Upstream projects
 
 `llama.cpp`, `Strata`, `PolyStrata`, `Kindi`, `stable-diffusion.cpp`,
-`KoboldCpp`. See [`NOTICE`](NOTICE) and [`BUILD.md`](BUILD.md); model
+`KoboldCpp`. Extensa runs from the `KGoldenboy/extensa` fork (tag
+`sm61-dp4a-v1`). See [`NOTICE`](NOTICE) and [`BUILD.md`](BUILD.md); model
 licenses remain with their authors.
 
 ## License
