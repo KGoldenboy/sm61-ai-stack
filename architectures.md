@@ -1,6 +1,6 @@
 # Architectures — Best Model per Inference Engine
 
-Last updated: **2026-12-05**  
+Last updated: **2026-12-09**  
 Machine: **GTX 1080 8 GB (sm_61)**, i7-6700K 4C/4T, 32 GB RAM, NVMe.  
 Detailed numbers: [`All_benchmarks.md`](All_benchmarks.md). Engine deep-dive: [`architecture.md`](architecture.md) and [`strata_poly_kindi_configs.md`](strata_poly_kindi_configs.md).
 
@@ -16,6 +16,7 @@ Detailed numbers: [`All_benchmarks.md`](All_benchmarks.md). Engine deep-dive: [`
 | **Kindi** | `8093` | Fast small models, ternary, long context | `voltron` 139 · `lfm3` 107 · `aurum` 98/105 · `lightning` 105 @16K · `bonsai` 28 @64K | `./scripts/run-kindi.sh <id>` |
 | **Strata** | `8080` | Qwen4 35B-A3B, 32K, NVMe experts | `strata` 354.6 prefill / 31.5–35.0 decode | `./scripts/run_qwen4.sh` |
 | **PolyStrata** | `8081` | Qwen4 35B-A3B, 128K BasinKV | `strata-poly` 20.9–23.1 tok/s | `./scripts/run_polystrata_qwen4.sh` |
+| **Extensa** | `8084` | Qwen4 35B-A3B NVFP4, 128K, dp4a MoE | **74.95 decode / 45.67 @16K** · 238 prefill | `PORT=8084 $HOME/apps/extensa/run_extensa.sh` |
 | **KoboldCpp** | `5001` | Optional RP/story WebUI | `gemma` 23.1 · `aurum` 70.5 | `./scripts/run.sh gemma` / `./scripts/run.sh aurum` |
 | **TTI (`sd.cpp`)** | CLI / `1234` | Text-to-image | `fast --tae --i8` 28.05 s · `klein2` 34.9 s · `anima` 40.1 s | `./scripts/run-tti.sh <profile> "prompt"` |
 | **TTV / I2V (`sd.cpp`)** | CLI | Text/image-to-video | `fast-tae` 16.17 s · `fast` 137.78 s | `./scripts/run-vid.sh <profile> "prompt"` |
@@ -40,6 +41,7 @@ Detailed numbers: [`All_benchmarks.md`](All_benchmarks.md). Engine deep-dive: [`
 | 30B MoE, 16K | Kindi | `lightning` | **105 tok/s** | 16K default; 32K possible but tighter |
 | Qwen4 32K | Strata | `strata` | **354.6 / 31.5–35.0** | 2,315 experts, 7.85 GiB peak |
 | Qwen4 128K | PolyStrata | `strata-poly` | **20.9–23.1 tok/s** | BasinKV `quest/int8` + DFlash2 |
+| **Best 35B quality / native 128K** | **Extensa** | `qwen4` NVFP4 | **74.95 decode / 45.67 @16K · 238 prefill** | `__dp4a` end-to-end, DFlash2 accept 68.5 %, 63/63 tests; ×2.3 Strata decode |
 | Image, fastest | TTI | `fast --tae --i8` | **28.05 s** | 3 steps, dp4a |
 | Image, quality/time | TTI | `klein2 --tae` | **34.90 s** | FLUX.2 Klein 4B, 4 steps |
 | Image, anime/NSFW | TTI | `anima --tae` | **40.14 s** | Anima Turbo v1.2b |

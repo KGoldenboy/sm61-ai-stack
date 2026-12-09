@@ -1,6 +1,6 @@
 # MANIFEST — Stack IA locale
 
-**Date :** 5 décembre 2026  
+**Date :** 9 décembre 2026  
 **Machine :** Intel i7-6700K, 31 GiB RAM, NVIDIA GTX 1080 8 Go (`sm_61`), NVMe 1,8 To + LUKS externe 3,6 To.  
 **Règle :** un seul moteur GPU lourd à la fois.
 
@@ -10,6 +10,7 @@
 |---|---|---|---|
 | Strata Qwen4 | 0.1.73 | branche `qwen4-sm61`, `65e47aa` | `$HOME/apps/strata-qwen4` |
 | PolyStrata | 0.2.20-poly.10 | branche + tag `qwen4-sm61-poly10`, `1cc0767` | `$HOME/apps/polystrata` |
+| Extensa | fork `KGoldenboy/extensa` | branche `qwen4-sm61`, tag **`sm61-dp4a-v1`** (`e0c9f80`), PR amont #6/#7 | `$HOME/apps/extensa` |
 | Kindi | 0.9.0 | branche `feat/pascal-v0.9`, `b088ff2` | `$HOME/apps/kindi` |
 | KoboldCpp | 1.125.1 | binaire | `$HOME/apps/koboldcpp` |
 | stable-diffusion.cpp | master (`f036d77`, 2026-12-05) | `f036d77` | `$HOME/apps/TTI/sd.cpp` |
@@ -25,6 +26,14 @@
 | `qwen4-nvme/obliteratus/expert-profile.bin` | 81 Ko — profil Strata, réécrit par `--expert-profile-save` |
 | `qwen4-nvme/obliteratus/poly-expert-profile.bin` | 92 Ko — profil PolyStrata |
 | `qwen4-nvme/obliteratus/pack-trunk40/` | 773 Mo dense + index |
+
+## Qwen4 NVFP4 — artefacts Extensa (`RadixArk/Qwen4-35B-A3B-NVFP4` + drafter DFlash2)
+
+| Fichier | Taille |
+|---|---:|
+| `qwen4-nvme/extensa/qwen4-35b-a3b-nvfp4/` | 44 Go — 11 shards safetensors NVFP4 (chargés directs, zéro reconversion) |
+| `qwen4-nvme/extensa/qwen4-35b-a3b-dflash2/` | ~750 Mo — drafter DFlash2 (5 couches + fc 10240) |
+| `qwen4-nvme/extensa/qwen4-35b-a3b-uncensored-nvfp4/` | 44 Go — variante abliterated (benthecarman, optionnelle) |
 
 **PolyStrata patch :** `polystrata/patches/polystrata-ple-gguf.patch` — `--ple-gguf` + shard PLE pour Qwen4.
 

@@ -1,6 +1,6 @@
 # All Benchmarks — Current Models
 
-Last updated: **2026-12-05**  
+Last updated: **2026-12-09**  
 Hardware: **GTX 1080 8 GB (sm_61)**, i7-6700K 4C/4T, 32 GB RAM, NVMe.  
 All `run_llama.sh` profiles use `-np 1`. TTI/TTV use `sd.cpp` CUDA `sm_61`. Only models reachable from the current launchers are listed; legacy engines are excluded.
 
@@ -53,6 +53,16 @@ Run: `./scripts/run-kindi.sh <id>` · Kindi speeds are documented/registry value
 | `strata-poly` (`:8081`) | Qwen4-35B-A3B-OBLITERATED `UD-IQ4_XS` | 128K | — | **20.9–23.1 tok/s** | 7,599 MiB | Current BasinKV `quest/int8` + DFlash2 + `--defer-rank 4`; `sphere/wht_int4` not yet adopted |
 
 Run: `./scripts/run_qwen4.sh` · `./scripts/run_polystrata_qwen4.sh`
+
+### 1.3b Extensa — Qwen4-35B-A3B NVFP4 (`dp4a`)
+
+| Engine | Model | Context | Prefill | Decode | VRAM | Notes |
+|---|---|---|---:|---:|---:|---|
+| `extensa` (`:8084`) | Qwen4-35B-A3B **NVFP4** (RadixArk) + DFlash2 | 128K | **236.7–238.4 tok/s** @ 418 tok · **472.1** @ 16K | **68.98–74.95 tok/s** · **45.67 @ 16K ctx** | 7.56 GiB planned / 7.81 free | Fork `KGoldenboy/extensa`, tag `sm61-dp4a-v1` (PR upstream #6/#7); `__dp4a` int8 on all hot paths; accept DFlash2 68.5 %; 63/63 tests; +141 % vs the sm_61 port baseline |
+| `extensa-uncensored` | benthecarman/Qwen4-35B-A3B-uncensored-NVFP4 | 128K | same kernels | ~same kernels, −10–25 % end-to-end | same | Same layout/tokenizer; DFlash2 acceptance drops 69 % → 47–64 % (drafter is base-model trained) |
+
+Run: `PORT=8084 $HOME/apps/extensa/run_extensa.sh` · details: [`extensa/README.md`](extensa/README.md) · report: [`extensa/SM61_DP4A_REPORT.md`](extensa/SM61_DP4A_REPORT.md)
+Comparaison rapide Strata vs Extensa (mêmes 35B-A3B) : **decode ×2.3** (31.5–35.0 → 68.98–74.95), prefill court ×0.67 (354.6@24K-token vs 238@418-token — mesures différentes), 128K natif vs 32K, et contexte 16K à 45.67 vs PolyStrata 20.9–23.1 (×2.1).
 
 ### 1.4 KoboldCpp — port `5001` (optional RP/UI)
 
