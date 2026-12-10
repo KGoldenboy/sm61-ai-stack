@@ -1,13 +1,44 @@
 # Patches
 
-Local changes on top of upstream commits. Apply as plain unified diffs:
+Local changes on top of upstream commits. Apply as plain unified diffs; each
+directory has a `BASE_COMMIT.txt` where relevant. No author names or emails.
 
 | Component | Upstream | Base | Patch |
 |---|---|---|---|
-| llama.cpp | `ggml-org/llama.cpp` | `patches/llama-qwen4/BASE_COMMIT.txt` | `0001-spark-dspark-aion.patch` |
-| Strata | `Niko1221/Strata` | `patches/strata-qwen4/BASE_COMMIT.txt` | `qwen4-sm61.patch` |
-| PolyStrata | `simplexai-labs/PolyStrata` | `patches/polystrata/BASE_COMMIT.txt` | `0001-ple-gguf-shard.patch` |
-| Kindi | `ahtx/kindi` | `patches/kindi/BASE_COMMIT.txt` | `pascal-v0.9.patch` + `0001-run-kindi-16k.patch` |
+| llama.cpp | `ggml-org/llama.cpp` | `patches/llama-qwen4/BASE_COMMIT.txt` | `0001-spark-dspark-aion.patch`, `0002-fattn-d72-sm61.patch` (OCR) |
+| Extensa | `dialectmaterial/extensa` | `4fd5ecf` (P0), then `5828bbc` (P1–P4) | `0001-p0-hardening.patch`, `0002-p1-p4-perf.patch`, `0003-p5a-negative.patch` |
+| parakeet.cpp | `mudler/parakeet.cpp` | `2eac2e7` | `0000-ggml-cuda-dispatch-profile.patch` (inside `third_party/ggml`), `0001-fused-conformer.patch`, `0002-coop-tdt-batch.patch`, `0003-bench-tests.patch` |
+| audio.cpp | `0xShug0/audio.cpp` | `5b1cd7d` | `0001-reverb-wave2.patch` |
+| sd.cpp | `leejet/stable-diffusion.cpp` | `f036d77` | `0001-sm61-int8-dp4a-gemm.patch`, `0002-bk64-loader.patch`, `0004-ggml-pascal-graphs.patch` (inside `ggml`); `0003-pascal-cuda-graphs.patch` is a reference submodule bump, not needed on a fresh `f036d77` clone |
+| Kindi (optional) | `ahtx/kindi` | `patches/kindi/BASE_COMMIT.txt` | `pascal-v0.9.patch` + `0001-run-kindi-16k.patch` |
 
-These are **diffs only** (no author names/emails). If a patch no longer applies,
-the upstream tree moved; rebase it manually and keep the intent.
+## Historical / rollback only
+
+`patches/historical/strata-qwen4` and `patches/historical/polystrata` are the
+old 0.1.73/poly.10 patches. **Do not apply them to current builds:**
+
+- Strata `v0.2.29` ships the sm_61 code.
+- PolyStrata `main` has native `--ple-gguf` (PR #496).
+
+## Apply order
+
+```bash
+# Extensa (rebased on ec6aa0a before submitting)
+git -C ~/apps/extensa apply patches/extensa/0001-p0-hardening.patch
+git -C ~/apps/extensa apply patches/extensa/0002-p1-p4-perf.patch
+git -C ~/apps/extensa apply patches/extensa/0003-p5a-negative.patch
+
+# parakeet.cpp
+git -C ~/apps/ASR/parakeet.cpp/third_party/ggml apply patches/parakeet/0000-*.patch
+git -C ~/apps/ASR/parakeet.cpp apply patches/parakeet/0001-*.patch
+git -C ~/apps/ASR/parakeet.cpp apply patches/parakeet/0002-*.patch
+git -C ~/apps/ASR/parakeet.cpp apply patches/parakeet/0003-*.patch
+
+# sd.cpp
+git -C ~/apps/TTI/sd.cpp-sm61 apply patches/sd.cpp/0001-*.patch
+git -C ~/apps/TTI/sd.cpp-sm61 apply patches/sd.cpp/0002-*.patch
+git -C ~/apps/TTI/sd.cpp-sm61/ggml apply patches/sd.cpp/0004-*.patch
+```
+
+If a patch no longer applies, the upstream tree moved; rebase it manually and
+keep the intent. Do not blind-apply the historical patches.

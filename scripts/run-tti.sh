@@ -2,7 +2,7 @@
 # Lanceur multi-profils TTI via stable-diffusion.cpp (CUDA sm_61, f036d77).
 #
 # Usage:
-#   ./run_tti.sh "prompt..."                              # défaut: profil 'fast' (TwinFlow 3 steps)
+#   ./run_tti.sh "prompt..."                              # défaut: profil 'klein2' (FLUX.2 Klein 4B)
 #   ./run_tti.sh <profil> "prompt..." [options sd-cli...]
 #   ./run_tti.sh <profil> [--pup|--pup-cpu] [--tae] [--upscale] -p "prompt..." [options...]
 #   ./run_tti.sh edit -r input.png "modif..." [options...]
@@ -12,18 +12,41 @@
 #   ./run_tti.sh stop                                     # arrête sd-server et libère la VRAM
 #   ./run_tti.sh profiles                                 # liste les profils configurés
 #   ./run_tti.sh --dry-run [profil] "prompt..."
+#   TTI_DISABLE_I8=1 ./run_tti.sh <profil> ...            # A/B raw vs --i8
 #
-# Profils : fast (défaut), z, z-nsfw, z-ctrl, turbo, edit, klein, klein2, anima, sdxl-nsfw, base
+# Profils : klein2 (défaut), z, z-nsfw, z-ctrl, turbo, edit, klein, anima, sdxl-nsfw, base
 set -euo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "$(readlink -f "$0")")" && pwd)"
 TTI_DIR="${TTI_DIR:-$HOME/apps/TTI}"
-BIN_DIR="$TTI_DIR/sd.cpp/build-cuda/bin"
+BIN_DIR="${TTI_BIN_DIR:-$TTI_DIR/sd.cpp-sm61/build-sm61/bin}"
 SD_CLI="$BIN_DIR/sd-cli"
 SD_SERVER="$BIN_DIR/sd-server"
 MODELS_DIR="$TTI_DIR/models"
 OUT_DIR="$TTI_DIR/outputs"
 PID_FILE="/tmp/sd-server.pid"
+SERVER_PROFILE_FILE="/tmp/sd-server-profile"
+LUKS_MOUNT="${LUKS_MOUNT:-/mnt/backup}/backups/models"
+
+# Fails only when a model actually used by this request still lives on the LUKS
+# drive and that drive is not mounted (hot models are staged on NVMe).
+check_luks_mount() {
+  local path resolved
+  for path in "$@"; do
+    [[ -n "$path" ]] || continue
+    resolved="$(readlink -f "$path" 2>/dev/null || true)"
+    if [[ "$resolved" == "$LUKS_MOUNT"/* && ! -d "$LUKS_MOUNT" ]]; then
+      echo "Erreur: LUKS non monté ($LUKS_MOUNT) et '$path' est sur ce disque." >&2
+      exit 1
+    fi
+  done
+}
+
+# Fan ramp: the GTX 1080 needs ~75 % to stay at full clock, so raise it only while
+# a generation runs and hand control back to the firmware on exit.
+FAN_HELPER="${TTI_FAN_HELPER:-/usr/local/sbin/nvidia-fan-set}"
+fan_on()  { [[ -x "$FAN_HELPER" ]] && sudo -n "$FAN_HELPER" "${TTI_FAN_PCT:-75}" >/dev/null 2>&1 || true; }
+fan_off() { [[ -x "$FAN_HELPER" ]] && sudo -n "$FAN_HELPER" auto >/dev/null 2>&1 || true; }
 
 GPU_CHECK_SCRIPT="$SCRIPT_DIR/check_gpu_free.sh"
 LLAMA_SERVER="${LLAMA_SERVER:-$HOME/apps/llama-qwen4/build/bin/llama-server}"
@@ -38,6 +61,7 @@ TAEQI21_MODEL="$MODELS_DIR/vae/taeqi2_1.safetensors"
 TAEW21_MODEL="$MODELS_DIR/vae/taew2_1.safetensors"
 TAESDXL_MODEL="$MODELS_DIR/vae/taesdxl.safetensors"
 FLUX2_SMALL_VAE="$MODELS_DIR/vae/flux2_small_decoder.safetensors"
+FLUX3_AE="$MODELS_DIR/vae/flux3_ae.safetensors"
 QWEN3_4B_UNCENSORED="$MODELS_DIR/llm/flux2-klein-4b-uncensored-q4_k_m.gguf"
 SDXL_NSFW_MODEL="$MODELS_DIR/checkpoints/bigaspv25-20250716.safetensors"
 SDXL_DMD2_LORA="sdxl/dmd2_sdxl_4step_lora_fp16"
@@ -45,15 +69,14 @@ SDXL_DMD2_LORA="sdxl/dmd2_sdxl_4step_lora_fp16"
 print_profiles() {
   cat <<'EOF'
 Profils disponibles :
-  fast    (défaut) TwinFlow-Z-Image-Turbo Q5_0  | 3 steps,  CFG 1.0, 1024x1024 | TE Qwen3-4B débridé (TAE: taef1)
-  z                Z-Image-Turbo Q4_K           | 8 steps,  CFG 1.0, 1024x1024 | TE Qwen3-4B débridé (TAE: taef1)
+  z                Z-Image-Turbo Q4_K           | 6 steps tae i8, CFG 1.0, 1024x1024 | TE Qwen3-4B débridé (TAE: taef1)
   z-nsfw           Z-Image-Turbo + ZITnsfwLoRA  | 8 steps,  CFG 1.0, 1024x1024 | NSFW photoréaliste + TE débridé (TAE: taef1)
   z-ctrl           Z-Image-Turbo + ControlNet   | 8 steps,  CFG 1.0, 1024x1024 | Union 2.1 Lite (--control-image requis)
   turbo            Qwen-Image-2.1-Turbo AD-Q4_K | 8 steps,  CFG 1.0, 1024x1024 | Texte / fidélité (+ TE débridé, TAE: taeqi2_1)
   edit             Qwen-Image-2.1-Turbo + Vision| 8 steps,  CFG 1.0, 1024x1024 | Édition d'image (-r img.png)
-  klein            FLUX.3 Image Klein AD-Q4_K   | 16 steps, CFG 1.0, easycache | VAE flux2_small_decoder (TAE: taef2)
-  klein2           FLUX.2 Klein 4B Q5_K_M       | 4 steps,  CFG 1.0, 1024x1024 | Ultra-rapide + multi-ref (-r), TE débridé
-  anima            Anima Turbo v1.2b Q8_0       | 10 steps, CFG 1.0, 1024x1024 | Anime / illustration / NSFW natif (TAE: taew2_1)
+  klein            FLUX.3 Image Klein AD-Q4_K   | 12 steps, CFG 1.0, easycache | VAE flux2_small_decoder (TAE: taef2)
+  klein2 (défaut)  FLUX.2 Klein 4B Q5_K_M       | 4 steps i8, CFG 1.0, 1024x1024 | Ultra-rapide + multi-ref (-r), TE débridé
+  anima            Anima Turbo v1.2b Q8_0       | 8 steps i8, CFG 1.0, 1024x1024 | Anime / illustration / NSFW natif (TAE: taew2_1)
   sdxl-nsfw        BigASP v2.5 + DMD2 4-step    | 4 steps,  CFG 1.0, 1024x1024 | Photoréalisme NSFW ultra-rapide (TAE: taesdxl)
   base             Qwen-Image-2.1 base Q4_K_M   | 30 steps, CFG 6.0, spectrum  | Checkpoint de base historique (TAE: taeqi2_1)
 
@@ -63,6 +86,9 @@ Options wrapper supplémentaires :
   --no-dmd          Désactive l'injection automatique du LoRA DMD2 4-step sur sdxl-nsfw
   --pup             Active le Prompt Upsampler local sur GPU (one-shot avant sd-cli, puis libère la VRAM)
   --pup-cpu         Active le Prompt Upsampler en RAM/CPU uniquement (-ngl 0 -t 4, 0 MiB VRAM)
+  --pup-extensa     Caption via un Extensa déjà lancé (:8087/:8080) au lieu de charger 5 GiB
+  --hires-fast      Génère en demi-résolution puis hires-fix natif vers -W/-H (2 steps, force 0.45)
+  --warm            Envoie la requête au sd-server déjà chaud sur :1234 (0 s de chargement, TE en cache)
   --i8              Active --linear-type dit=i8 (requantification INT8 runtime / dp4a sur Pascal sm_61)
   --upscale         Chaîne RealESRGAN_x4plus.pth (x4, tuiles 128) à la fin de la génération
   --dry-run         Affiche la commande complète sans l'exécuter
@@ -77,6 +103,7 @@ usage() {
 
 stop_server() {
   local stopped=0 pid=""
+  fan_off
   if [[ -f "$PID_FILE" ]]; then
     pid="$(cat "$PID_FILE" 2>/dev/null || true)"
     if [[ -n "$pid" ]] && kill -0 "$pid" 2>/dev/null; then
@@ -85,6 +112,7 @@ stop_server() {
     fi
     rm -f "$PID_FILE"
   fi
+  rm -f "$SERVER_PROFILE_FILE"
   if pgrep -x sd-server >/dev/null 2>&1; then
     pkill -TERM -x sd-server 2>/dev/null || true
     stopped=1
@@ -131,18 +159,24 @@ case "${1:-}" in
         *) UP_ARGS+=("$1"); shift ;;
       esac
     done
+    if [[ "$UP_DRY" -eq 0 ]]; then
+      check_luks_mount "$UPSCALE_MODEL"
+    fi
     UP_CMD=("$SD_CLI" -M upscale --upscale-model "$UPSCALE_MODEL" --upscale-tile-size 128 "${UP_ARGS[@]}")
     if [[ "$UP_DRY" -eq 1 ]]; then
       printf '%q ' "${UP_CMD[@]}"
       echo ""
       exit 0
     fi
+    fan_on
+    trap fan_off EXIT
     if [[ -f "$GPU_CHECK_SCRIPT" ]]; then
       # shellcheck disable=SC1090
       source "$GPU_CHECK_SCRIPT"
       check_gpu_free 6500 || exit 1
     fi
-    exec "${UP_CMD[@]}"
+    "${UP_CMD[@]}"
+    exit $?
     ;;
 esac
 
@@ -152,24 +186,47 @@ if [[ "${1:-}" == "--dry-run" ]]; then
   shift
 fi
 
+# `preview [profil] "prompt"` = 512x512, `grid N [profil] "prompt"` = N seeds at once.
+PREVIEW=0
+GRID_N=""
+if [[ "${1:-}" == "preview" ]]; then
+  PREVIEW=1
+  shift
+elif [[ "${1:-}" == "grid" ]]; then
+  shift
+  if [[ $# -lt 1 || ! "${1:-}" =~ ^[0-9]+$ ]]; then
+    echo "Erreur: 'grid' attend un nombre de seeds (ex: ./run_tti.sh grid 4 klein2 \"prompt\")." >&2
+    exit 1
+  fi
+  GRID_N="$1"
+  shift
+fi
+
 MODE="cli"
 if [[ "${1:-}" == "serve" ]]; then
   MODE="serve"
   shift
 fi
 
-PROFILE="fast"
+PROFILE="klein2"
 if [[ $# -gt 0 ]]; then
   case "$1" in
-    fast|z|z-nsfw|z-ctrl|turbo|edit|klein|klein2|anima|sdxl-nsfw|base)
+    z|z-nsfw|z-ctrl|turbo|edit|klein|klein2|anima|sdxl-nsfw|base)
       PROFILE="$1"
       shift
+      ;;
+    fast)
+      echo "Profil 'fast' retiré (TwinFlow jugé inutile) : utiliser 'klein2' (défaut)." >&2
+      exit 1
       ;;
   esac
 fi
 
 USE_PUP=0
 PUP_CPU=0
+PUP_EXTENSA=0
+USE_HIRES_FAST=0
+USE_WARM=0
 USE_TAE=0
 CUSTOM_TAE=""
 NO_CACHE=0
@@ -198,6 +255,19 @@ while [[ $# -gt 0 ]]; do
     --pup-cpu)
       USE_PUP=1
       PUP_CPU=1
+      shift
+      ;;
+    --pup-extensa)
+      USE_PUP=1
+      PUP_EXTENSA=1
+      shift
+      ;;
+    --hires-fast)
+      USE_HIRES_FAST=1
+      shift
+      ;;
+    --warm)
+      USE_WARM=1
       shift
       ;;
     --fast-vae)
@@ -319,6 +389,127 @@ get_arg_val() {
   echo "$default_val"
 }
 
+# Caption via any OpenAI-compatible /v1/chat/completions endpoint. Prints the caption.
+pup_caption() {
+  local port="$1" raw_prompt="$2" width="$3" height="$4"
+  shift 4
+  local refs=("$@")
+  python3 - "$port" "$PUP_PROMPTS_JSON" "$raw_prompt" "$width" "$height" "${refs[@]}" <<'PY'
+import base64, json, mimetypes, os, sys, urllib.request
+
+port, prompts_path, raw_prompt, width, height = sys.argv[1:6]
+ref_imgs = sys.argv[6:]
+with open(prompts_path, "r", encoding="utf-8") as f:
+    sys_prompts = json.load(f)
+
+if ref_imgs:
+    sys_prompt = sys_prompts["i2i"]
+    presence_penalty = 0.0
+    content = []
+    for path in ref_imgs:
+        mime, _ = mimetypes.guess_type(path)
+        if not mime:
+            mime = "image/png"
+        with open(path, "rb") as imgf:
+            b64 = base64.b64encode(imgf.read()).decode("ascii")
+        content.append({"type": "image_url", "image_url": {"url": f"data:{mime};base64,{b64}"}})
+    content.append({"type": "text", "text": raw_prompt})
+else:
+    sys_prompt = sys_prompts["t2i"]
+    presence_penalty = 1.5
+    content = f"TARGET CANVAS: {width}:{height}\n{raw_prompt}"
+
+payload = {
+    "messages": [
+        {"role": "system", "content": sys_prompt},
+        {"role": "user", "content": content},
+    ],
+    "temperature": 0.0,
+    "presence_penalty": presence_penalty,
+    "max_tokens": 512,
+    "chat_template_kwargs": {"enable_thinking": False},
+}
+if os.environ.get("PUP_MODEL"):
+    payload["model"] = os.environ["PUP_MODEL"]
+req = urllib.request.Request(
+    f"http://127.0.0.1:{port}/v1/chat/completions",
+    data=json.dumps(payload).encode("utf-8"),
+    headers={"Content-Type": "application/json"},
+)
+with urllib.request.urlopen(req, timeout=180) as resp:
+    data = json.loads(resp.read().decode("utf-8"))
+text = data["choices"][0]["message"]["content"].strip()
+if not text:
+    raise RuntimeError("Empty caption returned by prompt upsampler")
+print(text)
+PY
+}
+
+# Waits for whatever is holding VRAM (pup server, Extensa) to release it.
+wait_for_vram() {
+  local limit="$1" budget="${2:-40}" used
+  command -v nvidia-smi >/dev/null 2>&1 || return 0
+  for _ in $(seq 1 "$((budget * 2))"); do
+    used=$(nvidia-smi --query-gpu=memory.used --format=csv,noheader,nounits | head -n 1 | tr -d '[:space:]')
+    if [[ "$used" =~ ^[0-9]+$ ]] && (( used < limit )); then
+      return 0
+    fi
+    sleep 0.5
+  done
+  return 1
+}
+
+# Echoes the port of a warm sd-server, or nothing.
+warm_server_port() {
+  local port="${TTI_WARM_PORT:-1234}"
+  if curl -fsS --max-time 2 "http://127.0.0.1:${port}/v1/models" >/dev/null 2>&1; then
+    echo "$port"
+  fi
+}
+
+# Submits a txt2img request to a warm sd-server and writes the PNG to $out.
+# Uses the native SD API (the OpenAI-compatible route ignores steps/seed).
+warm_generate() {
+  local port="$1" out="$2" hires="${3:-0}"
+  python3 - "$port" "$(get_arg_val "" -p --prompt)" "$(get_arg_val "" --negative-prompt)" "$W_VAL" "$H_VAL" \
+    "$(get_arg_val "$DEFAULT_STEPS" --steps)" "$(get_arg_val "" -s --seed)" \
+    "$(get_arg_val "$DEFAULT_CFG" --cfg-scale)" "$(get_arg_val "$DEFAULT_SAMPLER" --sampling-method)" \
+    "$hires" "$out" <<'PY'
+import base64, json, sys, urllib.request
+
+(port, prompt, negative, width, height, steps, seed, cfg, sampler, hires, out) = sys.argv[1:12]
+payload = {"prompt": prompt, "width": int(width), "height": int(height), "steps": int(steps)}
+if negative:
+    payload["negative_prompt"] = negative
+if seed:
+    payload["seed"] = int(seed)
+if cfg:
+    payload["cfg_scale"] = float(cfg)
+if sampler:
+    payload["sampler_name"] = sampler
+if hires == "1":
+    payload.update({"enable_hr": True, "hr_resize_x": int(width), "hr_resize_y": int(height),
+                    "hr_steps": 2, "denoising_strength": 0.45, "hr_upscaler": "Latent"})
+req = urllib.request.Request(
+    f"http://127.0.0.1:{port}/sdapi/v1/txt2img",
+    data=json.dumps(payload).encode("utf-8"),
+    headers={"Content-Type": "application/json"},
+)
+with urllib.request.urlopen(req, timeout=3600) as resp:
+    data = json.loads(resp.read().decode("utf-8"))
+images = data.get("images") or []
+if not images:
+    raise RuntimeError(data.get("error", "empty response"))
+for i, b64 in enumerate(images):
+    path = out if i == 0 else f"{out.rsplit('.', 1)[0]}_{i}.png"
+    if b64.startswith("data:"):
+        b64 = b64.split(",", 1)[1]
+    with open(path, "wb") as f:
+        f.write(base64.b64decode(b64))
+    print(f"[warm] image écrite: {path}")
+PY
+}
+
 run_pup() {
   local raw_prompt="$1" width="$2" height="$3"
   local port="18991"
@@ -383,71 +574,51 @@ run_pup() {
   fi
 
   local expanded
-  expanded="$(python3 - "$port" "$PUP_PROMPTS_JSON" "$raw_prompt" "$width" "$height" "${REF_IMAGES[@]}" <<'PY'
-import base64, json, mimetypes, sys, urllib.request
-
-port, prompts_path, raw_prompt, width, height = sys.argv[1:6]
-ref_imgs = sys.argv[6:]
-with open(prompts_path, "r", encoding="utf-8") as f:
-    sys_prompts = json.load(f)
-
-if ref_imgs:
-    sys_prompt = sys_prompts["i2i"]
-    presence_penalty = 0.0
-    content = []
-    for path in ref_imgs:
-        mime, _ = mimetypes.guess_type(path)
-        if not mime:
-            mime = "image/png"
-        with open(path, "rb") as imgf:
-            b64 = base64.b64encode(imgf.read()).decode("ascii")
-        content.append({"type": "image_url", "image_url": {"url": f"data:{mime};base64,{b64}"}})
-    content.append({"type": "text", "text": raw_prompt})
-else:
-    sys_prompt = sys_prompts["t2i"]
-    presence_penalty = 1.5
-    content = f"TARGET CANVAS: {width}:{height}\n{raw_prompt}"
-
-payload = {
-    "messages": [
-        {"role": "system", "content": sys_prompt},
-        {"role": "user", "content": content},
-    ],
-    "temperature": 0.0,
-    "presence_penalty": presence_penalty,
-    "max_tokens": 512,
-    "chat_template_kwargs": {"enable_thinking": False},
-}
-req = urllib.request.Request(
-    f"http://127.0.0.1:{port}/v1/chat/completions",
-    data=json.dumps(payload).encode("utf-8"),
-    headers={"Content-Type": "application/json"},
-)
-with urllib.request.urlopen(req, timeout=180) as resp:
-    data = json.loads(resp.read().decode("utf-8"))
-text = data["choices"][0]["message"]["content"].strip()
-if not text:
-    raise RuntimeError("Empty caption returned by prompt upsampler")
-print(text)
-PY
-)"
+  expanded="$(pup_caption "$port" "$raw_prompt" "$width" "$height" "${REF_IMAGES[@]}")"
 
   cleanup_pup
   trap - EXIT INT TERM
 
-  # Attente de la libération complète de la VRAM avant lancement de sd-cli (mode GPU uniquement)
-  if [[ "$PUP_CPU" -eq 0 ]] && command -v nvidia-smi >/dev/null 2>&1; then
-    for _ in $(seq 1 40); do
-      local used
-      used=$(nvidia-smi --query-gpu=memory.used --format=csv,noheader,nounits | head -n 1 | tr -d '[:space:]')
-      if [[ "$used" =~ ^[0-9]+$ ]] && (( used < 500 )); then
-        break
-      fi
-      sleep 0.25
-    done
+  if [[ "$PUP_CPU" -eq 0 ]]; then
+    wait_for_vram 500 10 || true
   fi
 
   echo "[run_tti $pup_mode] Caption générée :" >&2
+  echo "  $expanded" >&2
+  printf '%s' "$expanded"
+}
+
+# --pup-extensa: reuse a running Extensa (:8087, then :8080) instead of spawning
+# the 5 GiB local upsampler. Extensa frees VRAM on its own --idle-sleep timer,
+# so launch it with EXTENSA_IDLE_SLEEP=15 for a quick handoff.
+run_pup_extensa() {
+  local raw_prompt="$1" width="$2" height="$3"
+  local port="${TTI_EXTENSA_PORT:-}"
+  if [[ -z "$port" ]]; then
+    local candidate
+    for candidate in 8087 8080; do
+      if curl -fsS --max-time 2 "http://127.0.0.1:${candidate}/health" >/dev/null 2>&1; then
+        port="$candidate"
+        break
+      fi
+    done
+  fi
+  if [[ -z "$port" ]]; then
+    echo "Erreur: --pup-extensa demandé mais aucun serveur Extensa ne répond sur :8087/:8080." >&2
+    echo "  Démarrez-le: EXTENSA_IDLE_SLEEP=15 $HOME/apps/extensa/run_extensa.sh" >&2
+    echo "  ou utilisez --pup / --pup-cpu." >&2
+    exit 1
+  fi
+
+  echo "[run_tti --pup-extensa] Caption via Extensa :$port ..." >&2
+  local expanded
+  expanded="$(PUP_MODEL="${PUP_MODEL:-qwen4-35b-a3b}" pup_caption "$port" "$raw_prompt" "$width" "$height" "${REF_IMAGES[@]}")"
+
+  if ! wait_for_vram 700 "${TTI_EXTENSA_WAIT:-90}"; then
+    echo "[run_tti --pup-extensa] Attention: Extensa n'a pas libéré la VRAM (idle-sleep trop long ?)." >&2
+  fi
+
+  echo "[run_tti --pup-extensa] Caption générée :" >&2
   echo "  $expanded" >&2
   printf '%s' "$expanded"
 }
@@ -467,28 +638,16 @@ DEFAULT_W=1024
 DEFAULT_H=1024
 
 case "$PROFILE" in
-  fast)
-    DIFF_MODEL="$MODELS_DIR/diffusion/TwinFlow_Z_Image_Turbo_exp-Q5_0.gguf"
-    LLM_MODEL="$QWEN3_4B_UNCENSORED"
-    VAE_MODEL="$MODELS_DIR/vae/flux1_ae.safetensors"
-    TAE_MODEL="$TAEF1_MODEL"
-    DEFAULT_STEPS=3
-    DEFAULT_CFG="1.0"
-    DEFAULT_SAMPLER="euler"
-    has_arg --scheduler || PROFILE_ARGS+=(--scheduler smoothstep)
-    if [[ "$HAS_CONTROL_IMG" -eq 1 ]]; then
-      has_arg --control-net || PROFILE_ARGS+=(--control-net "$Z_CONTROLNET")
-      has_arg --control-strength || PROFILE_ARGS+=(--control-strength 0.8)
-    fi
-    ;;
   z)
     DIFF_MODEL="$MODELS_DIR/diffusion/z_image_turbo-Q4_K.gguf"
     LLM_MODEL="$QWEN3_4B_UNCENSORED"
     VAE_MODEL="$MODELS_DIR/vae/flux1_ae.safetensors"
     TAE_MODEL="$TAEF1_MODEL"
-    DEFAULT_STEPS=8
+    DEFAULT_STEPS=6
     DEFAULT_CFG="1.0"
     DEFAULT_SAMPLER="euler"
+    USE_TAE=1
+    USE_I8=1
     has_arg --lora-model-dir || PROFILE_ARGS+=(--lora-model-dir "$MODELS_DIR/lora")
     if [[ "$HAS_CONTROL_IMG" -eq 1 ]]; then
       has_arg --control-net || PROFILE_ARGS+=(--control-net "$Z_CONTROLNET")
@@ -532,7 +691,9 @@ case "$PROFILE" in
     DEFAULT_STEPS=8
     DEFAULT_CFG="1.0"
     DEFAULT_SAMPLER="euler"
+    USE_I8=1
     has_arg --sigmas || PROFILE_ARGS+=(--sigmas qwen-image-2.1-turbo)
+    has_arg --model-args || PROFILE_ARGS+=(--model-args qwen_image_2_1_prefix_cache_type=q8_0)
     ;;
   edit)
     DIFF_MODEL="$MODELS_DIR/diffusion/Qwen-Image-2.1-Turbo-AD-Q4_K.gguf"
@@ -545,16 +706,19 @@ case "$PROFILE" in
     DEFAULT_STEPS=8
     DEFAULT_CFG="1.0"
     DEFAULT_SAMPLER="euler"
+    USE_I8=1
     has_arg --sigmas || PROFILE_ARGS+=(--sigmas qwen-image-2.1-turbo)
+    has_arg --model-args || PROFILE_ARGS+=(--model-args qwen_image_2_1_prefix_cache_type=q8_0)
     ;;
   klein)
     DIFF_MODEL="$MODELS_DIR/diffusion/FLUX-3-Image-Klein-AD-Q4_K.gguf"
     LLM_MODEL="$MODELS_DIR/llm/Qwen3-VL-4B-Instruct-Uncensored-AD-Q4_K.gguf"
     VAE_MODEL="$FLUX2_SMALL_VAE"
     TAE_MODEL="$TAEF2_MODEL"
-    DEFAULT_STEPS=16
+    DEFAULT_STEPS=12
     DEFAULT_CFG="1.0"
     DEFAULT_SAMPLER="euler"
+    USE_I8=1
     if [[ "$NO_CACHE" -eq 0 ]] && ! has_arg --cache-mode; then
       PROFILE_ARGS+=(--cache-mode easycache)
     fi
@@ -567,15 +731,17 @@ case "$PROFILE" in
     DEFAULT_STEPS=4
     DEFAULT_CFG="1.0"
     DEFAULT_SAMPLER="euler"
+    USE_I8=1
     ;;
   anima)
     DIFF_MODEL="$MODELS_DIR/diffusion/anima-turbo-v1.2b-Q8_0.gguf"
     LLM_MODEL="$MODELS_DIR/llm/Qwen3-0.6B-Base.Q8_0.gguf"
     VAE_MODEL="$MODELS_DIR/vae/wan_2.1_vae.safetensors"
     TAE_MODEL="$TAEW21_MODEL"
-    DEFAULT_STEPS=10
+    DEFAULT_STEPS=8
     DEFAULT_CFG="1.0"
     DEFAULT_SAMPLER="euler"
+    USE_I8=1
     has_arg --lora-model-dir || PROFILE_ARGS+=(--lora-model-dir "$MODELS_DIR/lora")
     ;;
   sdxl-nsfw)
@@ -600,8 +766,37 @@ case "$PROFILE" in
     ;;
 esac
 
+if [[ "$DRY_RUN" -eq 0 ]]; then
+  NEEDED_MODELS=("$FULL_MODEL" "$DIFF_MODEL" "$LLM_MODEL" "$VAE_MODEL" "$LLM_VISION")
+  [[ "$USE_TAE" -eq 1 ]] && NEEDED_MODELS+=("${CUSTOM_TAE:-$TAE_MODEL}")
+  check_luks_mount "${NEEDED_MODELS[@]}"
+fi
+
 W_VAL="$(get_arg_val "$DEFAULT_W" -W --width)"
 H_VAL="$(get_arg_val "$DEFAULT_H" -H --height)"
+
+if [[ "$PREVIEW" -eq 1 ]] && ! has_arg -W --width; then
+  DEFAULT_W=512
+  W_VAL=512
+fi
+if [[ "$PREVIEW" -eq 1 ]] && ! has_arg -H --height; then
+  DEFAULT_H=512
+  H_VAL=512
+fi
+
+# --hires-fast: sample the base pass at half resolution, then let the native
+# highres fix (latent upscale + short second pass) reach the requested size.
+if [[ "$USE_HIRES_FAST" -eq 1 ]]; then
+  if ! has_arg -W --width; then
+    DEFAULT_W=$((W_VAL / 2))
+  fi
+  if ! has_arg -H --height; then
+    DEFAULT_H=$((H_VAL / 2))
+  fi
+  [[ -n "$GRID_N" ]] && GRID_N=""
+  PROFILE_ARGS+=(--hires --hires-width "$W_VAL" --hires-height "$H_VAL" --hires-steps 2
+                 --hires-denoising-strength 0.45 --hires-upscaler Latent)
+fi
 
 set_prompt_arg() {
   local new_p="$1"
@@ -652,7 +847,7 @@ has_arg --offload-to-cpu --params-backend || BASE_ARGS+=(--offload-to-cpu)
 has_arg --flash-attn --fa --diffusion-fa || BASE_ARGS+=(--flash-attn off,diffusion=on)
 has_arg --mmap || BASE_ARGS+=(--mmap)
 has_arg -t --threads || BASE_ARGS+=(-t 4)
-if [[ "$USE_I8" -eq 1 ]] && ! has_arg --linear-type; then
+if [[ "$USE_I8" -eq 1 && "${TTI_DISABLE_I8:-0}" != 1 ]] && ! has_arg --linear-type; then
   BASE_ARGS+=(--linear-type dit=i8)
 fi
 BASE_ARGS+=("${PROFILE_ARGS[@]}")
@@ -662,6 +857,11 @@ if [[ "$MODE" == "serve" ]]; then
   has_arg --listen-ip -l || CMD+=(--listen-ip 127.0.0.1)
   has_arg --listen-port || CMD+=(--listen-port 1234)
   has_arg --output-dir || CMD+=(--output-dir "$OUT_DIR")
+  # Warm server: keep prompt conditionings so prompt tweaks skip the TE pass.
+  has_arg --conditioning-cache-size || CMD+=(--conditioning-cache-size 16)
+  if [[ -n "${TTI_IDLE_TTL:-}" ]] && ! has_arg --weight-residency-ttl; then
+    CMD+=(--weight-residency-ttl "$TTI_IDLE_TTL")
+  fi
   CMD+=("${ARGS[@]}")
 
   if [[ "$DRY_RUN" -eq 1 ]]; then
@@ -676,9 +876,12 @@ if [[ "$MODE" == "serve" ]]; then
     check_gpu_free 6500 || exit 1
   fi
 
+  # A warm server idles between requests; `run_tti.sh stop` releases the fan.
+  fan_on
   mkdir -p "$OUT_DIR"
   echo $$ >"$PID_FILE"
-  trap 'rm -f "$PID_FILE"' EXIT
+  echo "$PROFILE" >"$SERVER_PROFILE_FILE"
+  trap 'rm -f "$PID_FILE" "$SERVER_PROFILE_FILE"' EXIT
   exec "${CMD[@]}"
 fi
 
@@ -695,13 +898,20 @@ if ! has_arg -p --prompt; then
   exit 1
 fi
 
+if [[ "$DRY_RUN" -eq 0 && "$USE_PUP" -eq 1 && "$PUP_EXTENSA" -eq 1 ]]; then
+  RAW_P="$(get_arg_val "" -p --prompt)"
+  EXPANDED_P="$(run_pup_extensa "$RAW_P" "$W_VAL" "$H_VAL")"
+  set_prompt_arg "$EXPANDED_P"
+fi
+
 if [[ "$DRY_RUN" -eq 0 && "$USE_PUP" -eq 1 && "$PUP_CPU" -eq 1 ]]; then
   RAW_P="$(get_arg_val "" -p --prompt)"
   EXPANDED_P="$(run_pup "$RAW_P" "$W_VAL" "$H_VAL")"
   set_prompt_arg "$EXPANDED_P"
 fi
 
-if [[ "$DRY_RUN" -eq 0 ]]; then
+# --warm talks to the server that owns the GPU, so it must skip the "GPU busy" guard.
+if [[ "$DRY_RUN" -eq 0 && "$USE_WARM" -eq 0 ]]; then
   if [[ -f "$GPU_CHECK_SCRIPT" ]]; then
     # shellcheck disable=SC1090
     source "$GPU_CHECK_SCRIPT"
@@ -710,7 +920,7 @@ if [[ "$DRY_RUN" -eq 0 ]]; then
 fi
 
 # Prompt Upsampling (--pup GPU) avant sd-cli
-if [[ "$USE_PUP" -eq 1 && "$PUP_CPU" -eq 0 && "$DRY_RUN" -eq 0 ]]; then
+if [[ "$USE_PUP" -eq 1 && "$PUP_CPU" -eq 0 && "$PUP_EXTENSA" -eq 0 && "$DRY_RUN" -eq 0 ]]; then
   RAW_P="$(get_arg_val "" -p --prompt)"
   EXPANDED_P="$(run_pup "$RAW_P" "$W_VAL" "$H_VAL")"
   set_prompt_arg "$EXPANDED_P"
@@ -742,7 +952,29 @@ if ! has_arg -o --output; then
 else
   OUT_PATH="$(get_arg_val "$OUT_DIR/output.png" -o --output)"
 fi
+[[ -n "$GRID_N" ]] && CMD+=(-b "$GRID_N")
 CMD+=("${ARGS[@]}")
+
+if [[ "$USE_WARM" -eq 1 && "$DRY_RUN" -eq 0 ]]; then
+  WARM_PORT="$(warm_server_port)"
+  if [[ -z "$WARM_PORT" ]]; then
+    echo "Aucun sd-server chaud sur :${TTI_WARM_PORT:-1234} -> génération à froid." >&2
+  else
+    if [[ "$USE_PUP" -eq 1 && "$PUP_EXTENSA" -eq 0 ]]; then
+      echo "Erreur: --warm et --pup (GPU) sont incompatibles : le serveur chaud occupe déjà la VRAM." >&2
+      echo "  Utilisez --pup-extensa ou --pup-cpu." >&2
+      exit 1
+    fi
+    if [[ -f "$SERVER_PROFILE_FILE" && "$(cat "$SERVER_PROFILE_FILE")" != "$PROFILE" ]]; then
+      echo "Erreur: le serveur chaud charge '$(cat "$SERVER_PROFILE_FILE")', pas '$PROFILE'." >&2
+      echo "  ./run_tti.sh stop puis ./run_tti.sh serve $PROFILE --tae" >&2
+      exit 1
+    fi
+    mkdir -p "$(dirname "$OUT_PATH")"
+    warm_generate "$WARM_PORT" "$OUT_PATH" "$USE_HIRES_FAST"
+    exit 0
+  fi
+fi
 
 if [[ "$DRY_RUN" -eq 1 ]]; then
   printf '%q ' "${CMD[@]}"
@@ -754,9 +986,14 @@ if [[ "$DRY_RUN" -eq 1 ]]; then
   exit 0
 fi
 
+fan_on
+trap fan_off EXIT
+
 if [[ "$USE_UPSCALE" -eq 1 ]]; then
   "${CMD[@]}"
-  exec "$SD_CLI" -M upscale --upscale-model "$UPSCALE_MODEL" --upscale-tile-size 128 -i "$OUT_PATH" -o "$OUT_PATH"
+  "$SD_CLI" -M upscale --upscale-model "$UPSCALE_MODEL" --upscale-tile-size 128 -i "$OUT_PATH" -o "$OUT_PATH"
+  exit $?
 fi
 
-exec "${CMD[@]}"
+"${CMD[@]}"
+exit $?

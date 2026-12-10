@@ -1,0 +1,303 @@
+diff --git a/include/engine/community_models/reverb/generator.h b/include/engine/community_models/reverb/generator.h
+index c11510e..8af446e 100644
+--- a/include/engine/community_models/reverb/generator.h
++++ b/include/engine/community_models/reverb/generator.h
+@@ -42,8 +42,10 @@ struct ReverbSamplerConfig {
+ 
+ struct ReverbGeneratorStats {
+     double prefix_ms = 0.0;
+-    double passes_ms = 0.0;
+-    double sampling_ms = 0.0;
++    double passes_ms = 0.0;     // GPU compute + sync per target pass (uploads + D2H excluded)
++    double d2h_ms = 0.0;        // logits GPU->CPU copies, one per target pass
++    double sampling_ms = 0.0;   // CPU log_softmax/argmax/gumbel/remask, main steps AND polish
++    double build_target_ms = 0.0;  // target graph build on a frames change
+     int64_t passes = 0;
+ };
+ 
+diff --git a/src/community_models/reverb/generator.cpp b/src/community_models/reverb/generator.cpp
+index 097fa98..a451fdc 100644
+--- a/src/community_models/reverb/generator.cpp
++++ b/src/community_models/reverb/generator.cpp
+@@ -24,6 +24,7 @@
+ #include <random>
+ #include <stdexcept>
+ #include <string>
++#include <thread>
+ #include <utility>
+ 
+ namespace engine::community_models::reverb {
+@@ -118,8 +119,11 @@ struct ReverbGenerator::Impl {
+         std::unique_ptr<core::PreparedGraph> graph;
+         ggml_tensor * ids = nullptr;
+         ggml_tensor * positions = nullptr;
+-        ggml_tensor * mask = nullptr;
+-        ggml_tensor * logits = nullptr;
++        ggml_tensor * mask = nullptr;         // null on the main graph: attend everything
++        // Head slices this graph computes. The main passes only ever read codebooks 0-1,
++        // polish-1 reads 2-7 and polish-2 reads 4-7, so each graph projects only the
++        // audio_heads rows it needs (the unused rows were 75% of the logits D2H).
++        std::vector<ggml_tensor *> logits;
+         int64_t frames = 0;
+     };
+ 
+@@ -136,7 +140,8 @@ struct ReverbGenerator::Impl {
+     std::vector<ggml_tensor *> cache_v;
+     int64_t cache_tokens = 0;
+     std::unique_ptr<PrefixGraph> prefix_graph;
+-    std::unique_ptr<TargetGraph> target_graph;
++    std::unique_ptr<TargetGraph> target_main;
++    std::unique_ptr<TargetGraph> target_polish;
+ 
+     void load(assets::TensorStorageType storage_type) {
+         const auto & a = arch;
+@@ -239,7 +244,8 @@ struct ReverbGenerator::Impl {
+     void build_prefix(int64_t text_tokens, int64_t reference_frames) {
+         const auto & a = arch;
+         const int64_t prefix_tokens = text_tokens + reference_frames;
+-        target_graph.reset();
++        target_main.reset();
++        target_polish.reset();
+         prefix_graph.reset();
+         cache_k.clear();
+         cache_v.clear();
+@@ -309,27 +315,48 @@ struct ReverbGenerator::Impl {
+         ggml_backend_synchronize(backend);
+     }
+ 
+-    std::unique_ptr<TargetGraph> build_target(int64_t frames) {
++    // The main graph needs codebooks 0-1 of audio_heads, the polish graph 2-7 and 4-7;
++    // each projects only its own row slice of the head matrix.
++    std::unique_ptr<TargetGraph> build_target(int64_t frames, bool polish) {
+         const auto & a = arch;
+         auto t = std::make_unique<TargetGraph>();
+         t->frames = frames;
+         t->graph = std::make_unique<core::PreparedGraph>(*execution,
+-            core::PreparedGraphConfig{"reverb.target", graph_bytes(a.num_hidden_layers), 16384,
+-                4 * ggml_tensor_overhead()});
++            core::PreparedGraphConfig{polish ? "reverb.target.polish" : "reverb.target.main",
++                graph_bytes(a.num_hidden_layers), 16384, 4 * ggml_tensor_overhead()});
+         auto * ctx = t->graph->build_context().ggml;
+         auto * inputs = t->graph->persistent_build_context().ggml;
+         t->ids = ggml_new_tensor_1d(inputs, GGML_TYPE_I32, a.codebooks * frames);
+         t->positions = ggml_new_tensor_1d(inputs, GGML_TYPE_I32, frames);
+-        t->mask = ggml_new_tensor_2d(inputs, GGML_TYPE_F32, cache_tokens + frames, frames);
++        if (polish) {
++            t->mask = ggml_new_tensor_2d(inputs, GGML_TYPE_F32, cache_tokens + frames, frames);
++        }
+         t->graph->allocate_persistent();
+         ggml_tensor * x = audio_frame_embeddings(ctx, weights.audio_embeddings, t->ids, a.codebooks, frames);
+         for (size_t i = 0; i < weights.layers.size(); ++i) {
+             x = layer(ctx, t->graph->graph(), x, t->positions, i, t->mask, false);
+         }
+         x = rms_norm(ctx, x, weights.norm, a.rms_norm_eps);
+-        t->logits = ggml_mul_mat(ctx, weights.audio_heads, x);  // [codebooks * codes, frames]
+-        ggml_set_output(t->logits);
+-        ggml_build_forward_expand(t->graph->graph(), t->logits);
++        const auto head_view = [&](int64_t first_row, int64_t rows) {
++            return ggml_view_2d(ctx, weights.audio_heads, a.hidden_size, rows,
++                weights.audio_heads->nb[1], static_cast<size_t>(first_row) * weights.audio_heads->nb[1]);
++        };
++        if (polish) {
++            // Both head slices are outputs of the one polish graph, so each polish pass
++            // computes 10*codes rows even though it reads one slice (codes 4..7 are a row
++            // subset of codes 2..7). That is ~1.2 ms/take of extra GEMM — deliberately not
++            // split into two graphs, because a third graph adds ~4 ms to every frames-change
++            // rebuild, which every sentence-level request pays; the split only wins for
++            // takes longer than ~3 s of changed-frame reuse.
++            t->logits.push_back(ggml_mul_mat(ctx, head_view(2 * a.codes, 6 * a.codes), x));
++            t->logits.push_back(ggml_mul_mat(ctx, head_view(4 * a.codes, 4 * a.codes), x));
++        } else {
++            t->logits.push_back(ggml_mul_mat(ctx, head_view(0, 2 * a.codes), x));
++        }
++        for (ggml_tensor * out : t->logits) {
++            ggml_set_output(out);
++            ggml_build_forward_expand(t->graph->graph(), out);
++        }
+         t->graph->allocate();
+         std::vector<int32_t> pos(static_cast<size_t>(frames));
+         std::iota(pos.begin(), pos.end(), static_cast<int32_t>(cache_tokens));
+@@ -441,16 +468,18 @@ std::vector<int32_t> ReverbGenerator::generate(
+     const int64_t C = a.codebooks;
+     const int64_t V = a.codes;
+     const int64_t K = a.mask_id;  // predictable codes per codebook
+-    if (!impl.target_graph || impl.target_graph->frames != F) {
+-        impl.target_graph = impl.build_target(F);
++    if (!impl.target_main || impl.target_main->frames != F) {
++        const auto build_start = Clock::now();
++        impl.target_main = impl.build_target(F, false);
++        impl.target_polish = impl.build_target(F, true);
++        impl.stats.build_target_ms = engine::debug::elapsed_ms(build_start, Clock::now());
+     }
+-    auto * target = impl.target_graph.get();
+     impl.stats.prefix_ms = engine::debug::elapsed_ms(prefix_start, Clock::now());
+ 
+-    // Masks: plain attends to everything; polish adds polish_bias on the reference frames' keys.
++    // The polish mask adds polish_bias on the reference frames' keys; the main graph
++    // carries no mask at all (attend everything, no [P+F, F] zero tensor to read).
+     const int64_t keys = P + F;
+-    std::vector<float> plain(static_cast<size_t>(keys * F), 0.0F);
+-    std::vector<float> polish = plain;
++    std::vector<float> polish(static_cast<size_t>(keys * F), 0.0F);
+     for (int64_t q = 0; q < F; ++q) {
+         for (int64_t k = P - reference_frames; k < P; ++k) {
+             polish[static_cast<size_t>(q * keys + k)] = config.polish_bias;
+@@ -458,14 +487,17 @@ std::vector<int32_t> ReverbGenerator::generate(
+     }
+ 
+     std::vector<int32_t> tokens(static_cast<size_t>(C * F), a.mask_id);  // [C, F]
+-    std::vector<float> logits(static_cast<size_t>(C * V * F));
+-    bool mask_is_polish = true;  // forces the first upload
+-    const auto pass = [&](bool use_polish) {
++    // Per-pass head slices on the host: main reads codebooks 0-1, polish-1 2-7, polish-2 4-7.
++    std::vector<float> host_main(static_cast<size_t>(F * 2 * V));
++    std::vector<float> host_polish1(static_cast<size_t>(F * 6 * V));
++    std::vector<float> host_polish2(static_cast<size_t>(F * 4 * V));
++    bool mask_is_polish = false;  // uploads once, before the first polish pass
++    const auto pass = [&](bool use_polish, std::vector<float> & host, ggml_tensor * out) {
+         const auto start = Clock::now();
+-        if (use_polish != mask_is_polish) {
+-            const auto & m = use_polish ? polish : plain;
+-            ggml_backend_tensor_set(target->mask, m.data(), 0, m.size() * sizeof(float));
+-            mask_is_polish = use_polish;
++        auto & target = use_polish ? *impl.target_polish : *impl.target_main;
++        if (use_polish && !mask_is_polish) {
++            ggml_backend_tensor_set(target.mask, polish.data(), 0, polish.size() * sizeof(float));
++            mask_is_polish = true;
+         }
+         std::vector<int32_t> ids(tokens.size());
+         for (int64_t c = 0; c < C; ++c) {
+@@ -474,22 +506,53 @@ std::vector<int32_t> ReverbGenerator::generate(
+                 ids[at] = tokens[at] + static_cast<int32_t>(c * V);
+             }
+         }
+-        ggml_backend_tensor_set(target->ids, ids.data(), 0, ids.size() * sizeof(int32_t));
+-        target->graph->compute();
++        ggml_backend_tensor_set(target.ids, ids.data(), 0, ids.size() * sizeof(int32_t));
++        target.graph->compute();
+         ggml_backend_synchronize(impl.backend);
+-        ggml_backend_tensor_get(target->logits, logits.data(), 0, logits.size() * sizeof(float));
+         impl.stats.passes_ms += engine::debug::elapsed_ms(start, Clock::now());
++        const auto d2h_start = Clock::now();
++        ggml_backend_tensor_get(out, host.data(), 0, host.size() * sizeof(float));
++        impl.stats.d2h_ms += engine::debug::elapsed_ms(d2h_start, Clock::now());
+         ++impl.stats.passes;
+     };
+-    // log-probabilities of codebook c at frame f, the mask excluded: lp[(slot) * K + code]
++    // log-probabilities of codebook first+c at frame f, the mask excluded:
++    // lp[((c) * F + f) * K + code], read from a host head slice whose first row is
++    // codebook `slice_base` and whose per-frame row stride is src.size() / F.
+     std::vector<float> lp;
+-    const auto log_probs = [&](int64_t first_codebook, int64_t count) {
++    const auto log_probs = [&](int64_t slice_base, int64_t first_codebook, int64_t count,
++                               const std::vector<float> & src) {
++        const int64_t slice_rows = static_cast<int64_t>(src.size()) / F;
+         lp.assign(static_cast<size_t>(count * F * K), 0.0F);
+-        for (int64_t c = 0; c < count; ++c) {
+-            for (int64_t f = 0; f < F; ++f) {
+-                const float * row = logits.data() + static_cast<size_t>(f * C * V + (first_codebook + c) * V);
++        const int64_t rows = count * F;  // one independent log_softmax per row
++        const auto block = [&](int64_t from, int64_t to) {
++            for (int64_t r = from; r < to; ++r) {
++                const int64_t c = r / F;
++                const int64_t f = r % F;
++                const float * row = src.data() +
++                    static_cast<size_t>(f * slice_rows + (first_codebook + c - slice_base) * V);
+                 log_softmax_row(row, V, K, lp.data() + static_cast<size_t>((c * F + f) * K));
+             }
++        };
++        unsigned int threads = std::thread::hardware_concurrency();
++        if (threads > 4) {
++            threads = 4;  // the CPU is also feeding the GPU; do not take every core
++        }
++        if (rows < 64 || threads <= 1) {
++            block(0, rows);
++            return;
++        }
++        std::vector<std::thread> pool;
++        const int64_t chunk = (rows + threads - 1) / threads;
++        for (unsigned int i = 1; i < threads; ++i) {
++            const int64_t from = static_cast<int64_t>(i) * chunk;
++            if (from >= rows) {
++                break;
++            }
++            pool.emplace_back(block, from, std::min(from + chunk, rows));
++        }
++        block(0, std::min(chunk, rows));
++        for (std::thread & th : pool) {
++            th.join();
+         }
+     };
+     const auto argmax = [&](const float * row) {
+@@ -515,9 +578,9 @@ std::vector<int32_t> ReverbGenerator::generate(
+     const float inf = std::numeric_limits<float>::infinity();
+ 
+     for (int64_t step = 0; step < config.steps; ++step) {
+-        pass(false);
++        pass(false, host_main, impl.target_main->logits[0]);
+         const auto sampling_start = Clock::now();
+-        log_probs(0, 2);
++        log_probs(0, 0, 2, host_main);
+         int64_t left = 0;
+         int64_t revealed = 0;
+         for (int64_t s = 0; s < slots; ++s) {
+@@ -573,27 +636,34 @@ std::vector<int32_t> ReverbGenerator::generate(
+     }
+ 
+     // Polish: codebooks 2-3 from the first pass, then 4-7 guided against the first pass's view.
+-    pass(true);
+-    log_probs(2, 6);
+-    std::vector<float> first = lp;  // codebooks 2..7
++    pass(true, host_polish1, impl.target_polish->logits[0]);
++    const auto polish1_start = Clock::now();
++    // argmax(log_softmax(z)) == argmax(z): codebooks 2-3 read the raw logits directly.
+     for (int64_t c = 0; c < 2; ++c) {
+         for (int64_t f = 0; f < F; ++f) {
+-            tokens[static_cast<size_t>((2 + c) * F + f)] = argmax(first.data() + static_cast<size_t>((c * F + f) * K));
++            tokens[static_cast<size_t>((2 + c) * F + f)] =
++                argmax(host_polish1.data() + static_cast<size_t>((f * 6 * V + c * V)));
+         }
+     }
+-    pass(true);
+-    log_probs(4, 4);
++    // codebooks 4-7 keep their log-probabilities, the guidance step compares against them.
++    log_probs(2, 4, 4, host_polish1);
++    std::vector<float> first = lp;  // codebooks 4..7
++    impl.stats.sampling_ms += engine::debug::elapsed_ms(polish1_start, Clock::now());
++    pass(true, host_polish2, impl.target_polish->logits[1]);
++    const auto polish2_start = Clock::now();
++    log_probs(4, 4, 4, host_polish2);
+     std::vector<float> guided(static_cast<size_t>(K));
+     for (int64_t c = 0; c < 4; ++c) {
+         for (int64_t f = 0; f < F; ++f) {
+             const float * second = lp.data() + static_cast<size_t>((c * F + f) * K);
+-            const float * earlier = first.data() + static_cast<size_t>(((2 + c) * F + f) * K);
++            const float * earlier = first.data() + static_cast<size_t>((c * F + f) * K);
+             for (int64_t i = 0; i < K; ++i) {
+                 guided[static_cast<size_t>(i)] = second[i] + config.polish_guidance * (second[i] - earlier[i]);
+             }
+             tokens[static_cast<size_t>((4 + c) * F + f)] = argmax(guided.data());
+         }
+     }
++    impl.stats.sampling_ms += engine::debug::elapsed_ms(polish2_start, Clock::now());
+     return tokens;
+ }
+ 
+diff --git a/src/community_models/reverb/session.cpp b/src/community_models/reverb/session.cpp
+index 9216557..862efe0 100644
+--- a/src/community_models/reverb/session.cpp
++++ b/src/community_models/reverb/session.cpp
+@@ -283,7 +283,12 @@ public:
+         }
+         debug::timing_log_scalar("reverb.generate_ms", generate_ms);
+         debug::timing_log_scalar("reverb.decode_ms", decode_ms);
+-        debug::timing_log_scalar("reverb.prefix_ms", generator_->last_stats().prefix_ms);
++        const auto & gs = generator_->last_stats();
++        debug::timing_log_scalar("reverb.prefix_ms", gs.prefix_ms);
++        debug::timing_log_scalar("reverb.passes_ms", gs.passes_ms);
++        debug::timing_log_scalar("reverb.d2h_ms", gs.d2h_ms);
++        debug::timing_log_scalar("reverb.sampling_ms", gs.sampling_ms);
++        debug::timing_log_scalar("reverb.build_target_ms", gs.build_target_ms);
+         debug::timing_log_scalar("session.wall_ms", debug::elapsed_ms(start));
+         runtime::TaskResult result;
+         result.audio_output = std::move(audio);

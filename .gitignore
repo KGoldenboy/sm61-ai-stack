@@ -6,12 +6,24 @@
 *.bin
 *.pack
 *.npz
+*.nemo
+*.pt
+*.7z
+*.wav
+*.mp3
+*.mp4
+*.webm
+*.png
+*.jpg
+*.jpeg
 
 # Generated configs (templates are *.json.in)
 configs/strata/*.json
 !configs/strata/*.json.in
 configs/polystrata/*.json
 !configs/polystrata/*.json.in
+configs/llama-swap.yaml
+tts/gguf_reverb/server.json
 
 # Builds / Python
 build/
@@ -29,6 +41,12 @@ outputs/
 bench/last.log
 bench/results.jsonl
 logs/
+tts/reverb_sm61/refs/
+tts/reverb_sm61/out_tests/
+tts/reverb_sm61/build_ptxas.log
+tts/reverb_sm61/libreverb_sm61.so
+ocr/transcriptions/
+ocr/results-*/
 
 # Secrets and local state
 .env
@@ -37,3 +55,5 @@ auth.json
 .cache/
 *_history
 .DS_Store
+ocr/certif*/
+ocr/server-*.log

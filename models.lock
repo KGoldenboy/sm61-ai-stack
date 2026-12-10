@@ -492,6 +492,64 @@
       "dest": "apps/TTI/models/clip_vision/clip_vision_h.safetensors",
       "status": "search",
       "search": "https://huggingface.co/models?search=clip_vision_h.safetensors"
+    },
+    {
+      "role": "asr/fluid-speech",
+      "dest": "apps/ASR/models/fluid-speech-pro-q8_0.gguf",
+      "status": "verify",
+      "repo": "Etherll/Fluid-Speech-Pro-GGUF",
+      "file": "fluid-speech-pro-q8_0.gguf"
+    },
+    {
+      "role": "tts/reverb",
+      "dest": "apps/TTS/newModels/tts/gguf_reverb/models/reverb-tts-q8_0.gguf",
+      "status": "verify",
+      "repo": "JRufer/Reverb-TTS-GGUF",
+      "file": "reverb-tts-q8_0.gguf"
+    },
+    {
+      "role": "ocr/paddle-18",
+      "dest": "apps/OCR/models-paddle-18/PaddleOCR-VL-1.8.Q8_0.gguf",
+      "status": "verify",
+      "repo": "prithivMLmods/PaddleOCR-VL-1.8-GGUF",
+      "file": "PaddleOCR-VL-1.8.Q8_0.gguf"
+    },
+    {
+      "role": "ocr/paddle-18-mmproj",
+      "dest": "apps/OCR/models-paddle-18/PaddleOCR-VL-1.8.mmproj-q8_0-800k4320.gguf",
+      "status": "derived",
+      "repo": "prithivMLmods/PaddleOCR-VL-1.8-GGUF",
+      "file": "PaddleOCR-VL-1.8.mmproj-bf16.gguf",
+      "recipe": "ocr/pad_mmproj_4320.py (ffn_down 4304->4320, min_pixels=112896, max_pixels=800000) then llama-quantize q8_0",
+      "sha256": "8d0cc235bb5281a668840c59ff7959dcb9e4399569f814cefe5bbbb24a32ffd9"
+    },
+    {
+      "role": "ocr/lighton",
+      "dest": "apps/OCR/models-lighton/LightOnOCR-3-1B.Q8_0.gguf",
+      "status": "verify",
+      "repo": "richardyoung/LightOnOCR-3-1B-GGUF",
+      "file": "LightOnOCR-3-1B.Q8_0.gguf"
+    },
+    {
+      "role": "ocr/lighton-mmproj",
+      "dest": "apps/OCR/models-lighton/LightOnOCR-3-1B.mmproj-q8_0.gguf",
+      "status": "verify",
+      "repo": "richardyoung/LightOnOCR-3-1B-GGUF",
+      "file": "LightOnOCR-3-1B.mmproj-q8_0.gguf"
+    },
+    {
+      "role": "extensa/nvfp4",
+      "dest": "apps/qwen4-nvme/extensa/qwen4-35b-a3b-nvfp4",
+      "status": "verify",
+      "repo": "RadixArk/Qwen4-35B-A3B-NVFP4",
+      "file": "(11-shard directory)"
+    },
+    {
+      "role": "extensa/nvfp4-uncensored",
+      "dest": "apps/qwen4-nvme/extensa/qwen4-35b-a3b-uncensored-nvfp4",
+      "status": "verify",
+      "repo": "benthecarman/Qwen4-35B-A3B-uncensored-NVFP4",
+      "file": "(11-shard directory)"
     }
   ]
 }

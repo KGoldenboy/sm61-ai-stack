@@ -1,0 +1,368 @@
+diff --git a/src/models/qwen4_moe/engine.cpp b/src/models/qwen4_moe/engine.cpp
+index 80b333a..9b536f1 100644
+--- a/src/models/qwen4_moe/engine.cpp
++++ b/src/models/qwen4_moe/engine.cpp
+@@ -5096,6 +5096,8 @@ bool Qwen4Engine::forward_prefill_gpu(const int32_t* token_ids,
+                                                              need_sparse ? d_t_idx_cells : nullptr,
+                                                              need_sparse ? budget : 0, kv))
+                     return fail();
++                pf_add(tq_attn, pf_qsa_attn_ms);
++                const auto tq_op = pf_t0();
+                 if (pf_f32) {
+                     if (!blas_.gemm_f32_raw(w32_o, d_t_tmp4096, d_m_block_out + static_cast<size_t>(off) * S::kHiddenSize,
+                                              tc, S::kHiddenSize, S::kQsaQHeads * S::kQsaHeadDim, stream_, err))
+@@ -5107,7 +5109,7 @@ bool Qwen4Engine::forward_prefill_gpu(const int32_t* token_ids,
+                                              tc, S::kHiddenSize, S::kQsaQHeads * S::kQsaHeadDim, stream_, err))
+                         return fail();
+                 }
+-                pf_add(tq_attn, pf_qsa_attn_ms);
++                pf_add(tq_op, pf_qsa_proj_ms);
+             }
+             pf_add(tq0, pf_qsa_ms);
+             ++qsa_idx;
+diff --git a/src/models/qwen4_moe/ops.cu b/src/models/qwen4_moe/ops.cu
+index eda2c6e..3a36fc8 100644
+--- a/src/models/qwen4_moe/ops.cu
++++ b/src/models/qwen4_moe/ops.cu
+@@ -81,6 +81,18 @@ inline float qsa_rope_theta_scale_arg(double rope_theta, uint32_t n_rot) {
+     return static_cast<float>(std::pow(rope_theta, -2.0 / static_cast<double>(n_rot)));
+ }
+ 
++// Host-side arch probe for the P5A prefill attention dispatch (cached; GTX 1080 sm_61 only).
++inline bool qsa_prefill_q8_arch() {
++    static const bool is_sm61 = [] {
++        int dev = 0;
++        if (cudaGetDevice(&dev) != cudaSuccess) return false;
++        cudaDeviceProp prop{};
++        if (cudaGetDeviceProperties(&prop, dev) != cudaSuccess) return false;
++        return prop.major == 6 && prop.minor == 1;
++    }();
++    return is_sm61;
++}
++
+ __global__ void replicate_embed_kernel(const uint16_t* __restrict__ emb_bf16,
+                                        float* __restrict__ R,
+                                        uint32_t hidden,
+@@ -2531,6 +2543,182 @@ qsa_gqa_decode_i8_gated_q4_window_kernel(const float* __restrict__ q_all,
+     }
+ }
+ 
++// P5A: q8 Flash-Tile-16 QSA prefill attention on sm_61: 1 CTA = 1 token x 1 KV head (all
++// gqa_ratio Q-heads, one per warp), KV streamed in 16-cell cooperative SMEM tiles with
++// FlashAttention-2 tile-level online softmax and an exact dead-weight skip. Same per-64-dim
++// q_i8 quantization and dp4a scoring as q4_window; KV is read once per tile instead of once
++// per cell per warp, and each warp is a complete Q-head (no cross-warp merge).
++__global__ void __launch_bounds__(256, 4)
++qsa_gqa_decode_i8_gated_q8_prefill_sm61_kernel(const float* __restrict__ q_all,
++                                              const int8_t* __restrict__ k_cache,
++                                              const uint16_t* __restrict__ k_scales,
++                                              const int8_t* __restrict__ v_cache,
++                                              const uint16_t* __restrict__ v_scales,
++                                              const float* __restrict__ q_full_all,
++                                              float* __restrict__ out_all,
++                                              int32_t base_pos,
++                                              uint32_t h_q,
++                                              uint32_t h_kv,
++                                              uint32_t head_dim,
++                                              const int32_t* __restrict__ selected_cells_batch,
++                                              int32_t budget,
++                                              QsaKvView kv,
++                                              uint32_t branch_split) {
++    const uint32_t kh = blockIdx.x;
++    const uint32_t step = blockIdx.y;
++    const uint32_t tid = threadIdx.x;
++    const uint32_t wid = tid >> 5;
++    const uint32_t lane = tid & 31u;
++    const uint32_t d0 = lane * 8u;
++    const uint32_t grp = d0 >> 6;
++    const uint32_t gqa = h_q / h_kv;
++    if (wid >= gqa || gqa > 8u) return;
++    const uint32_t qh = kh * gqa + wid;
++    const float q_scale = rsqrtf(static_cast<float>(head_dim)) * 1.4426950408889634f;
++    const bool is_b = (branch_split > 0u && step >= branch_split);
++    const int32_t seq_len = is_b ? (base_pos + 2 + static_cast<int32_t>(step - branch_split))
++                                 : (base_pos + static_cast<int32_t>(step) + 1);
++    const bool use_sparse = (selected_cells_batch != nullptr && budget > 0 && seq_len > budget);
++    const int32_t* sel =
++        use_sparse ? (selected_cells_batch + static_cast<size_t>(step) * static_cast<uint32_t>(budget)) : nullptr;
++    const int32_t total_tail = is_b ? (((base_pos + 1) & 3) + static_cast<int32_t>(step - branch_split + 1u)) : (seq_len & 3);
++    const int32_t n_cells = use_sparse ? (((budget - total_tail) & ~3) + total_tail) : seq_len;
++
++    // Q load + per-64-dim q_i8 quantization: bit-identical to the q4_window sm_61 path.
++    const float* qp = q_all + (static_cast<size_t>(step) * h_q + qh) * head_dim + d0;
++    float4 a = *reinterpret_cast<const float4*>(qp);
++    float4 b = *reinterpret_cast<const float4*>(qp + 4u);
++    a.x *= q_scale; a.y *= q_scale; a.z *= q_scale; a.w *= q_scale;
++    b.x *= q_scale; b.y *= q_scale; b.z *= q_scale; b.w *= q_scale;
++    int32_t q_i8_0 = 0, q_i8_1 = 0;
++    float q_sc = 0.0f;
++#if defined(__CUDA_ARCH__) && (__CUDA_ARCH__ == 610)
++    float am = fmaxf(fmaxf(fabsf(a.x), fabsf(a.y)), fmaxf(fabsf(a.z), fabsf(a.w)));
++    am = fmaxf(am, fmaxf(fabsf(b.x), fabsf(b.y)));
++    am = fmaxf(am, fmaxf(fabsf(b.z), fabsf(b.w)));
++    am = fmaxf(am, __shfl_xor_sync(0xffffffffu, am, 4));
++    am = fmaxf(am, __shfl_xor_sync(0xffffffffu, am, 2));
++    am = fmaxf(am, __shfl_xor_sync(0xffffffffu, am, 1));
++    const bool nz = (am > 1e-30f);
++    const float inv = nz ? (127.0f / am) : 0.0f;
++    q_i8_0 = pack_i8x4_f32(a.x, a.y, a.z, a.w, inv);
++    q_i8_1 = pack_i8x4_f32(b.x, b.y, b.z, b.w, inv);
++    q_sc = nz ? (am * (1.0f / 127.0f)) : 0.0f;
++#endif
++
++    float m_max = -FLT_MAX;
++    float l_sum = 0.0f;
++    float o[8];
++#pragma unroll
++    for (uint32_t j = 0u; j < 8u; ++j) o[j] = 0.0f;
++
++    __shared__ int8_t s_K[16][256];
++    __shared__ int8_t s_V[16][256];
++    __shared__ float s_Ksc[16][4];
++    __shared__ float s_Vsc[16][4];
++    const uint32_t sub_c = tid >> 4;  // 16 sub-warps of 16 lanes: one KV cell each
++    const uint32_t sub_l = tid & 15u;
++
++    for (int32_t c0 = 0; c0 < n_cells; c0 += 16) {
++        const uint32_t tile_n = static_cast<uint32_t>(min(16, n_cells - c0));
++        if (sub_c < tile_n) {
++            const int32_t idx = c0 + static_cast<int32_t>(sub_c);
++            const int32_t t = (sel != nullptr) ? sel[idx]
++                              : ((is_b && idx > base_pos) ? (base_pos + static_cast<int32_t>(branch_split) + (idx - base_pos - 1)) : idx);
++            const int8_t* k_row_ptr;
++            const uint16_t* ks_ptr;
++            const int8_t* v_row_ptr;
++            const uint16_t* vs_ptr;
++            if (kv.pages != nullptr) {
++                const uint32_t ut = static_cast<uint32_t>(t);
++                const uint8_t* pg = kv_layer_page_ro(kv, ut >> QsaKvView::kPageShift);
++                const size_t row_idx = static_cast<size_t>(ut & QsaKvView::kPageMask) * h_kv + kh;
++                k_row_ptr = reinterpret_cast<const int8_t*>(pg + QsaKvView::kKDataOff) + row_idx * head_dim;
++                ks_ptr = reinterpret_cast<const uint16_t*>(pg + QsaKvView::kKScaleOff) + row_idx * 4u;
++                v_row_ptr = reinterpret_cast<const int8_t*>(pg + QsaKvView::kVDataOff) + row_idx * head_dim;
++                vs_ptr = reinterpret_cast<const uint16_t*>(pg + QsaKvView::kVScaleOff) + row_idx * 4u;
++            } else {
++                const size_t row_idx = static_cast<size_t>(t) * h_kv + kh;
++                k_row_ptr = k_cache + row_idx * head_dim;
++                ks_ptr = k_scales + row_idx * 4u;
++                v_row_ptr = v_cache + row_idx * head_dim;
++                vs_ptr = v_scales + row_idx * 4u;
++            }
++            reinterpret_cast<uint4*>(s_K[sub_c])[sub_l] = reinterpret_cast<const uint4*>(k_row_ptr)[sub_l];
++            reinterpret_cast<uint4*>(s_V[sub_c])[sub_l] = reinterpret_cast<const uint4*>(v_row_ptr)[sub_l];
++            if (sub_l < 4u) {
++                s_Ksc[sub_c][sub_l] = f16_to_f32(ks_ptr[sub_l]);
++                s_Vsc[sub_c][sub_l] = f16_to_f32(vs_ptr[sub_l]);
++            }
++        }
++        __syncthreads();
++
++        float sc[16];
++        float tile_max = -FLT_MAX;
++        for (uint32_t c = 0u; c < tile_n; ++c) {
++            const int2 kb = *reinterpret_cast<const int2*>(&s_K[c][d0]);
++#if defined(__CUDA_ARCH__) && (__CUDA_ARCH__ == 610)
++            int32_t d = __dp4a(q_i8_0, kb.x, 0);
++            d = __dp4a(q_i8_1, kb.y, d);
++            d += __shfl_xor_sync(0xffffffffu, d, 4);
++            d += __shfl_xor_sync(0xffffffffu, d, 2);
++            d += __shfl_xor_sync(0xffffffffu, d, 1);
++            float score = static_cast<float>(d) * (q_sc * s_Ksc[c][grp]);
++            score += __shfl_xor_sync(0xffffffffu, score, 8);
++            score += __shfl_xor_sync(0xffffffffu, score, 16);
++#else
++            float dot = 0.0f;
++            dot = fmaf(a.x, static_cast<float>(static_cast<int8_t>(kb.x & 0xFF)), dot);
++            dot = fmaf(a.y, static_cast<float>(static_cast<int8_t>((kb.x >> 8) & 0xFF)), dot);
++            dot = fmaf(a.z, static_cast<float>(static_cast<int8_t>((kb.x >> 16) & 0xFF)), dot);
++            dot = fmaf(a.w, static_cast<float>(static_cast<int8_t>((kb.x >> 24) & 0xFF)), dot);
++            dot = fmaf(b.x, static_cast<float>(static_cast<int8_t>(kb.y & 0xFF)), dot);
++            dot = fmaf(b.y, static_cast<float>(static_cast<int8_t>((kb.y >> 8) & 0xFF)), dot);
++            dot = fmaf(b.z, static_cast<float>(static_cast<int8_t>((kb.y >> 16) & 0xFF)), dot);
++            dot = fmaf(b.w, static_cast<float>(static_cast<int8_t>((kb.y >> 24) & 0xFF)), dot);
++            const float score = warp_sum(dot * s_Ksc[c][grp]);
++#endif
++            sc[c] = score;
++            tile_max = fmaxf(tile_max, score);
++        }
++        if (tile_max > m_max) {
++            const float exp_old = (m_max == -FLT_MAX) ? 0.0f : exp2f(m_max - tile_max);
++            m_max = tile_max;
++            l_sum *= exp_old;
++#pragma unroll
++            for (uint32_t j = 0u; j < 8u; ++j) o[j] *= exp_old;
++        }
++        for (uint32_t c = 0u; c < tile_n; ++c) {
++            const float diff = sc[c] - m_max;
++            // 2^-30 is below the FP32 epsilon of l_sum >= 1: the skip is warp-uniform (sc/m are
++            // broadcast), so no divergence - it drops a V unpack + 8 FMA for a dead-weight cell.
++            if (l_sum > 0.0f && diff < -30.0f) continue;
++            const float p = exp2f(diff);
++            l_sum += p;
++            const float v_sc = s_Vsc[c][grp] * p;
++            const int2 vb = *reinterpret_cast<const int2*>(&s_V[c][d0]);
++            o[0] = fmaf(static_cast<float>(static_cast<int8_t>(vb.x & 0xFF)), v_sc, o[0]);
++            o[1] = fmaf(static_cast<float>(static_cast<int8_t>((vb.x >> 8) & 0xFF)), v_sc, o[1]);
++            o[2] = fmaf(static_cast<float>(static_cast<int8_t>((vb.x >> 16) & 0xFF)), v_sc, o[2]);
++            o[3] = fmaf(static_cast<float>(static_cast<int8_t>((vb.x >> 24))), v_sc, o[3]);
++            o[4] = fmaf(static_cast<float>(static_cast<int8_t>(vb.y & 0xFF)), v_sc, o[4]);
++            o[5] = fmaf(static_cast<float>(static_cast<int8_t>((vb.y >> 8) & 0xFF)), v_sc, o[5]);
++            o[6] = fmaf(static_cast<float>(static_cast<int8_t>((vb.y >> 16) & 0xFF)), v_sc, o[6]);
++            o[7] = fmaf(static_cast<float>(static_cast<int8_t>((vb.y >> 24))), v_sc, o[7]);
++        }
++        if (c0 + 16 < n_cells) __syncthreads();
++    }
++
++    // Zero-merge epilogue: this warp already holds the complete result for qh.
++    const float inv_l = (l_sum > 0.0f) ? (1.0f / l_sum) : 0.0f;
++    const float* q_full = q_full_all + static_cast<size_t>(step) * h_q * 2u * head_dim;
++    float* out_row = out_all + (static_cast<size_t>(step) * h_q + qh) * head_dim + d0;
++#pragma unroll
++    for (uint32_t j = 0u; j < 8u; ++j) {
++        out_row[j] = o[j] * inv_l * sigmoidf(q_full[static_cast<size_t>(qh) * 2u * head_dim + head_dim + d0 + j]);
++    }
++}
++
+ // Stage 3B: Split-KV=2 4-Head-Per-Warp QSA Attention (Grid (h_q/4, batch, 2) = 40..64 CTAs on 26 SMs!).
+ // Eliminates SM under-fill at batch=4..6 and wave tail at batch=7..8, writing 258-float partials per (step, qh, split).
+ __global__ void __launch_bounds__(256, 2)
+@@ -3973,6 +4161,20 @@ bool qsa_gqa_decode_i8_gated_window(const float* q_dev, const int8_t* k_cache_i8
+     if (batch == 0) return true;
+     auto cs = static_cast<cudaStream_t>(stream);
+     const uint32_t gqa_ratio = (h_kv > 0u) ? (h_q / h_kv) : 0u;
++    // P5A: q8 Flash-Tile-16 prefill attention (sm_61 only; decode stays on q4/split2).
++    // Measured REJECTED as the default at 16K: bit-exact to q4_window (rel 0.0) but 21.7% slower
++    // (attn 2984 -> 3632 ms / 4 chunks) - one warp per head doubles serial cells per warp vs the
++    // cell-split q4 kernel, and sparse n_cells is budget-capped so this won't improve with
++    // context. Opt in with EXTENSA_SM61_QSA_PREFILL_Q8=1 (candidate re-test when KV pages spill
++    // over PCIe at 128K, where halved KV reads could flip it).
++    const char* env_q8 = std::getenv("EXTENSA_SM61_QSA_PREFILL_Q8");
++    if (env_q8 != nullptr && std::atoi(env_q8) != 0 && qsa_prefill_q8_arch() && branch_split == 0u &&
++        batch >= 16u && head_dim == 256u && h_kv > 0u && gqa_ratio == 8u) {
++        qsa_gqa_decode_i8_gated_q8_prefill_sm61_kernel<<<dim3(h_kv, batch), 256u, 0, cs>>>(
++            q_dev, k_cache_i8_dev, k_scales_f16_dev, v_cache_i8_dev, v_scales_f16_dev,
++            q_full_dev, out_dev, base_pos, h_q, h_kv, head_dim, selected_cells_batch, budget, kv, branch_split);
++        return check_launch("qsa_gqa_decode_i8_gated_q8_prefill_sm61", err);
++    }
+     if (split_scratch_dev != nullptr && head_dim == 256u && (h_q & 3u) == 0u &&
+         (gqa_ratio & 3u) == 0u && gqa_ratio >= 4u && batch >= 2u && batch <= 8u && base_pos >= 256) {
+         qsa_gqa_decode_i8_gated_q4_split2_kernel<<<dim3(h_q >> 2, batch, 2u), 256u, 0, cs>>>(
+diff --git a/tests/test_phase1.cpp b/tests/test_phase1.cpp
+index b28b90c..dd3c9e4 100644
+--- a/tests/test_phase1.cpp
++++ b/tests/test_phase1.cpp
+@@ -7069,6 +7069,105 @@ static void test_p4_grouped_tiled_q8_small_and_tail_counts() {
+     test_p4_grouped_tiled_q8_dp4a_parity_impl(256u, 128u, counts, 4u, 160u, "small");
+ }
+ 
++// P5A: q8 Flash-Tile-16 prefill attention parity vs the q4_window reference (env A/B), on the
++// dense prefix (B=32) and the sparse window (B=64, budget-limited cells), plus an extreme-peaked
++// softmax run that exercises the -30 dead-weight skip. Flat KV cache (QsaKvView{}); the paged
++// resolution is the same expression the reference already covers at 128K.
++static void p5_qsa_prefill_q8_parity_run(bool extreme_peak) {
++    using namespace extensa;
++    using namespace extensa::models::qwen4_moe;
++    std::string err;
++    constexpr uint32_t kHq = 16u, kHkv = 2u, kD = 256u, kBudget = 2048u, kB = 64u;
++    const int32_t kBase = 4096;
++    const uint32_t kMaxSeq = static_cast<uint32_t>(kBase) + kB;
++    static const uint16_t kHalfPat[4] = {0x2C00u, 0x3000u, 0x3400u, 0x3800u};  // 0.0625, 0.125, 0.25, 0.5
++
++    VramArena vram;
++    EXTENSA_ASSERT_MSG(vram.init(128ull << 20, err), err.c_str());
++    const size_t kv_elems = static_cast<size_t>(kMaxSeq) * kHkv * kD;
++    std::vector<int8_t> h_k(kv_elems), h_v(kv_elems);
++    std::vector<uint16_t> h_ks(static_cast<size_t>(kMaxSeq) * kHkv * 4u), h_vs(static_cast<size_t>(kMaxSeq) * kHkv * 4u);
++    for (size_t i = 0; i < kv_elems; ++i) {
++        h_k[i] = static_cast<int8_t>((i * 37u) & 0x7F);
++        h_v[i] = static_cast<int8_t>(((i * 53u) & 0x7F) - 64);
++    }
++    for (size_t i = 0; i < h_ks.size(); ++i) {
++        h_ks[i] = kHalfPat[i & 3u];
++        h_vs[i] = kHalfPat[(i + 1u) & 3u];
++    }
++    if (extreme_peak) {
++        // One sharp peak cell: K row saturated, scale = 65504 -> score ~1e6 above the background.
++        for (uint32_t kh = 0; kh < kHkv; ++kh) {
++            for (uint32_t d = 0; d < kD; ++d) h_k[static_cast<size_t>(kh) * kD + d] = 127;
++            for (uint32_t g = 0; g < 4u; ++g) h_ks[static_cast<size_t>(kh) * 4u + g] = 0x7BFFu;
++        }
++    }
++    std::vector<float> h_q(static_cast<size_t>(kB) * kHq * kD), h_qfull(static_cast<size_t>(kB) * kHq * 2u * kD);
++    for (size_t i = 0; i < h_q.size(); ++i) h_q[i] = std::sin(static_cast<float>(i) * 0.013f);
++    for (size_t i = 0; i < h_qfull.size(); ++i) h_qfull[i] = std::cos(static_cast<float>(i) * 0.007f);
++    std::vector<int32_t> h_cells(static_cast<size_t>(kB) * kBudget);
++    for (uint32_t t = 0; t < kB; ++t) {
++        const uint32_t seq = static_cast<uint32_t>(kBase) + t + 1u;
++        for (uint32_t i = 0; i < kBudget; ++i) {
++            h_cells[static_cast<size_t>(t) * kBudget + i] =
++                (extreme_peak && i == 0u) ? 0 : static_cast<int32_t>((static_cast<uint64_t>(i + 1u) * seq) / (kBudget + 1u));
++        }
++    }
++
++    auto* d_k = static_cast<int8_t*>(vram.alloc(kv_elems, 256));
++    auto* d_v = static_cast<int8_t*>(vram.alloc(kv_elems, 256));
++    auto* d_ks = static_cast<uint16_t*>(vram.alloc(h_ks.size() * 2u, 256));
++    auto* d_vs = static_cast<uint16_t*>(vram.alloc(h_vs.size() * 2u, 256));
++    auto* d_q = static_cast<float*>(vram.alloc(h_q.size() * 4u, 256));
++    auto* d_qfull = static_cast<float*>(vram.alloc(h_qfull.size() * 4u, 256));
++    auto* d_cells = static_cast<int32_t*>(vram.alloc(h_cells.size() * 4u, 256));
++    auto* d_out_t = static_cast<float*>(vram.alloc(h_q.size() * 4u, 256));
++    auto* d_out_r = static_cast<float*>(vram.alloc(h_q.size() * 4u, 256));
++    EXTENSA_ASSERT_MSG(cuda_copy_h2d(d_k, h_k.data(), kv_elems, err), err.c_str());
++    EXTENSA_ASSERT_MSG(cuda_copy_h2d(d_v, h_v.data(), kv_elems, err), err.c_str());
++    EXTENSA_ASSERT_MSG(cuda_copy_h2d(d_ks, h_ks.data(), h_ks.size() * 2u, err), err.c_str());
++    EXTENSA_ASSERT_MSG(cuda_copy_h2d(d_vs, h_vs.data(), h_vs.size() * 2u, err), err.c_str());
++    EXTENSA_ASSERT_MSG(cuda_copy_h2d(d_q, h_q.data(), h_q.size() * 4u, err), err.c_str());
++    EXTENSA_ASSERT_MSG(cuda_copy_h2d(d_qfull, h_qfull.data(), h_qfull.size() * 4u, err), err.c_str());
++    EXTENSA_ASSERT_MSG(cuda_copy_h2d(d_cells, h_cells.data(), h_cells.size() * 4u, err), err.c_str());
++
++    auto run = [&](const char* envv, bool q8, int32_t base, uint32_t batch, const int32_t* cells, float* out) {
++        setenv("EXTENSA_SM61_QSA_PREFILL_Q8", envv, 1);
++        EXTENSA_ASSERT_MSG(kernels::qsa_gqa_decode_i8_gated_window(
++                               d_q, d_k, d_ks, d_v, d_vs, d_qfull, out, base, batch, kHq, kHkv, kD,
++                               nullptr, err, cells, cells ? static_cast<int32_t>(kBudget) : 0,
++                               kernels::QsaKvView{}, nullptr, 0u),
++                           err.c_str());
++        unsetenv("EXTENSA_SM61_QSA_PREFILL_Q8");
++        EXTENSA_ASSERT_MSG(cuda_sync(err), err.c_str());
++        (void)q8;
++    };
++    auto compare = [&](uint32_t batch, const char* label) {
++        std::vector<float> h_t(static_cast<size_t>(batch) * kHq * kD), h_r(h_t.size());
++        EXTENSA_ASSERT_MSG(cuda_copy_d2h(h_t.data(), d_out_t, h_t.size() * 4u, err), err.c_str());
++        EXTENSA_ASSERT_MSG(cuda_copy_d2h(h_r.data(), d_out_r, h_r.size() * 4u, err), err.c_str());
++        float max_diff = 0.0f, max_ref = 1e-6f;
++        for (size_t i = 0; i < h_t.size(); ++i) {
++            EXTENSA_ASSERT(!std::isnan(h_t[i]) && !std::isinf(h_t[i]));
++            max_diff = std::max(max_diff, std::fabs(h_t[i] - h_r[i]));
++            max_ref = std::max(max_ref, std::fabs(h_r[i]));
++        }
++        EXTENSA_ASSERT(max_diff / max_ref < 1e-4f);
++        std::printf("[PASS] p5_qsa_prefill_q8 %s (B=%u, rel=%.2e)\n", label, batch, max_diff / max_ref);
++    };
++    // Sparse window (B=64, budget cells).
++    run("1", true, kBase, kB, d_cells, d_out_t);
++    run("0", false, kBase, kB, d_cells, d_out_r);
++    compare(kB, extreme_peak ? "extreme_peak" : "sparse");
++    // Dense prefix (B=32, no selected cells): seq_len grows 1..32 -> n_cells < 16, == 16, > 16.
++    run("1", true, 0, 32u, nullptr, d_out_t);
++    run("0", false, 0, 32u, nullptr, d_out_r);
++    compare(32u, "dense");
++}
++
++static void test_p5_qsa_prefill_q8_parity() { p5_qsa_prefill_q8_parity_run(false); }
++static void test_p5_qsa_prefill_q8_extreme_peak() { p5_qsa_prefill_q8_parity_run(true); }
++
+ int main() {
+     test_json();
+     test_platform_compat_and_async_store();
+@@ -7107,6 +7206,8 @@ int main() {
+     test_p3_qsa_indexer_gemm_dense_prefix_passthrough();
+     test_p4_grouped_tiled_q8_dp4a_parity();
+     test_p4_grouped_tiled_q8_small_and_tail_counts();
++    test_p5_qsa_prefill_q8_parity();
++    test_p5_qsa_prefill_q8_extreme_peak();
+     test_stage6_sam_v16_and_vram_idx_pool();
+     test_top3_vk_igpu_nvfp4_parity();
+     test_top3_branching_tree_verify();

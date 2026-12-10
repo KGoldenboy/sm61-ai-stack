@@ -120,3 +120,45 @@ Optional second Qwen4 source: [Chungulus/Qwen4-35B-A3B-Uncensored-IQ4_XS-GGUF](h
 See [`docs/QWEN4_PACK.md`](docs/QWEN4_PACK.md) for the Qwen4 pack/profile/MTP/DFlash2
 commands. For other derived files, see the recipe column above and
 `scripts/download-models.sh --list`.
+
+## ASR — parakeet.cpp / stt_client
+
+| Artifact | Local file | Source | Status |
+|---|---|---|---|
+| Fluid Speech Pro Q8_0 | `ASR/models/fluid-speech-pro-q8_0.gguf` | [Etherll/Fluid-Speech-Pro-GGUF](https://huggingface.co/Etherll/Fluid-Speech-Pro-GGUF) | verify (898 MiB, CC BY 4.0) |
+
+## TTS — Reverb
+
+| Artifact | Local file | Source | Status |
+|---|---|---|---|
+| Reverb TTS Q8_0 | `TTS/newModels/tts/gguf_reverb/models/reverb-tts-q8_0.gguf` | [JRufer/Reverb-TTS-GGUF](https://huggingface.co/JRufer/Reverb-TTS-GGUF) | verify |
+
+`reverb_sm61` also needs the Reverb torch weights and the Higgs decoder; they are
+loaded from the same cache as `audio.cpp`/`reverb_tts`. No weights are committed.
+
+## OCR — PaddleOCR-VL 1.8 / LightOnOCR 3
+
+| Artifact | Local file | Source | Status |
+|---|---|---|---|
+| PaddleOCR-VL 1.8 Q8_0 | `OCR/models-paddle-18/PaddleOCR-VL-1.8.Q8_0.gguf` | [prithivMLmods/PaddleOCR-VL-1.8-GGUF](https://huggingface.co/prithivMLmods/PaddleOCR-VL-1.8-GGUF) | verify |
+| PaddleOCR-VL 1.8 mmproj Q8_0 (800k4320) | `OCR/models-paddle-18/PaddleOCR-VL-1.8.mmproj-q8_0-800k4320.gguf` | derived: `PaddleOCR-VL-1.8.mmproj-bf16.gguf` + `ocr/pad_mmproj_4320.py` + `llama-quantize q8_0` | derived |
+| LightOnOCR-3-1B Q8_0 | `OCR/models-lighton/LightOnOCR-3-1B.Q8_0.gguf` | [richardyoung/LightOnOCR-3-1B-GGUF](https://huggingface.co/richardyoung/LightOnOCR-3-1B-GGUF) | verify |
+| LightOnOCR-3-1B mmproj | `OCR/models-lighton/LightOnOCR-3-1B.mmproj-q8_0.gguf` | same repo | verify |
+
+The `800k4320` mmproj is not published on Hugging Face. It is generated locally
+from the upstream BF16 mmproj (`ffn_down` 4304→4320, `min_pixels=112896`,
+`max_pixels=800000`) and quantized to Q8_0; SHA256
+`8d0cc235bb5281a668840c59ff7959dcb9e4399569f814cefe5bbbb24a32ffd9`.
+
+## Extensa — Qwen4 NVFP4
+
+| Artifact | Local path | Source | Status |
+|---|---|---|---|
+| Qwen4-35B-A3B NVFP4 | `qwen4-nvme/extensa/qwen4-35b-a3b-nvfp4/` | [RadixArk/Qwen4-35B-A3B-NVFP4](https://huggingface.co/RadixArk/Qwen4-35B-A3B-NVFP4) | verify (11 shards) |
+| Qwen4-35B-A3B uncensored NVFP4 | `qwen4-nvme/extensa/qwen4-35b-a3b-uncensored-nvfp4/` | [benthecarman/Qwen4-35B-A3B-uncensored-NVFP4](https://huggingface.co/benthecarman/Qwen4-35B-A3B-uncensored-NVFP4) | optional |
+
+## Kindi (optional / unverified)
+
+The local Kindi engine was removed on 2026-12-09 to free NVMe. Model GGUFs may
+remain in `koboldcpp/models/`; the packs/config are documented in
+`strata_poly_kindi_configs.md`. A fresh upstream clone is required to run it.

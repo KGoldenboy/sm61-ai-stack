@@ -12,7 +12,7 @@
     "--expert-profile", "@HOME@/apps/qwen4-nvme/obliteratus/expert-profile.bin",
     "--expert-profile-save", "@HOME@/apps/qwen4-nvme/obliteratus/expert-profile.bin",
     "--expert-cache", "auto",
-    "--prefill", "512",
+    "--prefill", "4096",
     "--ple-io", "direct",
     "--kv", "int8",
     "--kv-grow",
@@ -25,6 +25,8 @@
     "--mtp-q4", "all",
     "--mtp-hnorm", "stream",
     "--spec", "2",
-    "--spec-min-p", "0.35"
+    "--spec-min-p", "0.35",
+    "--adapt-async", "1",
+    "--pcie-frac", "0"
   ]
 }

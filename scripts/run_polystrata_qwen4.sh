@@ -46,7 +46,7 @@ case "$MODE" in
   32k)             CFG="$CONFIG_DIR/polystrata-qwen4-obliteratus-32k.json" ;;
 esac
 
-CUDA_HOME="${CUDA_HOME:-/usr/local/cuda-12.8}"
+CUDA_HOME="${CUDA_HOME:-$HOME/cuda-12.8}"
 [[ -f "$CFG" ]] || "$STACK_DIR/scripts/render-configs.sh"
 export LD_LIBRARY_PATH="$CUDA_HOME/lib64${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"
 export STRATA_NO_ARENA_THP=1

@@ -1,0 +1,363 @@
+diff --git a/src/model.cpp b/src/model.cpp
+index 8cb8660..efeedc5 100644
+--- a/src/model.cpp
++++ b/src/model.cpp
+@@ -228,6 +228,8 @@ static EncodedAudio encode_16k(const ModelLoader& loader,
+ 
+     std::vector<float> feats;
+     int n_mels = 0, T = 0;
++    const bool prof = profile_enabled();
++    auto prof_t0 = std::chrono::steady_clock::now();
+     if (std::string(pk::global_backend().device_name()) != "cpu") {
+         GpuMel gmel(loader);
+         gmel.compute(pcm16k, feats, n_mels, T);
+@@ -235,6 +237,8 @@ static EncodedAudio encode_16k(const ModelLoader& loader,
+         MelFrontend mel(loader);
+         mel.compute(pcm16k, feats, n_mels, T);
+     }
++    const double mel_ms = prof ? profile_ms_since(prof_t0) : 0.0;
++    prof_t0 = std::chrono::steady_clock::now();
+ 
+     Encoder encoder(loader);
+     EncodedAudio encoded;
+@@ -260,6 +264,9 @@ static EncodedAudio encode_16k(const ModelLoader& loader,
+ 
+     maybe_apply_prompt(loader, encoded.channels_first,
+                        encoded.d_model, encoded.frames, prompt_index);
++    if (prof)
++        PK_LOG("[prof] encode T=%d mel=%.1fms enc=%.1fms",
++               T, mel_ms, profile_ms_since(prof_t0));
+     return encoded;
+ }
+ 
+@@ -271,10 +278,14 @@ static std::string decode_enc_out(const ModelLoader& loader,
+                                   int d_model, int Tout, bool use_tdt) {
+     const ParakeetConfig& cfg = loader.config();
+     if (use_tdt) {
++        const bool prof = profile_enabled();
++        auto prof_t0 = std::chrono::steady_clock::now();
+         std::vector<float> enc_row((size_t)Tout * d_model);
+         for (int t = 0; t < Tout; ++t)
+             for (int c = 0; c < d_model; ++c)
+                 enc_row[(size_t)t * d_model + c] = enc_out[(size_t)c * Tout + t];
++        const double tr_ms = prof ? profile_ms_since(prof_t0) : 0.0;
++        prof_t0 = std::chrono::steady_clock::now();
+         const PredictionNet& pred  = *dpred;
+         const Joint&         joint = *djoint;
+         const int max_symbols = static_cast<int>(cfg.max_symbols);
+@@ -285,6 +296,9 @@ static std::string decode_enc_out(const ModelLoader& loader,
+         else
+             ids = rnnt_greedy(pred, joint, enc_row, Tout, d_model,
+                               (int)cfg.blank_id, max_symbols);
++        if (prof)
++            PK_LOG("[prof] decode T=%d transpose=%.1fms greedy=%.1fms",
++                   Tout, tr_ms, profile_ms_since(prof_t0));
+         return detokenize(loader.tokenizer_pieces(), strip_special_tokens(loader.tokenizer_pieces(), ids));
+     } else {
+         CTCDecoder ctc(loader);
+@@ -693,10 +707,14 @@ static Transcription decode_enc_out_with_timestamps(
+     Transcription result;
+     std::vector<TokenInfo> toks;
+     if (use_tdt) {
++        const bool prof = profile_enabled();
++        auto prof_t0 = std::chrono::steady_clock::now();
+         std::vector<float> enc_row((size_t)Tout * d_model);
+         for (int t = 0; t < Tout; ++t)
+             for (int c = 0; c < d_model; ++c)
+                 enc_row[(size_t)t * d_model + c] = enc_out[(size_t)c * Tout + t];
++        const double tr_ms = prof ? profile_ms_since(prof_t0) : 0.0;
++        prof_t0 = std::chrono::steady_clock::now();
+         const PredictionNet& pred  = *dpred;
+         const Joint&         joint = *djoint;
+         const int max_symbols = (int)cfg.max_symbols;
+@@ -706,6 +724,9 @@ static Transcription decode_enc_out_with_timestamps(
+         else
+             rnnt_greedy(pred, joint, enc_row, Tout, d_model,
+                         (int)cfg.blank_id, max_symbols, &toks);
++        if (prof)
++            PK_LOG("[prof] decode+ts T=%d transpose=%.1fms greedy=%.1fms",
++                   Tout, tr_ms, profile_ms_since(prof_t0));
+     } else {
+         CTCDecoder ctc(loader);
+         std::vector<float> logits; int vocab_plus_1 = 0;
+diff --git a/src/tdt.cpp b/src/tdt.cpp
+index 5914434..4b9e5c4 100644
+--- a/src/tdt.cpp
++++ b/src/tdt.cpp
+@@ -1,5 +1,7 @@
+ #include "tdt.hpp"
+ #include "decode_common.hpp"
++#include "common.hpp"
++#include "transducer_batch.hpp"
+ #include <algorithm>
+ #include <cassert>
+ #include <cmath>
+@@ -35,8 +37,32 @@ std::vector<int32_t> tdt_greedy(const PredictionNet& pred, const Joint& joint,
+     // tight churn-free graph on the same backend. The old code rebuilt the full
+     // joint per (t,u) step (a fresh graph per step — the bulk of the
+     // per-utterance graph dispatches).
++    const bool prof = profile_enabled();
++    double prof_pred_ms = 0.0, prof_joint_ms = 0.0;
++    int prof_steps = 0, prof_emits = 0;
++    auto prof_t0 = std::chrono::steady_clock::now();
+     std::vector<float> enc_proj;   // row-major [T, joint_hidden]
+     joint.precompute_enc_proj(enc, T, enc_hidden, enc_proj);
++    const double prof_eproj_ms = prof ? profile_ms_since(prof_t0) : 0.0;
++
++    {
++        std::vector<std::vector<float>> ep1(1);
++        ep1[0].swap(enc_proj);
++        std::vector<int> T1 = { T };
++        std::vector<std::vector<int32_t>> ids1;
++        std::vector<std::vector<TokenInfo>> toks1;
++        auto gpu_t0 = std::chrono::steady_clock::now();
++        if (try_gpu_transducer_greedy_batch(pred, joint, ep1, T1, durations,
++                                            blank_id, max_symbols, ids1,
++                                            tokens ? &toks1 : nullptr)) {
++            if (prof)
++                PK_LOG("[prof] tdt enc_proj=%.1fms gpu_coop=%.1fms emits=%zu",
++                       prof_eproj_ms, profile_ms_since(gpu_t0), ids1[0].size());
++            if (tokens) *tokens = std::move(toks1[0]);
++            return std::move(ids1[0]);
++        }
++        enc_proj.swap(ep1[0]); // fallback restores enc_proj
++    }
+     const int H = joint.joint_hidden();
+ 
+     // Scratch reused across inner steps.
+@@ -64,7 +90,13 @@ std::vector<int32_t> tdt_greedy(const PredictionNet& pred, const Joint& joint,
+             if (!g_valid) {
+                 const bool is_sos = !emitted_any;
+                 const int32_t last_label = emitted_any ? last_token : blank_id;
+-                pred.step(last_label, is_sos, committed, g, out_state);
++                if (prof) {
++                    auto a = std::chrono::steady_clock::now();
++                    pred.step(last_label, is_sos, committed, g, out_state);
++                    prof_pred_ms += profile_ms_since(a);
++                } else {
++                    pred.step(last_label, is_sos, committed, g, out_state);
++                }
+                 g_valid = true;
+             }
+ 
+@@ -74,8 +106,17 @@ std::vector<int32_t> tdt_greedy(const PredictionNet& pred, const Joint& joint,
+             // (t unchanged). A positive skip exits the inner loop. This matches
+             // the old per-step `enc[t*enc_hidden]` access exactly.
+             assert(t < T && "enc_proj row out of range");
+-            joint.step_logits(enc_proj.data() + (size_t)t * H,
+-                              g.data(), (int)g.size(), logits);
++            if (prof) {
++                auto a = std::chrono::steady_clock::now();
++                joint.step_logits(enc_proj.data() + (size_t)t * H,
++                                  g.data(), (int)g.size(), logits);
++                prof_joint_ms += profile_ms_since(a);
++                prof_steps += 1;
++            } else {
++                joint.step_logits(enc_proj.data() + (size_t)t * H,
++                                  g.data(), (int)g.size(), logits);
++                prof_steps += 1;
++            }
+ 
+             // Split: token logits [0, token_count), duration logits [token_count, V_plus).
+             const int k   = decode_argmax(logits.data(), token_count);
+@@ -84,6 +125,7 @@ std::vector<int32_t> tdt_greedy(const PredictionNet& pred, const Joint& joint,
+ 
+             // Commit state + last_token ONLY when k != blank.
+             if (k != blank_id) {
++                prof_emits += 1;
+                 hyp.push_back((int32_t)k);
+                 if (tokens) {
+                     // NeMo per-token metadata (matches GreedyTDTInfer._greedy_decode
+@@ -128,6 +170,10 @@ std::vector<int32_t> tdt_greedy(const PredictionNet& pred, const Joint& joint,
+         if (!blank_dur0 && symbols_added == max_symbols) t += 1;
+     }
+ 
++    if (prof)
++        PK_LOG("[prof] tdt enc_proj=%.1fms pred=%.1fms joint=%.1fms steps=%d emits=%d",
++               prof_eproj_ms, prof_pred_ms, prof_joint_ms, prof_steps, prof_emits);
++
+     return hyp;
+ }
+ 
+diff --git a/src/transducer_batch.cpp b/src/transducer_batch.cpp
+index 8b09252..c7ab8f9 100644
+--- a/src/transducer_batch.cpp
++++ b/src/transducer_batch.cpp
+@@ -1,4 +1,12 @@
+ #include "transducer_batch.hpp"
++#include "backend.hpp"
++#include "backend_pool.hpp"
++#include "ggml_graph.hpp"
++#include "ggml.h"
++#include <algorithm>
++#include <cstdlib>
++#include <cstring>
++#include <stdexcept>
+ #include "decode_common.hpp"
+ #include <cassert>
+ #include <cstring>
+@@ -54,6 +62,11 @@ void transducer_greedy_batch(
+         joint.precompute_enc_proj(encs[n], T[n], enc_hidden, ep[n]);
+     }
+ 
++    if (try_gpu_transducer_greedy_batch(pred, joint, ep, T, durations,
++                                        blank_id, max_symbols, ids, toks)) {
++        return;
++    }
++
+     // Outputs.
+     ids.assign(N, {});
+     if (toks) toks->assign(N, {});
+@@ -215,4 +228,129 @@ void transducer_greedy_batch(
+     }
+ }
+ 
++static bool use_gpu_tdt() {
++    static const bool on = [] {
++        const char* v = std::getenv("PARAKEET_NO_GPU_TDT");
++        return v == nullptr || std::strcmp(v, "0") == 0;
++    }();
++    return on;
++}
++static void pk_tdt_gpu_cpu_abort(ggml_tensor*, int, int, void*) {
++    throw std::runtime_error("pk_tdt_greedy_q8 is GPU-only (CUDA backend)");
++}
++
++bool try_gpu_transducer_greedy_batch(
++        const PredictionNet& pred, const Joint& joint,
++        const std::vector<std::vector<float>>& enc_projs,
++        const std::vector<int>& T,
++        const std::vector<int32_t>& durations,
++        int blank_id, int max_symbols,
++        std::vector<std::vector<int32_t>>& ids,
++        std::vector<std::vector<TokenInfo>>* toks) {
++    if (!use_gpu_tdt()) return false;
++    if (pk::current_route() != nullptr || pk::active_backend_is_cpu()) return false;
++
++    const ModelLoader& ml = joint.loader();
++    pk::ensure_weights_realized(ml);
++    ggml_tensor* lstm_w  = ml.tensor("decoder.prediction.dec_rnn.lstm.weight_split_q8");
++    ggml_tensor* lstm_b  = ml.tensor("decoder.prediction.dec_rnn.lstm.bias_sum");
++    ggml_tensor* jpred_w = ml.tensor("joint.pred.weight_split_q8");
++    ggml_tensor* jout_w  = ml.tensor("joint.joint_net.2.weight_split_q8");
++    if (!lstm_w || !lstm_b || !jpred_w || !jout_w) return false;
++    if (jpred_w->type != GGML_TYPE_I8 || jout_w->type != GGML_TYPE_I8) return false;
++    if (durations.size() > 16 || joint.joint_hidden() > 1024 || pred.hidden_size() > 1024) return false;
++
++    const int N  = (int)enc_projs.size();
++    const int Hj = joint.joint_hidden();
++    ids.assign(N, {});
++    if (toks) toks->assign(N, {});
++    if (N == 0) return true;
++
++    constexpr int kMaxSlice = 4; // matches kMaxBatch=4 (0-spill sm_61 template)
++    for (int off = 0; off < N; off += kMaxSlice) {
++        const int B = std::min(kMaxSlice, N - off);
++        int T_total = 0, T_max = 0;
++        std::vector<int32_t> meta;
++        meta.reserve(5 + 2 * B + durations.size());
++        meta.push_back(B);
++        meta.push_back(blank_id);
++        meta.push_back(max_symbols);
++        meta.push_back((int32_t)durations.size());
++        meta.push_back(toks ? 1 : 0);
++        for (int b = 0; b < B; ++b) {
++            const int tb = T[off + b];
++            meta.push_back(tb);
++            T_total += tb;
++            if (tb > T_max) T_max = tb;
++        }
++        int cur_off = 0;
++        for (int b = 0; b < B; ++b) {
++            meta.push_back(cur_off);
++            cur_off += T[off + b];
++        }
++        for (int32_t d : durations) meta.push_back(d);
++
++        if (T_total == 0) continue;
++
++        std::vector<float> ep_concat((size_t)T_total * (size_t)Hj);
++        size_t pos = 0;
++        for (int b = 0; b < B; ++b) {
++            const size_t n = (size_t)T[off + b] * (size_t)Hj;
++            if (n > 0) {
++                std::memcpy(ep_concat.data() + pos, enc_projs[off + b].data(), n * sizeof(float));
++                pos += n;
++            }
++        }
++
++        const int max_emits = T_max * (max_symbols > 0 ? max_symbols : 1);
++        std::vector<float> raw_out;
++        const bool ok = pk::run_graph(0, 0, [&](ggml_context* ctx) -> ggml_tensor* {
++            int64_t ep_ne[2] = { Hj, T_total };
++            ggml_tensor* ep_t = pk::graph_input_tensor(ctx, GGML_TYPE_F32, 2, ep_ne,
++                                    ep_concat.data(), ep_concat.size() * sizeof(float));
++            int64_t m_ne[1] = { (int64_t)meta.size() };
++            ggml_tensor* m_t = pk::graph_input_tensor(ctx, GGML_TYPE_I32, 1, m_ne,
++                                   meta.data(), meta.size() * sizeof(int32_t));
++            ggml_tensor* args[9] = {
++                ep_t,
++                m_t,
++                pk::clone_weight(ctx, ml, "decoder.prediction.embed.weight"),
++                lstm_w,
++                lstm_b,
++                jpred_w,
++                pk::clone_weight(ctx, ml, "joint.pred.bias"),
++                jout_w,
++                pk::clone_weight(ctx, ml, "joint.joint_net.2.bias"),
++            };
++            ggml_tensor* dst = ggml_custom_4d(ctx, GGML_TYPE_F32, 4, max_emits + 1, B, 1,
++                                              args, 9, pk_tdt_gpu_cpu_abort, 1, nullptr);
++            ggml_set_name(dst, "pk_tdt_greedy_q8");
++            return dst;
++        }, raw_out);
++        if (!ok) return false;
++
++        auto f2i = [](float f) -> int32_t {
++            int32_t i; std::memcpy(&i, &f, sizeof(i)); return i;
++        };
++        for (int b = 0; b < B; ++b) {
++            const float* base = raw_out.data() + (size_t)b * (size_t)(max_emits + 1) * 4;
++            int cnt = f2i(base[0]);
++            if (cnt < 0) cnt = 0;
++            if (cnt > max_emits) cnt = max_emits;
++            ids[off + b].reserve((size_t)cnt);
++            if (toks) (*toks)[off + b].reserve((size_t)cnt);
++            for (int kk = 0; kk < cnt; ++kk) {
++                const float* row = base + (size_t)(kk + 1) * 4;
++                const int32_t id    = f2i(row[0]);
++                const int32_t frame = f2i(row[1]);
++                const float   conf  = row[2];
++                const int32_t span  = f2i(row[3]);
++                ids[off + b].push_back(id);
++                if (toks) (*toks)[off + b].push_back(TokenInfo{id, frame, conf, span});
++            }
++        }
++    }
++    return true;
++}
++
+ } // namespace pk
+diff --git a/src/transducer_batch.hpp b/src/transducer_batch.hpp
+index 6794186..35525f5 100644
+--- a/src/transducer_batch.hpp
++++ b/src/transducer_batch.hpp
+@@ -26,4 +26,18 @@ void transducer_greedy_batch(
+     int blank_id, int max_symbols,
+     std::vector<std::vector<int32_t>>& ids,            // OUT [N][.]
+     std::vector<std::vector<TokenInfo>>* toks);         // OUT [N][.] or nullptr
++
++// Attempt the GPU-resident cooperative Q8_0 TDT/RNNT greedy decode for N items.
++// Returns true on success (ids and optional toks filled); false when on CPU,
++// when PARAKEET_NO_GPU_TDT=1 is set (GPU path is the default; opt out with that
++// env var), or when the packed Q8 weights are absent, so the caller falls back
++// to the host loop.
++bool try_gpu_transducer_greedy_batch(
++    const PredictionNet& pred, const Joint& joint,
++    const std::vector<std::vector<float>>& enc_projs,
++    const std::vector<int>& T,
++    const std::vector<int32_t>& durations,
++    int blank_id, int max_symbols,
++    std::vector<std::vector<int32_t>>& ids,
++    std::vector<std::vector<TokenInfo>>* toks);
+ } // namespace pk

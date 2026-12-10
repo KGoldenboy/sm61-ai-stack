@@ -1,0 +1,15 @@
+# GTX 1080 8 Go @ 130 W, chaine 800k4320 + fattn-d72-sm61 dp4a + mur adaptatif
+# certif42e, 2026-12-10 ; VL+gaps=169.3 s, mur=46.7 s, total=216.0 s, wall=245 s
+# rappel global 98.03 % (99.1 / 98.6 / 96.4)
+doc	clean	light	medium
+bail-habitation	99.5	99.2	98.8
+cgv-petits-caracteres	99.9	99.8	99.6
+contrat-travail-cdi	100.0	100.0	99.9
+courrier-administratif	99.7	99.7	99.4
+devis	99.3	98.9	99.3
+facture	99.6	99.6	99.2
+flyer-promo	96.0	96.0	96.0
+grille-tarifaire	99.6	99.6	99.2
+lettre-manuscrite	96.8	96.0	96.8
+mur-de-texte-monospace	99.6	96.6	73.8
+photo-oblique	99.6	98.9	98.9

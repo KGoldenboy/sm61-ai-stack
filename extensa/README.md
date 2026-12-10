@@ -1,12 +1,16 @@
 # Extensa — Qwen4-35B-A3B NVFP4 on the GTX 1080 (`sm_61`)
 
-Engine: **[KGoldenboy/extensa](https://github.com/KGoldenboy/extensa)** (fork of
-[dialectmaterial/extensa](https://github.com/dialectmaterial/extensa), branche `qwen4-sm61`,
-tag **`sm61-dp4a-v1`**) — PR ouverts en amont : [#6](https://github.com/dialectmaterial/extensa/pull/6)
-(fix dflash2) et [#7](https://github.com/dialectmaterial/extensa/pull/7) (le port dp4a complet).
+Engine: **[dialectmaterial/extensa](https://github.com/dialectmaterial/extensa)** `main`
+≥ `f69677e` — the sm_61 dp4a backend is **upstream**. PR
+[#6](https://github.com/dialectmaterial/extensa/pull/6) (dflash2 OOB fix) is **merged**;
+PR [#7](https://github.com/dialectmaterial/extensa/pull/7) (the full port) was **closed as
+integrated** into `18cdfbf` + `f69677e`. The old
+[KGoldenboy/extensa](https://github.com/KGoldenboy/extensa) tag `sm61-dp4a-v1` (`4fd5ecf`)
+is kept only to reproduce the PR #7 numbers.
 
 Rapport d'optimisation complet (baseline → chaque étape, expériences mesurées et rejetées,
-notes de portabilité) : [`SM61_DP4A_REPORT.md`](SM61_DP4A_REPORT.md).
+notes de portabilité) : [`SM61_DP4A_REPORT.md`](SM61_DP4A_REPORT.md). Travaux au-delà de
+PR #7 (P0–P5A) : [`SM61_OPT_V2.md`](SM61_OPT_V2.md).
 
 ## Ce que c'est
 
@@ -16,7 +20,7 @@ en Q6_32, table PLE N-gram (19 GiB) via `io_uring` O_DIRECT, draft **DFlash2** s
 Le port `sm_61` utilise `__dp4a` (int8) sur tous les chemins chauds : decode dense Q6, MoE groupé
 NVFP4, attention QSA INT8 et les 5 couches du drafter.
 
-## Chiffres (i7-6700K, DDR4-2667 dual-channel, prompt fixe 418 tok, temp 0)
+## Chiffres (i7-6700K, DDR4-2667 dual-channel, prompt fixe 418 tok, temp 0) — **pre-x16**
 
 | Mesure | Valeur |
 |---|---|
@@ -34,9 +38,12 @@ tokenizer identique) tourne à la même vitesse kernel, mais l'acceptance DFlash
 ## Lancer
 
 ```bash
-# binaire : $HOME/apps/extensa/build/extensa  (repo : branche qwen4-sm61, tag sm61-dp4a-v1)
+# upstream main >= f69677e, built with: python3 configure.py --cuda-arch=61
+# fork reproduction: branch qwen4-sm61, tag sm61-dp4a-v1
 PORT=8084 $HOME/apps/extensa/run_extensa.sh        # serveur OpenAI-compatible :8084
 ```
+
+Post-PCIe-x16 re-bench is pending; the numbers above predate the x8 → x16 move.
 
 Knobs pertinents (défauts mesurés optimum sur cette machine) :
 
@@ -48,7 +55,7 @@ Knobs pertinents (défauts mesurés optimum sur cette machine) :
 | `EXTENSA_SPEC_CUM_CUT` / `_PR_CUT` | `0.015` / `0.14` | 0,08/0,25 mesuré −27 % ; knobs laissés dispo |
 | `--idle-sleep` | `300` | libère tout le VRAM au repos (cycle veille/réveil vérifié) |
 
-## Artefacts modèle (`/home/arco/apps/qwen4-nvme/extensa/`)
+## Artefacts modèle (`$HOME/apps/qwen4-nvme/extensa/`)
 
 | Dossier | Taille | Contenu |
 |---|---:|---|
@@ -59,7 +66,7 @@ Knobs pertinents (défauts mesurés optimum sur cette machine) :
 ## Reproduire le bench
 
 ```bash
-LD_LIBRARY_PATH=/home/arco/cuda-12.8/lib64 \
+LD_LIBRARY_PATH=${CUDA_HOME:-$HOME/cuda-12.8}/lib64 \
 EXTENSA_DISABLE_THP_PIN=1 EXTENSA_CPU_THREADS=4 \
   build/extensa generate <model_dir> --dflash <dflash_dir> \
   --prompt-file extensa/benchmark_prompt.txt --ctx 131072 \

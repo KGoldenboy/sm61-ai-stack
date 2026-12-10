@@ -1,0 +1,701 @@
+diff --git a/src/common.hpp b/src/common.hpp
+index 37b9853..c7de2d4 100644
+--- a/src/common.hpp
++++ b/src/common.hpp
+@@ -1,10 +1,24 @@
+ #pragma once
++#include <chrono>
+ #include <cstdio>
++#include <cstdlib>
+ #include <string>
+ #define PK_LOG(...)  do { std::fprintf(stderr, "[parakeet] " __VA_ARGS__); std::fprintf(stderr, "\n"); } while (0)
+ 
+ namespace pk {
+ 
++// PARAKEET_PROFILE=1: per-chunk stage wall-clock breakdown on stderr. Inert
++// (one cached getenv bool) when unset.
++inline bool profile_enabled() {
++    static const bool e = std::getenv("PARAKEET_PROFILE") != nullptr;
++    return e;
++}
++
++inline double profile_ms_since(std::chrono::steady_clock::time_point t0) {
++    return std::chrono::duration<double, std::milli>(
++        std::chrono::steady_clock::now() - t0).count();
++}
++
+ // Writes `bytes` to `path` so a reader sees either the old file or the whole
+ // new one. It writes `<path>.tmp` in the same directory, checks every write
+ // and the close, then replaces `path` with it (MoveFileExA on Windows, rename
+diff --git a/src/conformer.cpp b/src/conformer.cpp
+index 4b409a9..b2f2354 100644
+--- a/src/conformer.cpp
++++ b/src/conformer.cpp
+@@ -1,11 +1,13 @@
+ #include "conformer.hpp"
+ #include "relpos_attention.hpp"
+ #include "ggml_graph.hpp"
++#include "graph_builder.hpp"
+ #include "backend.hpp"
+ #include "ternary.hpp"
+ #include "ggml.h"
+ #include <cassert>
+ #include <cmath>
++#include <cstdlib>
+ #include <cstring>
+ #include <stdexcept>
+ #include <string>
+@@ -28,6 +30,19 @@ static ggml_tensor* clone_weight_opt(ggml_context* ctx, const ModelLoader& ml,
+     return pk::clone_weight_opt(ctx, ml, name.c_str());
+ }
+ 
++// Fused GPU conv core (pk-conformer-sm61.cu): one sm_61 kernel for
++// GLU -> pad-mask -> DWConv -> bias -> folded-BN -> SiLU. PARAKEET_NO_FUSED_CONV=1
++// restores the unfused chain for A/B. The custom op is only built when the
++// active backend is the GPU; the CPU stub below would only run if the op were
++// ever scheduled on the CPU.
++static bool use_fused_conv_gpu() {
++    static const bool off = std::getenv("PARAKEET_NO_FUSED_CONV") != nullptr;
++    return !off;
++}
++static void pk_conv_fused_cpu_abort(ggml_tensor*, int, int, void*) {
++    throw std::runtime_error("pk_conv_fused_* is GPU-only (CUDA backend)");
++}
++
+ // Build the ConformerConvolution sub-graph (everything AFTER norm_conv) on the
+ // conv input `c` (= norm_conv(residual)), ne [D, T, B] (channels fastest, batch
+ // on ne2). Returns the conv output tensor, ne [D, T, B]. See header for the NeMo
+@@ -54,11 +69,33 @@ static ggml_tensor* build_conv_module(ggml_context* ctx, const ModelLoader& ml,
+         y = ternary_linear(ctx, ml, pre + "conv.pointwise_conv1", c);  // [2d, T, B]
+     } else {
+         ggml_tensor* pw1w = clone_weight(ctx, ml, pre + "conv.pointwise_conv1.weight");
+-        pw1w = ggml_reshape_2d(ctx, pw1w, D, 2 * D);                     // [in=d, out=2d]
++        if (pw1w->ne[0] == 1) pw1w = ggml_reshape_2d(ctx, pw1w, D, 2 * D);                     // [in=d, out=2d]
+         y = ggml_mul_mat(ctx, pw1w, c);                                  // [2d, T, B]
+     }
+     if (pw1b) y = ggml_add(ctx, y, pw1b);
+ 
++    // -- Fused GPU conv core (2026-12-09): GLU -> pad-mask -> DWConv -> bias ->
++    // folded-BN -> SiLU as ONE sm_61 kernel (pk-conformer-sm61.cu) when the
++    // backend is CUDA and the pre-folded BN tensors exist.
++    ggml_tensor* bn_sc = (conv_norm_type == "batch_norm")
++        ? clone_weight_opt(ctx, ml, pre + "conv.bn_folded_scale") : nullptr;
++    ggml_tensor* bn_sh = (conv_norm_type == "batch_norm")
++        ? clone_weight_opt(ctx, ml, pre + "conv.bn_folded_shift") : nullptr;
++    ggml_tensor* normed = nullptr;
++    if (use_fused_conv_gpu() && !pk::active_backend_is_cpu() && bn_sc && bn_sh) {
++        ggml_tensor* dww_f = clone_weight(ctx, ml, pre + "conv.depthwise_conv.weight");
++        ggml_tensor* dwb_f = clone_weight_opt(ctx, ml, pre + "conv.depthwise_conv.bias");
++        std::vector<int32_t>& vl_host = pool.alloc_i32((size_t)B);
++        for (int bi = 0; bi < B; ++bi) vl_host[bi] = valid_len[bi];
++        int64_t vl_ne[1] = { B };
++        ggml_tensor* vl_t = pk::graph_input_tensor(ctx, GGML_TYPE_I32, 1, vl_ne,
++                                 vl_host.data(), vl_host.size() * sizeof(int32_t));
++        ggml_tensor* fargs[6] = { y, dww_f, bn_sc, bn_sh, vl_t, dwb_f };
++        normed = ggml_custom_4d(ctx, GGML_TYPE_F32, D, T, B, 1, fargs, dwb_f ? 6 : 5,
++                               pk_conv_fused_cpu_abort, 1, nullptr);
++        ggml_set_name(normed, conv_causal ? "pk_conv_fused_causal" : "pk_conv_fused_sym");
++    }
++    if (normed == nullptr) {
+     // -- GLU over channel dim (NeMo F.glu(x, dim=1)). y is [2D, T, B]; each half
+     // is D wide along ne0, stepping T via nb[1] and B via nb[2].
+     ggml_tensor* a = ggml_view_3d(ctx, y, D, T, B, y->nb[1], y->nb[2], 0);
+@@ -131,7 +168,6 @@ static ggml_tensor* build_conv_module(ggml_context* ctx, const ModelLoader& ml,
+     if (dwb) dwt = ggml_add(ctx, dwt, dwb);               // broadcast [C] over T,B
+ 
+     // -- norm (between depthwise conv and SiLU).
+-    ggml_tensor* normed;
+     if (conv_norm_type == "layer_norm") {
+         ggml_tensor* g = clone_weight(ctx, ml, pre + "conv.batch_norm.weight"); // [C]
+         ggml_tensor* bb = clone_weight(ctx, ml, pre + "conv.batch_norm.bias");  // [C]
+@@ -139,36 +175,46 @@ static ggml_tensor* build_conv_module(ggml_context* ctx, const ModelLoader& ml,
+         normed = ggml_mul(ctx, normed, g);                // *gamma  (broadcast [C] over T,B)
+         normed = ggml_add(ctx, normed, bb);               // +beta
+     } else {
+-        // batch_norm (inference): fold into per-channel scale/shift constants:
+-        //   scale = g / sqrt(var+eps); shift = b - mean*scale.  Computed host-side.
+-        std::vector<float>& sc = pool.alloc_f32(D);
+-        std::vector<float>& sh = pool.alloc_f32(D);
+-        std::vector<float> g, bb, m, var;
+-        pk::weight_to_host_f32(ml, (pre + "conv.batch_norm.weight").c_str(), g);
+-        pk::weight_to_host_f32(ml, (pre + "conv.batch_norm.bias").c_str(), bb);
+-        pk::weight_to_host_f32(ml, (pre + "conv.batch_norm.running_mean").c_str(), m);
+-        pk::weight_to_host_f32(ml, (pre + "conv.batch_norm.running_var").c_str(), var);
+-        for (int cc = 0; cc < D; ++cc) {
+-            sc[cc] = g[cc] / std::sqrt(var[cc] + bn_eps);
+-            sh[cc] = bb[cc] - m[cc] * sc[cc];
++        // batch_norm (inference): the affine fold (scale = g/sqrt(var+eps),
++        // shift = b - mean*scale) is precomputed once at load time
++        // (bn_folded_scale/shift, model_loader.cpp); referencing those device
++        // tensors directly removes the old per-chunk 4x DtoH weight readback.
++        ggml_tensor* scale = clone_weight_opt(ctx, ml, pre + "conv.bn_folded_scale");
++        ggml_tensor* shift = clone_weight_opt(ctx, ml, pre + "conv.bn_folded_shift");
++        if (scale && shift) {
++            normed = ggml_add(ctx, ggml_mul(ctx, dwt, scale), shift); // [C, T, B]
++        } else {
++            // CPU path (no device-side fold): compute host-side as before.
++            std::vector<float>& sc = pool.alloc_f32(D);
++            std::vector<float>& sh = pool.alloc_f32(D);
++            std::vector<float> g, bb, m, var;
++            pk::weight_to_host_f32(ml, (pre + "conv.batch_norm.weight").c_str(), g);
++            pk::weight_to_host_f32(ml, (pre + "conv.batch_norm.bias").c_str(), bb);
++            pk::weight_to_host_f32(ml, (pre + "conv.batch_norm.running_mean").c_str(), m);
++            pk::weight_to_host_f32(ml, (pre + "conv.batch_norm.running_var").c_str(), var);
++            for (int cc = 0; cc < D; ++cc) {
++                sc[cc] = g[cc] / std::sqrt(var[cc] + bn_eps);
++                sh[cc] = bb[cc] - m[cc] * sc[cc];
++            }
++            int64_t d_ne[1] = {D};
++            ggml_tensor* scale_h = pk::graph_input_tensor(ctx, GGML_TYPE_F32, 1, d_ne,
++                                     sc.data(), sc.size() * sizeof(float));
++            ggml_tensor* shift_h = pk::graph_input_tensor(ctx, GGML_TYPE_F32, 1, d_ne,
++                                     sh.data(), sh.size() * sizeof(float));
++            normed = ggml_add(ctx, ggml_mul(ctx, dwt, scale_h), shift_h); // [C, T, B]
+         }
+-        int64_t d_ne[1] = {D};
+-        ggml_tensor* scale = pk::graph_input_tensor(ctx, GGML_TYPE_F32, 1, d_ne,
+-                                 sc.data(), sc.size() * sizeof(float));
+-        ggml_tensor* shift = pk::graph_input_tensor(ctx, GGML_TYPE_F32, 1, d_ne,
+-                                 sh.data(), sh.size() * sizeof(float));
+-        normed = ggml_add(ctx, ggml_mul(ctx, dwt, scale), shift); // [C, T, B]
+     }
+ 
+     // -- SiLU (Swish), then pointwise_conv2 (Conv1d d->d, k=1).
+     normed = ggml_silu(ctx, normed);
++    }  // end unfused chain
+     ggml_tensor* pw2b = clone_weight_opt(ctx, ml, pre + "conv.pointwise_conv2.bias");
+     ggml_tensor* cout;
+     if (has_ternary(ml, pre + "conv.pointwise_conv2")) {
+         cout = ternary_linear(ctx, ml, pre + "conv.pointwise_conv2", normed);  // [d, T, B]
+     } else {
+         ggml_tensor* pw2w = clone_weight(ctx, ml, pre + "conv.pointwise_conv2.weight");
+-        pw2w = ggml_reshape_2d(ctx, pw2w, D, D);                                // [in=d, out=d]
++        if (pw2w->ne[0] == 1) pw2w = ggml_reshape_2d(ctx, pw2w, D, D);                                // [in=d, out=d]
+         cout = ggml_mul_mat(ctx, pw2w, normed);                                 // [d, T, B]
+     }
+     if (pw2b) cout = ggml_add(ctx, cout, pw2b);
+@@ -197,11 +243,31 @@ static ggml_tensor* build_conv_module(ggml_context* ctx, const ModelLoader& ml,
+         y = ternary_linear(ctx, ml, pre + "conv.pointwise_conv1", c);  // [2d, T]
+     } else {
+         ggml_tensor* pw1w = clone_weight(ctx, ml, pre + "conv.pointwise_conv1.weight");
+-        pw1w = ggml_reshape_2d(ctx, pw1w, D, 2 * D);                     // [in=d, out=2d]
++        if (pw1w->ne[0] == 1) pw1w = ggml_reshape_2d(ctx, pw1w, D, 2 * D);                     // [in=d, out=2d]
+         y = ggml_mul_mat(ctx, pw1w, c);                                  // [2d, T]
+     }
+     if (pw1b) y = ggml_add(ctx, y, pw1b);
+ 
++    // -- Fused GPU conv core (see the batched overload).
++    ggml_tensor* bn_sc = (conv_norm_type == "batch_norm")
++        ? clone_weight_opt(ctx, ml, pre + "conv.bn_folded_scale") : nullptr;
++    ggml_tensor* bn_sh = (conv_norm_type == "batch_norm")
++        ? clone_weight_opt(ctx, ml, pre + "conv.bn_folded_shift") : nullptr;
++    ggml_tensor* normed = nullptr;
++    if (use_fused_conv_gpu() && !pk::active_backend_is_cpu() && bn_sc && bn_sh) {
++        ggml_tensor* dww_f = clone_weight(ctx, ml, pre + "conv.depthwise_conv.weight");
++        ggml_tensor* dwb_f = clone_weight_opt(ctx, ml, pre + "conv.depthwise_conv.bias");
++        std::vector<int32_t>& vl_host = pool.alloc_i32(1);
++        vl_host[0] = valid_len;
++        int64_t vl_ne[1] = { 1 };
++        ggml_tensor* vl_t = pk::graph_input_tensor(ctx, GGML_TYPE_I32, 1, vl_ne,
++                                 vl_host.data(), vl_host.size() * sizeof(int32_t));
++        ggml_tensor* fargs[6] = { y, dww_f, bn_sc, bn_sh, vl_t, dwb_f };
++        normed = ggml_custom_4d(ctx, GGML_TYPE_F32, D, T, 1, 1, fargs, dwb_f ? 6 : 5,
++                               pk_conv_fused_cpu_abort, 1, nullptr);
++        ggml_set_name(normed, conv_causal ? "pk_conv_fused_causal" : "pk_conv_fused_sym");
++    }
++    if (normed == nullptr) {
+     // -- GLU over channel dim (NeMo F.glu(x, dim=1)).
+     ggml_tensor* a = ggml_view_2d(ctx, y, D, T, y->nb[1], 0);
+     ggml_tensor* b = ggml_view_2d(ctx, y, D, T, y->nb[1], (size_t)D * y->nb[0]);
+@@ -246,7 +312,6 @@ static ggml_tensor* build_conv_module(ggml_context* ctx, const ModelLoader& ml,
+     if (dwb) dwt = ggml_add(ctx, dwt, dwb);               // broadcast [C] over T
+ 
+     // -- norm (between depthwise conv and SiLU).
+-    ggml_tensor* normed;
+     if (conv_norm_type == "layer_norm") {
+         ggml_tensor* g = clone_weight(ctx, ml, pre + "conv.batch_norm.weight"); // [C]
+         ggml_tensor* bb = clone_weight(ctx, ml, pre + "conv.batch_norm.bias");  // [C]
+@@ -254,36 +319,43 @@ static ggml_tensor* build_conv_module(ggml_context* ctx, const ModelLoader& ml,
+         normed = ggml_mul(ctx, normed, g);                // *gamma  (broadcast [C] over T)
+         normed = ggml_add(ctx, normed, bb);               // +beta
+     } else {
+-        // batch_norm (inference): fold into per-channel scale/shift constants:
+-        //   scale = g / sqrt(var+eps); shift = b - mean*scale.  Computed host-side.
+-        std::vector<float>& sc = pool.alloc_f32(D);
+-        std::vector<float>& sh = pool.alloc_f32(D);
+-        std::vector<float> g, bb, m, var;
+-        pk::weight_to_host_f32(ml, (pre + "conv.batch_norm.weight").c_str(), g);
+-        pk::weight_to_host_f32(ml, (pre + "conv.batch_norm.bias").c_str(), bb);
+-        pk::weight_to_host_f32(ml, (pre + "conv.batch_norm.running_mean").c_str(), m);
+-        pk::weight_to_host_f32(ml, (pre + "conv.batch_norm.running_var").c_str(), var);
+-        for (int cc = 0; cc < D; ++cc) {
+-            sc[cc] = g[cc] / std::sqrt(var[cc] + bn_eps);
+-            sh[cc] = bb[cc] - m[cc] * sc[cc];
++        // batch_norm (inference): pre-folded at load time (see the batched
++        // overload); the host-side fold below is the CPU-path fallback.
++        ggml_tensor* scale = clone_weight_opt(ctx, ml, pre + "conv.bn_folded_scale");
++        ggml_tensor* shift = clone_weight_opt(ctx, ml, pre + "conv.bn_folded_shift");
++        if (scale && shift) {
++            normed = ggml_add(ctx, ggml_mul(ctx, dwt, scale), shift); // [C, T]
++        } else {
++            std::vector<float>& sc = pool.alloc_f32(D);
++            std::vector<float>& sh = pool.alloc_f32(D);
++            std::vector<float> g, bb, m, var;
++            pk::weight_to_host_f32(ml, (pre + "conv.batch_norm.weight").c_str(), g);
++            pk::weight_to_host_f32(ml, (pre + "conv.batch_norm.bias").c_str(), bb);
++            pk::weight_to_host_f32(ml, (pre + "conv.batch_norm.running_mean").c_str(), m);
++            pk::weight_to_host_f32(ml, (pre + "conv.batch_norm.running_var").c_str(), var);
++            for (int cc = 0; cc < D; ++cc) {
++                sc[cc] = g[cc] / std::sqrt(var[cc] + bn_eps);
++                sh[cc] = bb[cc] - m[cc] * sc[cc];
++            }
++            int64_t d_ne[1] = {D};
++            ggml_tensor* scale_h = pk::graph_input_tensor(ctx, GGML_TYPE_F32, 1, d_ne,
++                                     sc.data(), sc.size() * sizeof(float));
++            ggml_tensor* shift_h = pk::graph_input_tensor(ctx, GGML_TYPE_F32, 1, d_ne,
++                                     sh.data(), sh.size() * sizeof(float));
++            normed = ggml_add(ctx, ggml_mul(ctx, dwt, scale_h), shift_h); // [C, T]
+         }
+-        int64_t d_ne[1] = {D};
+-        ggml_tensor* scale = pk::graph_input_tensor(ctx, GGML_TYPE_F32, 1, d_ne,
+-                                 sc.data(), sc.size() * sizeof(float));
+-        ggml_tensor* shift = pk::graph_input_tensor(ctx, GGML_TYPE_F32, 1, d_ne,
+-                                 sh.data(), sh.size() * sizeof(float));
+-        normed = ggml_add(ctx, ggml_mul(ctx, dwt, scale), shift); // [C, T]
+     }
+ 
+     // -- SiLU (Swish), then pointwise_conv2 (Conv1d d->d, k=1).
+     normed = ggml_silu(ctx, normed);
++    }  // end unfused chain
+     ggml_tensor* pw2b = clone_weight_opt(ctx, ml, pre + "conv.pointwise_conv2.bias");
+     ggml_tensor* cout;
+     if (has_ternary(ml, pre + "conv.pointwise_conv2")) {
+         cout = ternary_linear(ctx, ml, pre + "conv.pointwise_conv2", normed);  // [d, T]
+     } else {
+         ggml_tensor* pw2w = clone_weight(ctx, ml, pre + "conv.pointwise_conv2.weight");
+-        pw2w = ggml_reshape_2d(ctx, pw2w, D, D);                                // [in=d, out=d]
++        if (pw2w->ne[0] == 1) pw2w = ggml_reshape_2d(ctx, pw2w, D, D);                                // [in=d, out=d]
+         cout = ggml_mul_mat(ctx, pw2w, normed);                                 // [d, T]
+     }
+     if (pw2b) cout = ggml_add(ctx, cout, pw2b);
+diff --git a/src/graph_builder.hpp b/src/graph_builder.hpp
+index 9fc48fb..5bc8e8f 100644
+--- a/src/graph_builder.hpp
++++ b/src/graph_builder.hpp
+@@ -1,5 +1,6 @@
+ #pragma once
+ #include <cstddef>
++#include <cstdint>
+ #include <memory>
+ #include <vector>
+ 
+@@ -25,8 +26,14 @@ public:
+         bufs_.emplace_back(new std::vector<float>());
+         return *bufs_.back();
+     }
++    // Allocate an n-int32 buffer owned by the pool (e.g. valid_len[B]).
++    std::vector<int32_t>& alloc_i32(size_t n) {
++        i32_bufs_.emplace_back(new std::vector<int32_t>(n));
++        return *i32_bufs_.back();
++    }
+ private:
+     std::vector<std::unique_ptr<std::vector<float>>> bufs_;
++    std::vector<std::unique_ptr<std::vector<int32_t>>> i32_bufs_;
+ };
+ 
+ } // namespace pk
+diff --git a/src/joint.hpp b/src/joint.hpp
+index 8369cb2..bbb48ce 100644
+--- a/src/joint.hpp
++++ b/src/joint.hpp
+@@ -77,6 +77,8 @@ public:
+ 
+     int joint_hidden() const { return joint_hidden_; }
+ 
++    const ModelLoader& loader() const { return ml_; }
++
+     // V_plus = vocab_size + 1 + num_durations
+     int V_plus()       const { return V_plus_; }
+     int vocab_size()   const { return vocab_size_; }
+diff --git a/src/model_loader.cpp b/src/model_loader.cpp
+index d9932e0..9c131a3 100644
+--- a/src/model_loader.cpp
++++ b/src/model_loader.cpp
+@@ -10,6 +10,7 @@
+ #include <algorithm>
+ #include <atomic>
+ #include <cmath>
++#include <cstdlib>
+ #include <mutex>
+ #include <thread>
+ #include <cstring>
+@@ -140,9 +141,9 @@ bool ModelLoader::realize_weights(ggml_backend_t backend){
+         }
+         return false;
+     };
+-    const size_t n = tensors_.size() + five_bases.size();
++    const size_t n = tensors_.size() + five_bases.size() + (size_t)cfg_.n_layers * 2 + 4;
+     struct ggml_init_params dp = {
+-        /*.mem_size  =*/ ggml_tensor_overhead() * (n + 8),
++        /*.mem_size  =*/ ggml_tensor_overhead() * (n + 12),
+         /*.mem_buffer=*/ nullptr,
+         /*.no_alloc  =*/ true,
+     };
+@@ -151,9 +152,58 @@ bool ModelLoader::realize_weights(ggml_backend_t backend){
+ 
+     std::vector<std::pair<ggml_tensor*, const void*>> ups; ups.reserve(n);
+     std::unordered_map<std::string, ggml_tensor*> devmap; devmap.reserve(n);
++    // W3.1 (2026-12-09): the 1x1 pointwise convs of the conformer conv module are
++    // stored [1, D, out] F32. Squeezed to 2D [D, out] and kept as Q8_0, sm_61 runs
++    // them through the __dp4a MMQ path instead of F32 cuBLAS (~27 -> ~13 ms per
++    // encoder pass on the op profile). PARAKEET_NO_Q8_PWCONV=1 restores F32.
++    const bool q8_pwconv = (std::getenv("PARAKEET_NO_Q8_PWCONV") == nullptr);
++    struct PwQ8Job { ggml_tensor* dst; const float* src; int64_t ne0; int64_t nrows; };
++    std::vector<PwQ8Job> pw_q8_jobs;
++    // Wave 2 (2026-12-09): quantize the transducer LSTM + joint.pred +
++    // joint_net.2 to Q8_0 so sm_61 runs __dp4a GEMVs (~3.75x less weight
++    // traffic), and pack the stacked LSTM weights + pre-summed biases for the
++    // persistent cooperative TDT kernel (pk-tdt-sm61.cu).
++    // PARAKEET_NO_Q8_TDT=1 keeps F32 (and disables the GPU TDT path).
++    const bool q8_tdt = (std::getenv("PARAKEET_NO_Q8_TDT") == nullptr);
++    auto is_tdt_q8_weight = [](const std::string& nm) {
++        // Only the joint weights are swapped in place: the LSTM originals stay
++        // F32 because PredictionNet::step/step_batch also read them (exact FP32
++        // matvec); the kernel gets a packed Q8_0 copy instead.
++        return nm == "joint.pred.weight" || nm == "joint.joint_net.2.weight";
++    };
++    struct DecQ8Job { ggml_tensor* dst; const ggml_tensor* src; };
++    std::vector<DecQ8Job> dec_q8_jobs;
+     for (auto& kv : tensors_) {
+         if (is_five_part(kv.first)) continue;
+         ggml_tensor* s = kv.second;
++        static const char* kPwSuf[2] = {".conv.pointwise_conv1.weight",
++                                       ".conv.pointwise_conv2.weight"};
++        bool is_pw = false;
++        for (const char* suf : kPwSuf) {
++            const size_t l = std::strlen(suf);
++            if (kv.first.size() > l && kv.first.compare(kv.first.size() - l, l, suf) == 0) {
++                is_pw = true;
++                break;
++            }
++        }
++        if (q8_tdt && is_tdt_q8_weight(kv.first) &&
++            (s->type == GGML_TYPE_F32 || s->type == GGML_TYPE_F16) &&
++            s->ne[0] > 0 && (s->ne[0] % 32) == 0 && s->ne[1] > 0 &&
++            s->ne[2] == 1 && s->ne[3] == 1) {
++            ggml_tensor* d = ggml_new_tensor_2d(device_ctx_, GGML_TYPE_Q8_0, s->ne[0], s->ne[1]);
++            ggml_set_name(d, kv.first.c_str());
++            devmap.emplace(kv.first, d);
++            dec_q8_jobs.push_back({d, s});
++            continue;
++        }
++        if (q8_pwconv && is_pw && s->type == GGML_TYPE_F32 && s->ne[0] == 1 &&
++            s->ne[1] > 0 && (s->ne[1] % 32) == 0 && s->ne[2] > 0 && s->ne[3] == 1) {
++            ggml_tensor* d = ggml_new_tensor_2d(device_ctx_, GGML_TYPE_Q8_0, s->ne[1], s->ne[2]);
++            ggml_set_name(d, kv.first.c_str());
++            devmap.emplace(kv.first, d);
++            pw_q8_jobs.push_back({d, static_cast<const float*>(s->data), s->ne[1], s->ne[2]});
++            continue;
++        }
+         ggml_tensor* d = ggml_new_tensor(device_ctx_, s->type, GGML_MAX_DIMS, s->ne);
+         ggml_set_name(d, kv.first.c_str());
+         devmap.emplace(kv.first, d);
+@@ -172,10 +222,218 @@ bool ModelLoader::realize_weights(ggml_backend_t backend){
+         devmap.emplace(wname, d);
+         five_dev.emplace_back(d, base);
+     }
++    // BatchNorm pre-fold (2026-12-09): the conv module's inference affine
++    //   scale = g / sqrt(var + eps); shift = b - mean * scale
++    // used to be recomputed host-side on EVERY chunk (4 weight_to_host_f32
++    // readbacks per layer = 96 synchronous DtoH + 48 HtoD per encoder pass).
++    // Fold once here into two device tensors per layer; conformer.cpp then
++    // references them directly as graph leaves.
++    struct BnFoldUpload {
++        ggml_tensor* d_sc;
++        ggml_tensor* d_sh;
++        std::vector<float> sc;
++        std::vector<float> sh;
++    };
++    std::vector<BnFoldUpload> bn_folds;
++    if (cfg_.conv_norm_type == "batch_norm" && cfg_.d_model > 0) {
++        const int64_t D = (int64_t)cfg_.d_model;
++        constexpr float kBnEps = 1e-5f;
++        for (uint32_t i = 0; i < cfg_.n_layers; ++i) {
++            const std::string pre = "encoder.layers." + std::to_string(i) + ".conv.batch_norm.";
++            auto it_w = tensors_.find(pre + "weight");
++            auto it_b = tensors_.find(pre + "bias");
++            auto it_m = tensors_.find(pre + "running_mean");
++            auto it_v = tensors_.find(pre + "running_var");
++            if (it_w == tensors_.end() || it_b == tensors_.end() ||
++                it_m == tensors_.end() || it_v == tensors_.end()) continue;
++            if (it_w->second->type != GGML_TYPE_F32 || ggml_nelements(it_w->second) != D) continue;
++            const float* g   = static_cast<const float*>(it_w->second->data);
++            const float* bb  = static_cast<const float*>(it_b->second->data);
++            const float* m   = static_cast<const float*>(it_m->second->data);
++            const float* var = static_cast<const float*>(it_v->second->data);
++            BnFoldUpload f;
++            f.sc.resize((size_t)D);
++            f.sh.resize((size_t)D);
++            for (int64_t c = 0; c < D; ++c) {
++                f.sc[c] = g[c] / std::sqrt(var[c] + kBnEps);
++                f.sh[c] = bb[c] - m[c] * f.sc[c];
++            }
++            const std::string sc_name = "encoder.layers." + std::to_string(i) + ".conv.bn_folded_scale";
++            const std::string sh_name = "encoder.layers." + std::to_string(i) + ".conv.bn_folded_shift";
++            f.d_sc = ggml_new_tensor_1d(device_ctx_, GGML_TYPE_F32, D);
++            f.d_sh = ggml_new_tensor_1d(device_ctx_, GGML_TYPE_F32, D);
++            ggml_set_name(f.d_sc, sc_name.c_str());
++            ggml_set_name(f.d_sh, sh_name.c_str());
++            devmap.emplace(sc_name, f.d_sc);
++            devmap.emplace(sh_name, f.d_sh);
++            bn_folds.push_back(std::move(f));
++        }
++    }
++    // Wave 2b (2026-12-09): 16B-aligned split Q8_32 blobs
++    // [qs: M*K int8 | ds: M*(K/32) fp32] for the persistent TDT kernel's
++    // LDG.128 __dp4a dot path. Unpacked from the exact Q8_0 quantization the
++    // kernel consumed before, so the integer weights are bit-identical and
++    // only the layout changes. PARAKEET_NO_Q8_TDT=1 skips all of this.
++    struct SplitQ8Job {
++        ggml_tensor* dst = nullptr;
++        std::vector<const ggml_tensor*> srcs;   // 1 for joint.*, 2*L for the stacked LSTM
++        int64_t K = 0, M = 0;
++    };
++    std::vector<SplitQ8Job> split_q8_jobs;
++    std::vector<float> lstm_b_sum_host;
++    ggml_tensor* lstm_b_sum_dev = nullptr;
++    if (q8_tdt && cfg_.pred_hidden > 0 && (cfg_.pred_hidden % 32) == 0 &&
++        cfg_.joint_hidden > 0 && (cfg_.joint_hidden % 32) == 0) {
++        const int L = cfg_.pred_rnn_layers > 0 ? (int)cfg_.pred_rnn_layers : 1;
++        const int64_t Hp = (int64_t)cfg_.pred_hidden;
++        const int64_t Hj = (int64_t)cfg_.joint_hidden;
++        bool all_ok = (L >= 1 && L <= 4);
++
++        SplitQ8Job lstm_job;
++        lstm_job.K = Hp;
++        lstm_job.M = 4 * Hp;
++        lstm_b_sum_host.assign((size_t)L * (size_t)(4 * Hp), 0.0f);
++
++        auto ok_w = [](const ggml_tensor* t, int64_t K, int64_t M) {
++            return t && (t->type == GGML_TYPE_F32 || t->type == GGML_TYPE_F16 ||
++                         t->type == GGML_TYPE_Q8_0) &&
++                   t->ne[0] == K && t->ne[1] == M && t->ne[2] == 1 && t->ne[3] == 1;
++        };
++
++        for (int l = 0; l < L && all_ok; ++l) {
++            const std::string sfx = "_l" + std::to_string(l);
++            auto it_wih = tensors_.find("decoder.prediction.dec_rnn.lstm.weight_ih" + sfx);
++            auto it_whh = tensors_.find("decoder.prediction.dec_rnn.lstm.weight_hh" + sfx);
++            auto it_bih = tensors_.find("decoder.prediction.dec_rnn.lstm.bias_ih" + sfx);
++            auto it_bhh = tensors_.find("decoder.prediction.dec_rnn.lstm.bias_hh" + sfx);
++            if (it_wih == tensors_.end() || it_whh == tensors_.end() ||
++                it_bih == tensors_.end() || it_bhh == tensors_.end()) { all_ok = false; break; }
++            const ggml_tensor* wih = it_wih->second;
++            const ggml_tensor* whh = it_whh->second;
++            const ggml_tensor* bih = it_bih->second;
++            const ggml_tensor* bhh = it_bhh->second;
++            if (!ok_w(wih, Hp, 4 * Hp) || !ok_w(whh, Hp, 4 * Hp) ||
++                bih->type != GGML_TYPE_F32 || bhh->type != GGML_TYPE_F32 ||
++                ggml_nelements(bih) != 4 * Hp || ggml_nelements(bhh) != 4 * Hp) {
++                all_ok = false; break;
++            }
++            lstm_job.srcs.push_back(wih);
++            lstm_job.srcs.push_back(whh);
++            const float* bi = static_cast<const float*>(bih->data);
++            const float* bh = static_cast<const float*>(bhh->data);
++            float* dst_b = lstm_b_sum_host.data() + (size_t)l * (size_t)(4 * Hp);
++            for (int64_t r = 0; r < 4 * Hp; ++r) dst_b[r] = bi[r] + bh[r];
++        }
++
++        auto it_jp = tensors_.find("joint.pred.weight");
++        auto it_jo = tensors_.find("joint.joint_net.2.weight");
++        if (all_ok && it_jp != tensors_.end() && it_jo != tensors_.end() &&
++            ok_w(it_jp->second, Hp, Hj) &&
++            ok_w(it_jo->second, Hj, it_jo->second->ne[1]) && it_jo->second->ne[1] > 0) {
++            const int64_t Vp = it_jo->second->ne[1];
++            auto split_bytes = [](int64_t K, int64_t M) -> int64_t {
++                return M * (K + (K / 32) * (int64_t)sizeof(float));
++            };
++            const char* kLstmW = "decoder.prediction.dec_rnn.lstm.weight_split_q8";
++            const char* kLstmB = "decoder.prediction.dec_rnn.lstm.bias_sum";
++            lstm_job.dst = ggml_new_tensor_1d(device_ctx_, GGML_TYPE_I8,
++                                              (int64_t)(2 * L) * split_bytes(Hp, 4 * Hp));
++            ggml_set_name(lstm_job.dst, kLstmW);
++            devmap.emplace(kLstmW, lstm_job.dst);
++            split_q8_jobs.push_back(std::move(lstm_job));
++
++            lstm_b_sum_dev = ggml_new_tensor_2d(device_ctx_, GGML_TYPE_F32, 4 * Hp, L);
++            ggml_set_name(lstm_b_sum_dev, kLstmB);
++            devmap.emplace(kLstmB, lstm_b_sum_dev);
++
++            {
++                const char* kJp = "joint.pred.weight_split_q8";
++                SplitQ8Job j; j.K = Hp; j.M = Hj; j.srcs.push_back(it_jp->second);
++                j.dst = ggml_new_tensor_1d(device_ctx_, GGML_TYPE_I8, split_bytes(Hp, Hj));
++                ggml_set_name(j.dst, kJp);
++                devmap.emplace(kJp, j.dst);
++                split_q8_jobs.push_back(std::move(j));
++            }
++            {
++                const char* kJo = "joint.joint_net.2.weight_split_q8";
++                SplitQ8Job j; j.K = Hj; j.M = Vp; j.srcs.push_back(it_jo->second);
++                j.dst = ggml_new_tensor_1d(device_ctx_, GGML_TYPE_I8, split_bytes(Hj, Vp));
++                ggml_set_name(j.dst, kJo);
++                devmap.emplace(kJo, j.dst);
++                split_q8_jobs.push_back(std::move(j));
++            }
++        }
++    }
+     ggml_backend_buffer_t wb = ggml_backend_alloc_ctx_tensors(device_ctx_, backend);
+     if(!wb){ PK_LOG("realize_weights: alloc_ctx_tensors failed"); return false; }
+     for (auto& pr : ups)
+         ggml_backend_tensor_set(pr.first, pr.second, 0, ggml_nbytes(pr.first));
++    {
++        std::vector<uint8_t> qbuf;
++        for (const auto& j : pw_q8_jobs) {
++            qbuf.resize(ggml_nbytes(j.dst));
++            ggml_quantize_chunk(GGML_TYPE_Q8_0, j.src, qbuf.data(), 0, j.nrows, j.ne0, nullptr);
++            ggml_backend_tensor_set(j.dst, qbuf.data(), 0, qbuf.size());
++        }
++    }
++    for (const auto& f : bn_folds) {
++        ggml_backend_tensor_set(f.d_sc, f.sc.data(), 0, ggml_nbytes(f.d_sc));
++        ggml_backend_tensor_set(f.d_sh, f.sh.data(), 0, ggml_nbytes(f.d_sh));
++    }
++    {
++        std::vector<uint8_t> qbuf;
++        std::vector<float> f32_tmp;
++        auto quantize_to_q8_buf = [&](const ggml_tensor* s, std::vector<uint8_t>& out_q) {
++            const int64_t ne0 = s->ne[0], nrows = s->ne[1];
++            const size_t nbytes = ggml_row_size(GGML_TYPE_Q8_0, ne0) * (size_t)nrows;
++            out_q.resize(nbytes);
++            if (s->type == GGML_TYPE_Q8_0) {
++                std::memcpy(out_q.data(), s->data, nbytes);
++            } else if (s->type == GGML_TYPE_F32) {
++                ggml_quantize_chunk(GGML_TYPE_Q8_0, static_cast<const float*>(s->data),
++                                    out_q.data(), 0, nrows, ne0, nullptr);
++            } else { // GGML_TYPE_F16
++                f32_tmp.resize((size_t)ne0 * (size_t)nrows);
++                ggml_fp16_to_fp32_row(static_cast<const ggml_fp16_t*>(s->data),
++                                       f32_tmp.data(), ne0 * nrows);
++                ggml_quantize_chunk(GGML_TYPE_Q8_0, f32_tmp.data(),
++                                    out_q.data(), 0, nrows, ne0, nullptr);
++            }
++        };
++        for (const auto& j : dec_q8_jobs) {
++            quantize_to_q8_buf(j.src, qbuf);
++            ggml_backend_tensor_set(j.dst, qbuf.data(), 0, qbuf.size());
++        }
++        // Unpack block_q8_0 (34 B: half d + int8 qs[32]) into the split
++        // 16B-aligned [qs: M*K int8][ds: M*(K/32) float] layout.
++        std::vector<uint8_t> split_buf;
++        for (const auto& sj : split_q8_jobs) {
++            const int64_t K = sj.K, M = sj.M, nb = K / 32;
++            const size_t qs_bytes = (size_t)M * (size_t)K;
++            const size_t mat_bytes = qs_bytes + (size_t)M * (size_t)nb * sizeof(float);
++            split_buf.resize(mat_bytes);
++            for (size_t mi = 0; mi < sj.srcs.size(); ++mi) {
++                quantize_to_q8_buf(sj.srcs[mi], qbuf);
++                int8_t* dst_qs = reinterpret_cast<int8_t*>(split_buf.data());
++                float*  dst_ds = reinterpret_cast<float*>(split_buf.data() + qs_bytes);
++                const uint8_t* src_b = qbuf.data();
++                for (int64_t r = 0; r < M; ++r) {
++                    for (int64_t b = 0; b < nb; ++b) {
++                        const uint8_t* blk = src_b + ((size_t)r * (size_t)nb + (size_t)b) * 34;
++                        uint16_t dh;
++                        std::memcpy(&dh, blk, 2);
++                        dst_ds[(size_t)r * (size_t)nb + (size_t)b] = ggml_fp16_to_fp32(dh);
++                        std::memcpy(dst_qs + (size_t)r * (size_t)K + (size_t)b * 32, blk + 2, 32);
++                    }
++                }
++                ggml_backend_tensor_set(sj.dst, split_buf.data(), mi * mat_bytes, mat_bytes);
++            }
++        }
++        if (lstm_b_sum_dev) {
++            ggml_backend_tensor_set(lstm_b_sum_dev, lstm_b_sum_host.data(), 0,
++                                    ggml_nbytes(lstm_b_sum_dev));
++        }
++    }
+     // Expand the five-value linears a few at a time on worker threads and upload each.
+     {
+         std::atomic<size_t> next{0};
+diff --git a/src/relpos_attention.cpp b/src/relpos_attention.cpp
+index 3b183f9..c936f89 100644
+--- a/src/relpos_attention.cpp
++++ b/src/relpos_attention.cpp
+@@ -1,10 +1,12 @@
+ #include "relpos_attention.hpp"
+ #include "ggml_graph.hpp"
++#include "graph_builder.hpp"
+ #include "backend.hpp"
+ #include "ternary.hpp"
+ #include "ggml.h"
+ #include <cassert>
+ #include <cmath>
++#include <cstdlib>
+ #include <cstring>
+ #include <string>
+ #include <stdexcept>
+@@ -12,6 +14,17 @@
+ 
+ namespace pk {
+ 
++// Fused GPU attention core (pk-conformer-sm61.cu): QK^T + QP^T + u*K + v*P +
++// softmax + AV in one sm_61 kernel. PARAKEET_NO_FUSED_ATTN=1 restores the
++// unfused graph for A/B. Only built on the GPU backend, for full attention.
++static bool use_fused_attn_gpu() {
++    static const bool off = std::getenv("PARAKEET_NO_FUSED_ATTN") != nullptr;
++    return !off;
++}
++static void pk_relpos_attn_cpu_abort(ggml_tensor*, int, int, void*) {
++    throw std::runtime_error("pk_relpos_attn_f32 is GPU-only (CUDA backend)");
++}
++
+ // Weights from the loader are referenced DIRECTLY as graph leaves via the shared
+ // pk::clone_weight (backend.cpp; zero-copy via the loader's CPU backend buffer).
+ // Allowlisted attention linears (linear_q/k/v/out/pos.weight) may be f16/q8_0
+@@ -127,6 +140,23 @@ ggml_tensor* RelPosAttention::build_graph(ggml_context* ctx, ggml_tensor* xt,
+     // ---- pos_bias_u/v: ne [dk, H] -> [dk, 1, H] to broadcast over T ----
+     ggml_tensor* bu = clone_weight(ctx, ml, pre + "pos_bias_u"); // [dk, H]
+     ggml_tensor* bv = clone_weight(ctx, ml, pre + "pos_bias_v"); // [dk, H]
++    if (use_fused_attn_gpu() && !pk::active_backend_is_cpu() &&
++        !chunked_limited_ && att_left < 0 && att_right < 0 && rc == nullptr &&
++        (dk == 128 || dk == 64)) {
++        // Fused core on the PRE-head-split tensors: its flat (t*H + h)*dk + d
++        // indexing equals the [D, T] layout, so q/k/v/p go in directly and the
++        // [D, T] output feeds linear_out directly (padded rows already zeroed).
++        std::vector<int32_t>& vl_host = pool.alloc_i32(1);
++        vl_host[0] = valid_len;
++        int64_t vl_ne[1] = { 1 };
++        ggml_tensor* vl_t = pk::graph_input_tensor(ctx, GGML_TYPE_I32, 1, vl_ne,
++                                vl_host.data(), vl_host.size() * sizeof(int32_t));
++        ggml_tensor* fargs[7] = { q, k, v, p, bu, bv, vl_t };
++        ggml_tensor* fused_out = ggml_custom_4d(ctx, GGML_TYPE_F32, D, T, 1, 1, fargs, 7,
++                                               pk_relpos_attn_cpu_abort, 1, nullptr);
++        ggml_set_name(fused_out, "pk_relpos_attn_f32"); // [D, T]
++        return linear("linear_out.weight", "linear_out.bias", fused_out);
++    }
+     bu = ggml_reshape_3d(ctx, bu, dk, 1, H);
+     bv = ggml_reshape_3d(ctx, bv, dk, 1, H);
+     ggml_tensor* qu = ggml_add(ctx, qh, bu); // [dk, T, H]
+@@ -266,6 +296,20 @@ ggml_tensor* RelPosAttention::build_graph_batched(
+     // ---- pos_bias_u/v: ne [dk, H] -> [dk, 1, H, 1] to broadcast over T and B ----
+     ggml_tensor* bu = clone_weight(ctx, ml, pre + "pos_bias_u"); // [dk, H]
+     ggml_tensor* bv = clone_weight(ctx, ml, pre + "pos_bias_v"); // [dk, H]
++    if (use_fused_attn_gpu() && !pk::active_backend_is_cpu() &&
++        !chunked_limited_ && rc == nullptr && (dk == 128 || dk == 64)) {
++        // Fused core on the PRE-head-split tensors (see the scalar overload).
++        std::vector<int32_t>& vl_host = pool.alloc_i32((size_t)B);
++        for (int bi = 0; bi < B; ++bi) vl_host[bi] = valid_len[bi];
++        int64_t vl_ne[1] = { B };
++        ggml_tensor* vl_t = pk::graph_input_tensor(ctx, GGML_TYPE_I32, 1, vl_ne,
++                                vl_host.data(), vl_host.size() * sizeof(int32_t));
++        ggml_tensor* fargs[7] = { q, k, v, p, bu, bv, vl_t };
++        ggml_tensor* fused_out = ggml_custom_4d(ctx, GGML_TYPE_F32, D, T, B, 1, fargs, 7,
++                                               pk_relpos_attn_cpu_abort, 1, nullptr);
++        ggml_set_name(fused_out, "pk_relpos_attn_f32"); // [D, T, B]
++        return linear("linear_out.weight", "linear_out.bias", fused_out);
++    }
+     bu = ggml_reshape_4d(ctx, bu, dk, 1, H, 1);
+     bv = ggml_reshape_4d(ctx, bv, dk, 1, H, 1);
+     ggml_tensor* qu = ggml_add(ctx, qh, bu); // [dk, T, H, B]

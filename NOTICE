@@ -13,6 +13,10 @@ patches. It does **not** redistribute model weights.
 | Kindi | AGPL-3.0 | https://github.com/ahtx/kindi |
 | stable-diffusion.cpp | MIT | https://github.com/leejet/stable-diffusion.cpp |
 | KoboldCpp | see upstream | https://github.com/LostRuins/koboldcpp |
+| Extensa | see upstream | https://github.com/dialectmaterial/extensa |
+| parakeet.cpp | see upstream | https://github.com/mudler/parakeet.cpp |
+| audio.cpp | see upstream | https://github.com/0xShug0/audio.cpp |
+| llama-swap | MIT | https://github.com/mostlygeek/llama-swap |
 
 The files in `patches/` are derivative works of those projects and remain
 under their respective licenses. They are provided as plain diffs, without
@@ -29,4 +33,4 @@ commercially.
 ## Benchmark data
 
 `bench/results.metrics.jsonl` contains metrics only. Generated text, prompts,
-images and videos were removed before publication.
+images, videos and personal voice references were removed before publication.

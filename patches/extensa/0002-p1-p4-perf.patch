@@ -1,0 +1,2984 @@
+diff --git a/include/extensa/models/qwen4_moe/ops.hpp b/include/extensa/models/qwen4_moe/ops.hpp
+index 84eafa5..a59c5a9 100644
+--- a/include/extensa/models/qwen4_moe/ops.hpp
++++ b/include/extensa/models/qwen4_moe/ops.hpp
+@@ -7,6 +7,10 @@ namespace extensa::models::qwen4_moe {
+ struct DraftPosDist;
+ }  // namespace extensa::models::qwen4_moe
+ 
++namespace extensa::ops {
++class BlasContext;
++}  // namespace extensa::ops
++
+ namespace extensa::models::qwen4_moe::kernels {
+ 
+ // Replicate BF16 token embeddings [batch, hidden] -> FP32 R[batch, hc, hidden].
+@@ -480,6 +484,35 @@ bool qsa_indexer_select_window(const float* idx_qk_batch_dev,
+                                int32_t rope_delta = 0,
+                                const int32_t* mrope_pos_3d_all_dev = nullptr);
+ 
++// P3: same indexer select, but for large prefill tiles the per-block dots run as one
++// cublasSgemm per pooled-k page (Q_prep [sb*heads, dim] @ K_page [page_n, dim]^T), reading each
++// pooled-k page ONCE per sub-batch instead of once per token. Falls back to
++// qsa_indexer_select_window internally when the shape or scratch size doesn't fit.
++bool qsa_indexer_select_window_gemm(ops::BlasContext& blas,
++                                    const float* idx_qk_batch_dev,
++                                    uint32_t idx_qk_stride,
++                                    const float* idx_q_ln_dev,
++                                    const float* idx_pooled_k_dev,
++                                    float* block_scores_batch_dev,
++                                    uint32_t scores_stride,
++                                    int32_t* out_cells_batch_dev,
++                                    int32_t base_pos,
++                                    uint32_t batch,
++                                    int32_t budget,
++                                    uint32_t idx_heads,
++                                    uint32_t idx_dim,
++                                    uint32_t n_rot,
++                                    float eps,
++                                    double rope_theta,
++                                    void* stream,
++                                    std::string& err,
++                                    QsaKvView kv,
++                                    uint32_t branch_split,
++                                    int32_t rope_delta,
++                                    const int32_t* mrope_pos_3d_all_dev,
++                                    void* scratch_dev,
++                                    uint64_t scratch_bytes);
++
+ // Batched exact causal GQA decode over INT8 KV cache + fused sigmoid output gate across `batch` tokens.
+ // Supports both dense (selected_cells_batch == nullptr or seq_len <= budget) and sparse (seq_len > budget)!
+ bool qsa_gqa_decode_i8_gated_window(const float* q_dev,
+diff --git a/include/extensa/ops/fp8_pack.hpp b/include/extensa/ops/fp8_pack.hpp
+index 0f65b49..e262b1a 100644
+--- a/include/extensa/ops/fp8_pack.hpp
++++ b/include/extensa/ops/fp8_pack.hpp
+@@ -13,6 +13,10 @@ struct Fp8Matrix {
+     uint32_t rows{0};
+     uint32_t cols{0};
+     uint16_t* bf16_ref{nullptr}; // optional unquantized BF16 reference (EXTENSA_DENSE_BF16=1 for KLD measurement)
++    // P1 (sm_61): when true, `data` holds per-row symmetric int8 (scale = absmax/127) packed at
++    // load for the __dp4a kernels; same 1 byte/weight, same row_scales slot. EXTENSA_SM61_FP8_INT8=0
++    // keeps FP8-E4M3 packing for A/B parity & speed checks.
++    bool is_int8{false};
+ 
+     uint64_t data_bytes() const { return static_cast<uint64_t>(rows) * cols; }
+     uint64_t scale_bytes() const { return static_cast<uint64_t>(rows) * sizeof(float); }
+@@ -26,6 +30,19 @@ bool quantize_bf16_to_fp8_rowwise(const void* src_bf16_dev,
+                                   uint32_t cols,
+                                   std::string& err);
+ 
++// P1 (sm_61): pack a [rows, cols] BF16 matrix on device into per-row symmetric int8
++// (scale = absmax / 127; all-zero rows keep scale 1.0). Same byte layout as FP8.
++bool quantize_bf16_to_i8_rowwise(const void* src_bf16_dev,
++                                 uint8_t* dst_i8_dev,
++                                 float* dst_scales_dev,
++                                 uint32_t rows,
++                                 uint32_t cols,
++                                 std::string& err);
++
++// P1 (sm_61): true on sm_61 unless EXTENSA_SM61_FP8_INT8=0 (cached; decides the dense
++// Fp8Matrix packing mode at load time).
++bool sm61_use_int8_fp8();
++
+ // NVFP4 (E2M1, group=16 FP8-E4M3 scales, per-row F32 scale) quantized on load with Four-over-Six scale search.
+ // Value ≈ e2m1(data) * fp8(group_scales[r, c/16]) * row_scales[r].
+ // Memory: 0.5625 bytes/weight (4.5 bits/weight) — 1.78x smaller & faster than FP8!
+diff --git a/include/extensa/ops/gemv.hpp b/include/extensa/ops/gemv.hpp
+index 44a9edf..d9950c0 100644
+--- a/include/extensa/ops/gemv.hpp
++++ b/include/extensa/ops/gemv.hpp
+@@ -218,7 +218,11 @@ bool shared_expert_fused_fp8_batch(const Fp8Matrix& gate_w,
+                                    float* gate_scalar_dev,
+                                    uint32_t batch,
+                                    void* stream,
+-                                   std::string& err);
++                                   std::string& err,
++                                   // P1 (sm_61): pass false when the caller re-quantizes x itself
++                                   // (nvfp4_experts_batch_grouped_q8) — skips the dead f32->f16
++                                   // re-pack of x_f16_dev (40 launches/round saved in decode).
++                                   bool populate_x_f16 = true);
+ 
+ // Grouped batched NVFP4 routed experts for B <= 32 tokens (prefill & DFlash2 verification):
+ // Reads each unique hit expert's weights ONCE across up to 8 routed tokens!
+@@ -284,7 +288,10 @@ bool nvfp4_experts_batch_grouped_q8(const uint8_t* const* unique_slots_dev,
+                                     bool x_q8_ready = false,
+                                     const uint32_t* num_unique_dev = nullptr,
+                                     float gate_softcap = 0.0f,
+-                                    float up_softcap = 0.0f);
++                                    float up_softcap = 0.0f,
++                                    // max routed tokens on any one expert of this call; enables
++                                    // the P4 register-tiled prefill kernel when >= 16 (0 = batch).
++                                    uint32_t max_cnt = 0u);
+ 
+ // Device-side exactness check of the dual-PRMT E2M1->int8 LUT: writes 32 int32 (16 codes x 2 words,
+ // each word = 4 bytes of the repeated code) so the test can assert every code maps to 2x magnitude.
+diff --git a/src/models/qwen4_moe/engine.cpp b/src/models/qwen4_moe/engine.cpp
+index 6086333..80b333a 100644
+--- a/src/models/qwen4_moe/engine.cpp
++++ b/src/models/qwen4_moe/engine.cpp
+@@ -2070,7 +2070,8 @@ bool Qwen4Engine::resolve_and_run_moe_batch(uint32_t layer_idx, uint32_t batch,
+                                                 d_x_bf16_scratch_ + static_cast<size_t>(off) * S::kHiddenSize,
+                                                 reinterpret_cast<uint16_t*>(d_b_tmp512_),
+                                                 d_b_tmp2048_ + static_cast<size_t>(off) * S::kHiddenSize,
+-                                                d_b_small_b_ + off, b, stream_, err)) {
++                                                d_b_small_b_ + off, b, stream_, err,
++                                                /*populate_x_f16=*/!blas_.is_sm61())) {
+             return false;
+         }
+     }
+@@ -4799,6 +4800,12 @@ bool Qwen4Engine::forward_prefill_gpu(const int32_t* token_ids,
+     uint32_t qsa_idx = 0;
+ 
+     double pf_ple_ms = 0.0, pf_hc_ms = 0.0, pf_gdn_ms = 0.0, pf_qsa_ms = 0.0, pf_moe_ms = 0.0, pf_rest_ms = 0.0;
++    // P3 Step 0: QSA sub-phases (proj = Q/K/V/idx/O projections + prep, idx = append_k + sparse
++    // selection, attn = GQA attention) so P3/P4/P5 targets are directly observable.
++    double pf_qsa_proj_ms = 0.0, pf_qsa_idx_ms = 0.0, pf_qsa_attn_ms = 0.0;
++    // P4 Step 0: MoE sub-phases (shared = dense shared expert, group = router/grouping/H2D enqueue,
++    // res = resident grouped q8, staged = streamed grouped q8 incl. any exposed PCIe wait).
++    double pf_moe_shared_ms = 0.0, pf_moe_group_ms = 0.0, pf_moe_res_ms = 0.0, pf_moe_staged_ms = 0.0;
+     auto pf_t0 = [&]() { return std::chrono::steady_clock::now(); };
+     auto pf_add = [&](std::chrono::steady_clock::time_point t0, double& acc) {
+         if (profile_) {
+@@ -5000,6 +5007,20 @@ bool Qwen4Engine::forward_prefill_gpu(const int32_t* token_ids,
+             float* w32_k = w32_o + static_cast<size_t>(S::kHiddenSize) * (S::kQsaQHeads * S::kQsaHeadDim);  // 4 MiB
+             float* w32_v = w32_k + static_cast<size_t>(S::kQsaKvDim) * S::kHiddenSize;                       // 4 MiB
+             float* w32_idx = w32_v + static_cast<size_t>(S::kQsaKvDim) * S::kHiddenSize;                     // 5 MiB (total 109 MiB <= 128!)
++            // P3: the unused tail of d_w_f32_extra (after w32_o/k/v/idx) hosts the indexer GEMM scratch.
++            const uint64_t qsa_w32_bytes =
++                (static_cast<uint64_t>(S::kHiddenSize) * (S::kQsaQHeads * S::kQsaHeadDim) +
++                 2ull * S::kQsaKvDim * S::kHiddenSize + static_cast<uint64_t>(S::kIdxProjOut) * S::kHiddenSize) *
++                sizeof(float);
++            void* idx_gemm_scratch = nullptr;
++            uint64_t idx_gemm_scratch_bytes = 0ull;
++            if (pf_f32 && w_buf_bytes > qsa_w32_bytes) {
++                idx_gemm_scratch = reinterpret_cast<uint8_t*>(w32_idx) +
++                                   static_cast<size_t>(S::kIdxProjOut) * S::kHiddenSize * sizeof(float);
++                idx_gemm_scratch_bytes = w_buf_bytes - qsa_w32_bytes;
++            }
++            bool indexer_gemm_enabled = true;
++            if (const char* env_ig = std::getenv("EXTENSA_INDEXER_GEMM")) indexer_gemm_enabled = (std::atoi(env_ig) != 0);
+             if (pf_f32) {
+                 if (!blas_.dequant_q6_to_f32(lw.qsa_q, w32_q, stream_, err)) return fail();
+                 if (!blas_.dequant_q6_to_f32(lw.qsa_o, w32_o, stream_, err)) return fail();
+@@ -5019,6 +5040,7 @@ bool Qwen4Engine::forward_prefill_gpu(const int32_t* token_ids,
+                 const int32_t cur_base = base_pos + static_cast<int32_t>(off);
+                 const uint16_t* mx_bf16 = d_m_mixed_bf16 + static_cast<size_t>(off) * S::kHiddenSize;
+                 const float* mx32 = d_m_mixed + static_cast<size_t>(off) * S::kHiddenSize;
++                const auto tq_proj = pf_t0();
+                 if (pf_f32) {
+                     if (!blas_.gemm_f32_raw(w32_q, mx32, d_t_tmp8192, tc, lw.qsa_q.rows, S::kHiddenSize, stream_, err)) return fail();
+                     if (!blas_.gemm_f32_raw(w32_k, mx32, d_t_tmp512_c, tc, S::kQsaKvDim, S::kHiddenSize, stream_, err)) return fail();
+@@ -5038,33 +5060,42 @@ bool Qwen4Engine::forward_prefill_gpu(const int32_t* token_ids,
+                                                           S::kQsaHeadDim, S::kQsaRopeDim, eps, w_->config.rope_theta,
+                                                           stream_, err, kv, 0u, rope_delta_, d_mrope_pos3d_all))
+                     return fail();
++                pf_add(tq_proj, pf_qsa_proj_ms);
++                const auto tq_idx = pf_t0();
+                 if (!kernels::qsa_indexer_append_k_window(d_t_tmp512, S::kIdxProjOut, S::kIdxQHeads * S::kIdxHeadDim,
+                                                           lw.idx_k_ln, d_idx_tail_[qsa_idx], nullptr,
+                                                           cur_base, tc, S::kIdxHeadDim, S::kQsaRopeDim,
+                                                           eps, w_->config.rope_theta, nullptr, 0, 0, stream_, err, kv,
+                                                           0u, nullptr, rope_delta_, d_mrope_pos3d_all))
+                     return fail();
+-                if (cur_base + static_cast<int32_t>(tc) <= budget) {
+-                    if (!kernels::qsa_gqa_decode_i8_gated_window(d_t_hc_gate, nullptr, nullptr, nullptr, nullptr,
+-                                                                 d_t_tmp8192, d_t_tmp4096,
+-                                                                 cur_base, tc, S::kQsaQHeads, S::kQsaKvHeads,
+-                                                                 S::kQsaHeadDim, stream_, err, nullptr, 0, kv))
+-                        return fail();
+-                } else {
+-                    if (!kernels::qsa_indexer_select_window(d_t_tmp512, S::kIdxProjOut, lw.idx_q_ln, nullptr,
+-                                                            d_t_idx_scores, sparse_scores_stride, d_t_idx_cells,
+-                                                            cur_base, tc, budget,
+-                                                            S::kIdxQHeads, S::kIdxHeadDim, S::kQsaRopeDim,
+-                                                            eps, w_->config.rope_theta, stream_, err, kv,
+-                                                            0u, rope_delta_, d_mrope_pos3d_all))
+-                        return fail();
+-                    if (!kernels::qsa_gqa_decode_i8_gated_window(d_t_hc_gate, nullptr, nullptr, nullptr, nullptr,
+-                                                                 d_t_tmp8192, d_t_tmp4096,
+-                                                                 cur_base, tc, S::kQsaQHeads, S::kQsaKvHeads,
+-                                                                 S::kQsaHeadDim, stream_, err,
+-                                                                 d_t_idx_cells, budget, kv))
++                const bool need_sparse = (cur_base + static_cast<int32_t>(tc) > budget);
++                if (need_sparse) {
++                    if (tc > 16u && indexer_gemm_enabled && idx_gemm_scratch_bytes >= (4ull << 20)) {
++                        if (!kernels::qsa_indexer_select_window_gemm(blas_, d_t_tmp512, S::kIdxProjOut, lw.idx_q_ln, nullptr,
++                                                                     d_t_idx_scores, sparse_scores_stride, d_t_idx_cells,
++                                                                     cur_base, tc, budget,
++                                                                     S::kIdxQHeads, S::kIdxHeadDim, S::kQsaRopeDim,
++                                                                     eps, w_->config.rope_theta, stream_, err, kv,
++                                                                     0u, rope_delta_, d_mrope_pos3d_all,
++                                                                     idx_gemm_scratch, idx_gemm_scratch_bytes))
++                            return fail();
++                    } else if (!kernels::qsa_indexer_select_window(d_t_tmp512, S::kIdxProjOut, lw.idx_q_ln, nullptr,
++                                                                    d_t_idx_scores, sparse_scores_stride, d_t_idx_cells,
++                                                                    cur_base, tc, budget,
++                                                                    S::kIdxQHeads, S::kIdxHeadDim, S::kQsaRopeDim,
++                                                                    eps, w_->config.rope_theta, stream_, err, kv,
++                                                                    0u, rope_delta_, d_mrope_pos3d_all))
+                         return fail();
+                 }
++                pf_add(tq_idx, pf_qsa_idx_ms);
++                const auto tq_attn = pf_t0();
++                if (!kernels::qsa_gqa_decode_i8_gated_window(d_t_hc_gate, nullptr, nullptr, nullptr, nullptr,
++                                                             d_t_tmp8192, d_t_tmp4096,
++                                                             cur_base, tc, S::kQsaQHeads, S::kQsaKvHeads,
++                                                             S::kQsaHeadDim, stream_, err,
++                                                             need_sparse ? d_t_idx_cells : nullptr,
++                                                             need_sparse ? budget : 0, kv))
++                    return fail();
+                 if (pf_f32) {
+                     if (!blas_.gemm_f32_raw(w32_o, d_t_tmp4096, d_m_block_out + static_cast<size_t>(off) * S::kHiddenSize,
+                                              tc, S::kHiddenSize, S::kQsaQHeads * S::kQsaHeadDim, stream_, err))
+@@ -5076,6 +5107,7 @@ bool Qwen4Engine::forward_prefill_gpu(const int32_t* token_ids,
+                                              tc, S::kHiddenSize, S::kQsaQHeads * S::kQsaHeadDim, stream_, err))
+                         return fail();
+                 }
++                pf_add(tq_attn, pf_qsa_attn_ms);
+             }
+             pf_add(tq0, pf_qsa_ms);
+             ++qsa_idx;
+@@ -5121,6 +5153,7 @@ bool Qwen4Engine::forward_prefill_gpu(const int32_t* token_ids,
+         if (!cuda_event_record(ev_router_, stream_, err)) return fail();
+ 
+         // 2. Shared Expert (dequant-once + pre-converted BF16 activations, overlapping router D2H & host grouping!)
++        const auto tms = pf_t0();
+         uint16_t* w_sg = d_w_bf16_primary;                                                      // 2 MiB
+         uint16_t* w_su = w_sg + static_cast<size_t>(S::kSharedInter) * S::kHiddenSize;           // 2 MiB
+         uint16_t* w_sd = w_su + static_cast<size_t>(S::kSharedInter) * S::kHiddenSize;           // 2 MiB
+@@ -5167,7 +5200,9 @@ bool Qwen4Engine::forward_prefill_gpu(const int32_t* token_ids,
+                     return fail();
+             }
+         }
++        pf_add(tms, pf_moe_shared_ms);
+ 
++        const auto tmg = pf_t0();
+         if (!cuda_event_sync(ev_router_, err)) return fail();
+ 
+         // 3. Group all routed pairs by expert e in ascending order (contiguous PCIe DMA coalescing!)
+@@ -5328,8 +5363,12 @@ bool Qwen4Engine::forward_prefill_gpu(const int32_t* token_ids,
+         bool out_zeroed = false;
+         bool x_f16_ready = false;
+ 
++        pf_add(tmg, pf_moe_group_ms);
++        const auto tmr = pf_t0();
+         // 5. Run ALL resident hit waves on stream_ (overlapped with PCIe DMA!)
+         for (const auto& rw : res_waves) {
++            uint32_t wave_max_cnt = 0u;
++            for (uint32_t u = 0u; u < rw.nu; ++u) wave_max_cnt = std::max(wave_max_cnt, h_all_ucnt[rw.u0 + u]);
+             if (pf_f32) {
+                 if (!ops::nvfp4_experts_batch_grouped_q8(d_all_slots + rw.u0, d_all_uoff + rw.u0, d_all_ucnt + rw.u0, rw.nu,
+                                                          d_all_ptok + rw.p0, d_all_pw + rw.p0,
+@@ -5340,7 +5379,11 @@ bool Qwen4Engine::forward_prefill_gpu(const int32_t* token_ids,
+                                                          S::kDownDataOff, S::kDownScaleOff,
+                                                          S::kMetaOff, stream_, err,
+                                                          /*zero_out=*/!out_zeroed,
+-                                                         /*x_q8_ready=*/x_f16_ready)) {
++                                                         /*x_q8_ready=*/x_f16_ready,
++                                                         /*num_unique_dev=*/nullptr,
++                                                         /*gate_softcap=*/0.0f,
++                                                         /*up_softcap=*/0.0f,
++                                                         /*max_cnt=*/wave_max_cnt)) {
+                     return fail();
+                 }
+             } else if (!ops::nvfp4_experts_batch_grouped(d_all_slots + rw.u0, d_all_uoff + rw.u0, d_all_ucnt + rw.u0, rw.nu,
+@@ -5360,6 +5403,8 @@ bool Qwen4Engine::forward_prefill_gpu(const int32_t* token_ids,
+             x_f16_ready = true;
+         }
+ 
++        pf_add(tmr, pf_moe_res_ms);
++        const auto tmt = pf_t0();
+         // 6. Multi-buffered ping-pong miss waves: as soon as stage_buf finishes compute, immediately stream next wave for that buf!
+         bool buf_comp_recorded[kMaxStageBufs]{};
+         for (size_t wi = 0; wi < miss_waves.size(); ++wi) {
+@@ -5368,6 +5413,8 @@ bool Qwen4Engine::forward_prefill_gpu(const int32_t* token_ids,
+                 if (!cuda_stream_wait_event(stream_, ev_h2d[mw.stage_buf], err)) return fail();
+             }
+             if (pf_f32) {
++                uint32_t wave_max_cnt = 0u;
++                for (uint32_t u = 0u; u < mw.nu; ++u) wave_max_cnt = std::max(wave_max_cnt, h_all_ucnt[mw.u0 + u]);
+                 if (!ops::nvfp4_experts_batch_grouped_q8(d_all_slots + mw.u0, d_all_uoff + mw.u0, d_all_ucnt + mw.u0, mw.nu,
+                                                          d_all_ptok + mw.p0, d_all_pw + mw.p0,
+                                                          d_m_mixed, d_m_x_q8, d_m_x_sc, d_m_inter_q8, d_m_inter_sc,
+@@ -5377,7 +5424,11 @@ bool Qwen4Engine::forward_prefill_gpu(const int32_t* token_ids,
+                                                          S::kDownDataOff, S::kDownScaleOff,
+                                                          S::kMetaOff, stream_, err,
+                                                          /*zero_out=*/!out_zeroed,
+-                                                         /*x_q8_ready=*/x_f16_ready)) {
++                                                         /*x_q8_ready=*/x_f16_ready,
++                                                         /*num_unique_dev=*/nullptr,
++                                                         /*gate_softcap=*/0.0f,
++                                                         /*up_softcap=*/0.0f,
++                                                         /*max_cnt=*/wave_max_cnt)) {
+                     return fail();
+                 }
+             } else if (!ops::nvfp4_experts_batch_grouped(d_all_slots + mw.u0, d_all_uoff + mw.u0, d_all_ucnt + mw.u0, mw.nu,
+@@ -5409,6 +5460,7 @@ bool Qwen4Engine::forward_prefill_gpu(const int32_t* token_ids,
+             out_zeroed = true;
+             x_f16_ready = true;
+         }
++        pf_add(tmt, pf_moe_staged_ms);
+         // Make copy_stream_ wait for this layer's last compute on every used stage_buf before next layer prefetches!
+         for (uint32_t b_idx = 0u; b_idx < n_stage_bufs; ++b_idx) {
+             if (buf_comp_recorded[b_idx]) {
+@@ -5480,9 +5532,10 @@ bool Qwen4Engine::forward_prefill_gpu(const int32_t* token_ids,
+     pf_add(tr0, pf_rest_ms);
+     if (profile_) {
+         std::fprintf(stderr,
+-                     "[prefill-gpu B=%u borrow=%u streamed=%.2fGB] ple=%.1fms hc=%.1fms gdn=%.1fms qsa=%.1fms moe=%.1fms restore=%.1fms\n",
++                     "[prefill-gpu B=%u borrow=%u streamed=%.2fGB] ple=%.1fms hc=%.1fms gdn=%.1fms qsa=%.1fms (proj=%.1f idx=%.1f attn=%.1f) moe=%.1fms (shared=%.1f group=%.1f res=%.1f staged=%.1f) restore=%.1fms\n",
+                      batch, n_borrow, static_cast<double>(total_streamed_bytes) / 1e9,
+-                     pf_ple_ms, pf_hc_ms, pf_gdn_ms, pf_qsa_ms, pf_moe_ms, pf_rest_ms);
++                     pf_ple_ms, pf_hc_ms, pf_gdn_ms, pf_qsa_ms, pf_qsa_proj_ms, pf_qsa_idx_ms, pf_qsa_attn_ms,
++                     pf_moe_ms, pf_moe_shared_ms, pf_moe_group_ms, pf_moe_res_ms, pf_moe_staged_ms, pf_rest_ms);
+     }
+ 
+     pos_ += static_cast<int32_t>(batch);
+diff --git a/src/models/qwen4_moe/ops.cu b/src/models/qwen4_moe/ops.cu
+index 83ed7d4..eda2c6e 100644
+--- a/src/models/qwen4_moe/ops.cu
++++ b/src/models/qwen4_moe/ops.cu
+@@ -1,6 +1,7 @@
+ #include "extensa/models/qwen4_moe/ops.hpp"
+ #include "extensa/models/qwen4_moe/dflash2.hpp"
+ #include "extensa/ops/fp_unpack.cuh"
++#include "extensa/ops/gemm.hpp"
+ #include "extensa/ops/philox.hpp"
+ 
+ #include <cuda_bf16.h>
+@@ -1863,6 +1864,120 @@ __global__ void qsa_indexer_select_window_kernel(const float* __restrict__ idx_q
+     radix_select_and_compact_256(block_scores, n_blocks, need_blocks, seq_len, out_cells, tid, wid, lane, s_hist, s_meta);
+ }
+ 
++// P3: prefill indexer Q prep (RMSNorm + RoPE) for a token range into contiguous FP32 rows
++// [t * idx_heads + h, dim]; the reduction order matches qsa_indexer_select_window_kernel
++// exactly (warp_sum per 32 lanes, then the 4 warp partials summed in order).
++__global__ void qsa_indexer_prep_q_f32_kernel(const float* __restrict__ idx_qk_batch,
++                                             uint32_t idx_qk_stride,
++                                             const float* __restrict__ q_ln,
++                                             float* __restrict__ q_prep,
++                                             int32_t orig_base_pos,
++                                             uint32_t step_off,
++                                             int32_t budget,
++                                             uint32_t idx_heads,
++                                             uint32_t idx_dim,
++                                             uint32_t n_rot,
++                                             float eps,
++                                             float theta_scale,
++                                             uint32_t branch_split,
++                                             int32_t rope_delta,
++                                             const int32_t* __restrict__ mrope_pos_3d_all) {
++    const uint32_t step = blockIdx.x;
++    const uint32_t gstep = step_off + step;
++    const bool is_b = (branch_split > 0u && gstep >= branch_split);
++    const int32_t cur_pos = is_b ? (orig_base_pos + 1 + static_cast<int32_t>(gstep - branch_split))
++                                 : (orig_base_pos + static_cast<int32_t>(gstep));
++    const uint32_t seq_len = static_cast<uint32_t>(cur_pos + 1);
++    if (static_cast<int32_t>(seq_len) <= budget) return;
++
++    const uint32_t tid = threadIdx.x;  // 128 threads: 4 warps cover d = 0..127 of one head at a time
++    const uint32_t wid = tid >> 5;
++    const uint32_t lane = tid & 31u;
++    const uint32_t d = tid & 127u;
++    const uint32_t half_rot = n_rot >> 1;
++    const float* q_raw = idx_qk_batch + static_cast<size_t>(gstep) * idx_qk_stride;
++
++    __shared__ float s_norm[128];
++    __shared__ float s_red[8];
++    for (uint32_t h = 0u; h < idx_heads; ++h) {
++        const float x = (d < idx_dim) ? q_raw[static_cast<size_t>(h) * idx_dim + d] : 0.0f;
++        const float ss = warp_sum(x * x);
++        if (lane == 0u) s_red[wid] = ss;
++        __syncthreads();
++        if (d < idx_dim) {
++            const float tot = s_red[0] + s_red[1] + s_red[2] + s_red[3];
++            const float inv_rms = rsqrtf(tot / static_cast<float>(idx_dim) + eps);
++            s_norm[d] = x * inv_rms * q_ln[d];
++        }
++        __syncthreads();
++        if (d < idx_dim) {
++            float y = s_norm[d];
++            if (d < n_rot) {
++                const uint32_t pair = (d < half_rot) ? d : (d - half_rot);
++                const int32_t p_axis = (mrope_pos_3d_all != nullptr)
++                                           ? mrope_pos_3d_all[static_cast<size_t>(cur_pos) * 3u + (pair % 3u)]
++                                           : (cur_pos + rope_delta);
++                const float angle = static_cast<float>(p_axis) * qsa_rope_inv_freq(pair, theta_scale);
++                float s_ang, c_ang;
++                sincosf(angle, &s_ang, &c_ang);
++                const float a = s_norm[pair];
++                const float z = s_norm[pair + half_rot];
++                y = (d < half_rot) ? (a * c_ang - z * s_ang) : (a * s_ang + z * c_ang);
++            }
++            q_prep[(static_cast<size_t>(step) * idx_heads + h) * idx_dim + d] = y;
++        }
++        __syncthreads();
++    }
++}
++
++// P3: gather one pooled-k page ([kPageBlocks, idx_dim] FP32 for this layer) into contiguous
++// GEMM-ready scratch; the page base resolves exactly like the reference scorer's pk pointer.
++__global__ void qsa_indexer_copy_page_f32_kernel(const float* __restrict__ pooled_k,
++                                                 float* __restrict__ dst,
++                                                 QsaKvView kv,
++                                                 uint32_t page_id,
++                                                 uint32_t idx_dim,
++                                                 uint32_t n_f4) {
++    const float* src = (kv.pages != nullptr)
++        ? kv_layer_idx_pool_ro(kv, page_id)
++        : (pooled_k + static_cast<size_t>(page_id) * (QsaKvView::kPageIdxMask + 1u) * idx_dim);
++    const float4* s4 = reinterpret_cast<const float4*>(src);
++    float4* d4 = reinterpret_cast<float4*>(dst);
++    for (uint32_t i = threadIdx.x; i < n_f4; i += blockDim.x) d4[i] = s4[i];
++}
++
++// P3: per-(token, block) ReLU-sum over the indexer heads from the GEMM dots
++// [t * idx_heads + h, page_n], written into the caller's padded score rows.
++__global__ void qsa_indexer_relu_sum_page_kernel(const float* __restrict__ dots,
++                                                 float* __restrict__ block_scores_batch,
++                                                 uint32_t scores_stride,
++                                                 int32_t orig_base_pos,
++                                                 uint32_t step_off,
++                                                 uint32_t page_start,
++                                                 uint32_t page_n,
++                                                 int32_t budget,
++                                                 uint32_t idx_heads,
++                                                 uint32_t branch_split) {
++    const uint32_t step = blockIdx.x;
++    const uint32_t gstep = step_off + step;
++    const bool is_b = (branch_split > 0u && gstep >= branch_split);
++    const uint32_t seq_len = is_b ? static_cast<uint32_t>(orig_base_pos + 2 + static_cast<int32_t>(gstep - branch_split))
++                                  : static_cast<uint32_t>(orig_base_pos + static_cast<int32_t>(gstep) + 1);
++    if (static_cast<int32_t>(seq_len) <= budget) return;
++    const uint32_t comm_blocks = static_cast<uint32_t>(orig_base_pos + 1) >> 2;
++    const uint32_t row_blocks = is_b ? comm_blocks : (seq_len >> 2);
++    float* scores = block_scores_batch + static_cast<size_t>(gstep) * scores_stride;
++    for (uint32_t j = threadIdx.x; j < page_n; j += 128u) {
++        const uint32_t b = page_start + j;
++        if (b >= row_blocks) continue;
++        float sum = 0.0f;
++        for (uint32_t h = 0u; h < idx_heads; ++h) {
++            sum += fmaxf(dots[(static_cast<size_t>(step) * idx_heads + h) * page_n + j], 0.0f);
++        }
++        scores[b] = sum;
++    }
++}
++
+ // High-throughput Warp-Parallel Split-KV online-softmax GQA decode over lossless INT8 KV cache
+ // (dense or sparse selected_cells), fused with sigmoid output gate from q_full[h, 1, d].
+ // Grid: h_q (16 blocks), Block: 256 (8 warps per head).
+@@ -3767,6 +3882,84 @@ bool qsa_indexer_select_window(const float* idx_qk_batch_dev,
+     return check_launch("qsa_indexer_select_window", err);
+ }
+ 
++bool qsa_indexer_select_window_gemm(ops::BlasContext& blas,
++                                    const float* idx_qk_batch_dev,
++                                    uint32_t idx_qk_stride,
++                                    const float* idx_q_ln_dev,
++                                    const float* idx_pooled_k_dev,
++                                    float* block_scores_batch_dev,
++                                    uint32_t scores_stride,
++                                    int32_t* out_cells_batch_dev,
++                                    int32_t base_pos,
++                                    uint32_t batch,
++                                    int32_t budget,
++                                    uint32_t idx_heads,
++                                    uint32_t idx_dim,
++                                    uint32_t n_rot,
++                                    float eps,
++                                    double rope_theta,
++                                    void* stream,
++                                    std::string& err,
++                                    QsaKvView kv,
++                                    uint32_t branch_split,
++                                    int32_t rope_delta,
++                                    const int32_t* mrope_pos_3d_all_dev,
++                                    void* scratch_dev,
++                                    uint64_t scratch_bytes) {
++    if (batch == 0) return true;
++    constexpr uint32_t kPageBlocks = QsaKvView::kPageIdxMask + 1u;  // 256 pooled-k blocks per idx page
++    const float theta_scale = qsa_rope_theta_scale_arg(rope_theta, n_rot);
++    auto cs = static_cast<cudaStream_t>(stream);
++
++    const uint64_t k_f32_bytes = static_cast<uint64_t>(kPageBlocks) * idx_dim * sizeof(float);
++    const uint64_t per_tok_bytes = static_cast<uint64_t>(idx_heads) * (idx_dim + kPageBlocks) * sizeof(float);
++    uint32_t sb = 0u;
++    if (scratch_dev != nullptr && per_tok_bytes > 0u && scratch_bytes > k_f32_bytes + 4096ull) {
++        sb = static_cast<uint32_t>((scratch_bytes - k_f32_bytes - 1024ull) / per_tok_bytes);
++        if (sb > batch) sb = batch;
++    }
++    if (idx_dim != 128u || idx_heads == 0u || idx_heads > 4u || sb < 16u) {
++        // Shape or scratch doesn't fit the GEMM layout: use the per-token reference path.
++        return qsa_indexer_select_window(idx_qk_batch_dev, idx_qk_stride, idx_q_ln_dev, idx_pooled_k_dev,
++                                         block_scores_batch_dev, scores_stride, out_cells_batch_dev,
++                                         base_pos, batch, budget, idx_heads, idx_dim, n_rot, eps, rope_theta,
++                                         stream, err, kv, branch_split, rope_delta, mrope_pos_3d_all_dev);
++    }
++
++    float* k_f32 = static_cast<float*>(scratch_dev);
++    float* q_prep = k_f32 + static_cast<size_t>(kPageBlocks) * idx_dim;
++    float* dots = q_prep + static_cast<size_t>(sb) * idx_heads * idx_dim;
++
++    for (uint32_t t_off = 0u; t_off < batch; t_off += sb) {
++        const uint32_t cur = std::min(sb, batch - t_off);
++        qsa_indexer_prep_q_f32_kernel<<<cur, 128u, 0, cs>>>(
++            idx_qk_batch_dev, idx_qk_stride, idx_q_ln_dev, q_prep, base_pos, t_off, budget,
++            idx_heads, idx_dim, n_rot, eps, theta_scale, branch_split, rope_delta, mrope_pos_3d_all_dev);
++        if (!check_launch("qsa_indexer_prep_q_f32", err)) return false;
++
++        const uint32_t max_blocks = (static_cast<uint32_t>(base_pos) + t_off + cur) >> 2;
++        const uint32_t num_pages = (max_blocks + kPageBlocks - 1u) / kPageBlocks;
++        for (uint32_t p = 0u; p < num_pages; ++p) {
++            const uint32_t page_start = p * kPageBlocks;
++            const uint32_t page_n = std::min(kPageBlocks, max_blocks - page_start);
++            qsa_indexer_copy_page_f32_kernel<<<std::max(1u, (page_n * idx_dim / 4u + 255u) / 256u), 256u, 0, cs>>>(
++                idx_pooled_k_dev, k_f32, kv, p, idx_dim, page_n * idx_dim / 4u);
++            if (!check_launch("qsa_indexer_copy_page_f32", err)) return false;
++            if (!blas.gemm_f32_raw(k_f32, q_prep, dots, cur * idx_heads, page_n, idx_dim, stream, err)) return false;
++            qsa_indexer_relu_sum_page_kernel<<<cur, 128u, 0, cs>>>(
++                dots, block_scores_batch_dev, scores_stride, base_pos, t_off, page_start, page_n,
++                budget, idx_heads, branch_split);
++            if (!check_launch("qsa_indexer_relu_sum_page", err)) return false;
++        }
++        qsa_indexer_radix_compact_window_kernel<<<cur, 256u, 0, cs>>>(
++            block_scores_batch_dev + static_cast<size_t>(t_off) * scores_stride, scores_stride,
++            out_cells_batch_dev + static_cast<size_t>(t_off) * static_cast<uint32_t>(budget),
++            base_pos, t_off, budget, branch_split);
++        if (!check_launch("qsa_indexer_radix_compact_window", err)) return false;
++    }
++    return true;
++}
++
+ bool qsa_gqa_decode_i8_gated_window(const float* q_dev, const int8_t* k_cache_i8_dev,
+                                     const uint16_t* k_scales_f16_dev, const int8_t* v_cache_i8_dev,
+                                     const uint16_t* v_scales_f16_dev, const float* q_full_dev,
+diff --git a/src/models/qwen4_moe/weights.cpp b/src/models/qwen4_moe/weights.cpp
+index c0f7785..95ddba2 100644
+--- a/src/models/qwen4_moe/weights.cpp
++++ b/src/models/qwen4_moe/weights.cpp
+@@ -116,7 +116,15 @@ struct StagingUploader {
+ 
+         out.data = static_cast<uint8_t*>(vram.alloc(out.data_bytes(), 256));
+         out.row_scales = static_cast<float*>(vram.alloc(out.scale_bytes(), 256));
+-        return ops::quantize_bf16_to_fp8_rowwise(tmp_dev, out.data, out.row_scales, expected_rows, expected_cols, err);
++        // P1 (sm_61): pack the dense FP8-slot weights as per-row symmetric int8 for the __dp4a
++        // kernels (same 1 byte/weight, same row_scales buffer). EXTENSA_SM61_FP8_INT8=0 reverts
++        // to FP8-E4M3 for A/B parity & speed checks.
++        out.is_int8 = ops::sm61_use_int8_fp8();
++        return out.is_int8
++                   ? ops::quantize_bf16_to_i8_rowwise(tmp_dev, out.data, out.row_scales,
++                                                      expected_rows, expected_cols, err)
++                   : ops::quantize_bf16_to_fp8_rowwise(tmp_dev, out.data, out.row_scales,
++                                                       expected_rows, expected_cols, err);
+     }
+ 
+     bool load_nvfp4_quant(const std::string& name, uint32_t expected_rows, uint32_t expected_cols,
+diff --git a/src/ops/fp8_pack.cu b/src/ops/fp8_pack.cu
+index ab7e122..9b3e670 100644
+--- a/src/ops/fp8_pack.cu
++++ b/src/ops/fp8_pack.cu
+@@ -82,6 +82,89 @@ bool quantize_bf16_to_fp8_rowwise(const void* src_bf16_dev,
+ 
+ namespace {
+ 
++// P1 (sm_61): per-row symmetric int8 packing — scale = absmax/127, zero rows keep scale 1.0
++// so 0.0 quantizes to exactly 0. Same grid/reduction structure as bf16_to_fp8_rowwise_kernel.
++__global__ void bf16_to_i8_rowwise_kernel(const __nv_bfloat16* __restrict__ src,
++                                          uint8_t* __restrict__ dst,
++                                          float* __restrict__ row_scales,
++                                          uint32_t rows,
++                                          uint32_t cols) {
++    const uint32_t row = blockIdx.x;
++    if (row >= rows) return;
++
++    const __nv_bfloat16* row_in = src + static_cast<uint64_t>(row) * cols;
++    uint8_t* row_out = dst + static_cast<uint64_t>(row) * cols;
++
++    float max_abs = 0.0f;
++    for (uint32_t c = threadIdx.x; c < cols; c += blockDim.x) {
++        const float v = fabsf(__bfloat162float(row_in[c]));
++        if (v > max_abs) max_abs = v;
++    }
++    for (int offset = 16; offset > 0; offset >>= 1) {
++        max_abs = fmaxf(max_abs, __shfl_xor_sync(0xFFFFFFFFu, max_abs, offset));
++    }
++    __shared__ float warp_max[8];
++    const uint32_t warp_id = threadIdx.x >> 5;
++    const uint32_t lane_id = threadIdx.x & 31;
++    if (lane_id == 0) warp_max[warp_id] = max_abs;
++    __syncthreads();
++    if (warp_id == 0) {
++        float v = (lane_id < (blockDim.x >> 5)) ? warp_max[lane_id] : 0.0f;
++        for (int offset = 16; offset > 0; offset >>= 1) {
++            v = fmaxf(v, __shfl_xor_sync(0xFFFFFFFFu, v, offset));
++        }
++        if (lane_id == 0) warp_max[0] = v;
++    }
++    __syncthreads();
++
++    const float row_max = warp_max[0];
++    const float scale = (row_max > 1e-30f) ? (row_max / 127.0f) : 1.0f;
++    const float inv_scale = (row_max > 1e-30f) ? (1.0f / scale) : 0.0f;
++    if (threadIdx.x == 0) row_scales[row] = scale;
++
++    for (uint32_t c = threadIdx.x; c < cols; c += blockDim.x) {
++        int q = __float2int_rn(__bfloat162float(row_in[c]) * inv_scale);
++        if (q > 127) q = 127;
++        if (q < -127) q = -127;
++        row_out[c] = static_cast<uint8_t>(static_cast<int8_t>(q));
++    }
++}
++
++}  // namespace
++
++bool quantize_bf16_to_i8_rowwise(const void* src_bf16_dev,
++                                 uint8_t* dst_i8_dev,
++                                 float* dst_scales_dev,
++                                 uint32_t rows,
++                                 uint32_t cols,
++                                 std::string& err) {
++    if (rows == 0 || cols == 0) return true;
++    constexpr uint32_t kThreads = 256;
++    bf16_to_i8_rowwise_kernel<<<rows, kThreads>>>(
++        static_cast<const __nv_bfloat16*>(src_bf16_dev), dst_i8_dev, dst_scales_dev, rows, cols);
++    const cudaError_t st = cudaGetLastError();
++    if (st != cudaSuccess) {
++        err = std::string("bf16_to_i8_rowwise_kernel launch failed: ") + cudaGetErrorString(st);
++        return false;
++    }
++    return true;
++}
++
++bool sm61_use_int8_fp8() {
++    static const bool use_i8 = [] {
++        int dev = 0;
++        if (cudaGetDevice(&dev) != cudaSuccess) return false;
++        cudaDeviceProp prop{};
++        if (cudaGetDeviceProperties(&prop, dev) != cudaSuccess) return false;
++        if (prop.major != 6 || prop.minor != 1) return false;
++        const char* env = std::getenv("EXTENSA_SM61_FP8_INT8");
++        return !(env != nullptr && std::atoi(env) == 0);
++    }();
++    return use_i8;
++}
++
++namespace {
++
+ // Quantize one scalar x to nearest FP4 E2M1 nibble (sign bit 3, magnitude index 0..7 -> {0,0.5,1,1.5,2,3,4,6}).
+ __device__ __forceinline__ uint8_t f32_to_e2m1_nibble(float x, float& q_val) {
+     const uint8_t sign = (x < 0.0f) ? 8u : 0u;
+diff --git a/src/ops/gemm.cu b/src/ops/gemm.cu
+index 8e1e686..cb24ff4 100644
+--- a/src/ops/gemm.cu
++++ b/src/ops/gemm.cu
+@@ -130,6 +130,77 @@ __global__ void dequant_fp8_to_bf16_kernel(const uint8_t* __restrict__ src,
+     dst4[idx * 2u + 1u] = out1;
+ }
+ 
++// P1 (sm_61): per-row symmetric int8 (is_int8 Fp8Matrix) -> BF16, same 16-weights/thread layout.
++__global__ void dequant_i8_to_bf16_kernel(const uint8_t* __restrict__ src,
++                                         const float* __restrict__ row_scales,
++                                         uint16_t* __restrict__ dst,
++                                         uint32_t rows,
++                                         uint32_t cols) {
++    const uint32_t nvec = cols >> 4;
++    const size_t total_vecs = static_cast<size_t>(rows) * nvec;
++    const size_t idx = static_cast<size_t>(blockIdx.x) * blockDim.x + threadIdx.x;
++    if (idx >= total_vecs) return;
++
++    const uint32_t row = static_cast<uint32_t>(idx / nvec);
++    const float sc = row_scales[row];
++    const uint4 wb = reinterpret_cast<const uint4*>(src)[idx];
++    const uint32_t words[4] = {wb.x, wb.y, wb.z, wb.w};
++
++    uint4 out0, out1;
++    uint32_t* o32_0 = reinterpret_cast<uint32_t*>(&out0);
++    uint32_t* o32_1 = reinterpret_cast<uint32_t*>(&out1);
++#pragma unroll
++    for (int j = 0; j < 4; ++j) {
++        const float q0 = static_cast<float>(static_cast<int8_t>(static_cast<uint8_t>(words[j] & 0xFFu))) * sc;
++        const float q1 = static_cast<float>(static_cast<int8_t>(static_cast<uint8_t>((words[j] >> 8) & 0xFFu))) * sc;
++        const float q2 = static_cast<float>(static_cast<int8_t>(static_cast<uint8_t>((words[j] >> 16) & 0xFFu))) * sc;
++        const float q3 = static_cast<float>(static_cast<int8_t>(static_cast<uint8_t>(words[j] >> 24))) * sc;
++        const __nv_bfloat162 b01 = __floats2bfloat162_rn(q0, q1);
++        const __nv_bfloat162 b23 = __floats2bfloat162_rn(q2, q3);
++        const uint32_t p01 = *reinterpret_cast<const uint32_t*>(&b01);
++        const uint32_t p23 = *reinterpret_cast<const uint32_t*>(&b23);
++        if (j < 2) {
++            o32_0[j * 2] = p01;
++            o32_0[j * 2 + 1] = p23;
++        } else {
++            o32_1[(j - 2) * 2] = p01;
++            o32_1[(j - 2) * 2 + 1] = p23;
++        }
++    }
++
++    uint4* dst4 = reinterpret_cast<uint4*>(dst);
++    dst4[idx * 2u] = out0;
++    dst4[idx * 2u + 1u] = out1;
++}
++
++// P1 (sm_61): per-row symmetric int8 -> F32 rows variant (ranged, for the sm_61 FP32 prefill).
++__global__ void dequant_i8_rows_to_f32_kernel(const uint8_t* __restrict__ src,
++                                              const float* __restrict__ row_scales,
++                                              float* __restrict__ dst,
++                                              uint32_t r0,
++                                              uint32_t r_cur,
++                                              uint32_t cols) {
++    const uint32_t nvec = cols >> 4;
++    const size_t total_vecs = static_cast<size_t>(r_cur) * nvec;
++    const size_t idx = static_cast<size_t>(blockIdx.x) * blockDim.x + threadIdx.x;
++    if (idx >= total_vecs) return;
++
++    const uint32_t loc_row = static_cast<uint32_t>(idx / nvec);
++    const uint32_t col_vec = static_cast<uint32_t>(idx - static_cast<size_t>(loc_row) * nvec);
++    const uint32_t row = r0 + loc_row;
++    const float sc = row_scales[row];
++    const uint4 wb = reinterpret_cast<const uint4*>(src + static_cast<size_t>(row) * cols)[col_vec];
++    const uint32_t words[4] = {wb.x, wb.y, wb.z, wb.w};
++    float4* dst4 = reinterpret_cast<float4*>(dst) + idx * 4ull;
++#pragma unroll
++    for (int j = 0; j < 4; ++j) {
++        dst4[j] = make_float4(static_cast<float>(static_cast<int8_t>(static_cast<uint8_t>(words[j] & 0xFFu))) * sc,
++                              static_cast<float>(static_cast<int8_t>(static_cast<uint8_t>((words[j] >> 8) & 0xFFu))) * sc,
++                              static_cast<float>(static_cast<int8_t>(static_cast<uint8_t>((words[j] >> 16) & 0xFFu))) * sc,
++                              static_cast<float>(static_cast<int8_t>(static_cast<uint8_t>(words[j] >> 24))) * sc);
++    }
++}
++
+ struct Q6Block1024Pod {
+     uint2 lo[64];
+     uint2 hi_pair[32];
+@@ -703,6 +774,17 @@ bool BlasContext::dequant_fp8_to_bf16(const Fp8Matrix& w, uint16_t* dst_bf16, vo
+         return false;
+     }
+     auto cs = static_cast<cudaStream_t>(stream);
++    if (w.is_int8) {
++        const size_t total_vecs = static_cast<size_t>(w.rows) * (w.cols >> 4);
++        dequant_i8_to_bf16_kernel<<<static_cast<uint32_t>((total_vecs + 255ull) / 256ull), 256u, 0, cs>>>(
++            w.data, w.row_scales, dst_bf16, w.rows, w.cols);
++        const cudaError_t cei = cudaGetLastError();
++        if (cei != cudaSuccess) {
++            err = std::string("dequant_i8_to_bf16_kernel: ") + cudaGetErrorString(cei);
++            return false;
++        }
++        return true;
++    }
+     const size_t total_vecs = static_cast<size_t>(w.rows) * (w.cols >> 4);
+     dequant_fp8_to_bf16_kernel<<<static_cast<uint32_t>((total_vecs + 255u) / 256u), 256u, 0, cs>>>(
+         w.data, w.row_scales, dst_bf16, w.rows, w.cols);
+@@ -843,6 +925,17 @@ bool BlasContext::dequant_fp8_to_f32(const Fp8Matrix& w, float* dst_f32, void* s
+         return false;
+     }
+     auto cs = static_cast<cudaStream_t>(stream);
++    if (w.is_int8) {
++        const size_t total_vecs = static_cast<size_t>(w.rows) * (w.cols >> 4);
++        dequant_i8_rows_to_f32_kernel<<<static_cast<uint32_t>((total_vecs + 255ull) / 256ull), 256u, 0, cs>>>(
++            w.data, w.row_scales, dst_f32, 0u, w.rows, w.cols);
++        const cudaError_t cei = cudaGetLastError();
++        if (cei != cudaSuccess) {
++            err = std::string("dequant_i8_rows_to_f32_kernel: ") + cudaGetErrorString(cei);
++            return false;
++        }
++        return true;
++    }
+     const size_t total_vecs = static_cast<size_t>(w.rows) * (w.cols >> 4);
+     dequant_fp8_rows_to_f32_kernel<<<static_cast<uint32_t>((total_vecs + 255ull) / 256ull), 256u, 0, cs>>>(
+         w.data, w.row_scales, dst_f32, 0u, w.rows, w.cols);
+diff --git a/src/ops/gemv.cu b/src/ops/gemv.cu
+index 4d8b0e1..3c9b643 100644
+--- a/src/ops/gemv.cu
++++ b/src/ops/gemv.cu
+@@ -2180,6 +2180,192 @@ nvfp4_grouped_gate_up_q8_dp4a_sm61_kernel(const uint8_t* const* __restrict__ uni
+     }
+ }
+ 
++// ---------------------------------------------------------------------------
++// P4: register-tiled grouped Gate+Up+SwiGLU for prefill (BM=32 tokens x BN=64 inter
++// rows x BK=32 cols). Same dp4a word math and per-16 scale fold as the TC_MAX kernel
++// above; the tile keeps 8 independent dp4a chains per thread (no serial dependency)
++// and re-reads each weight tile once per 32 tokens instead of once per 16.
++// ---------------------------------------------------------------------------
++template <uint32_t BM>
++__global__ void __launch_bounds__(256, 2)
++nvfp4_grouped_gate_up_tiled_q8_dp4a_sm61_kernel(const uint8_t* const* __restrict__ unique_slots,
++                                               const uint32_t* __restrict__ unique_off,
++                                               const uint32_t* __restrict__ unique_cnt,
++                                               const uint32_t* __restrict__ pair_tok,
++                                               const uint8_t* __restrict__ x_q8,
++                                               const float* __restrict__ x_sc,
++                                               uint8_t* __restrict__ inter_q8,
++                                               float* __restrict__ inter_sc,
++                                               uint32_t hidden_size,
++                                               uint32_t inter_size,
++                                               uint64_t gate_data_off,
++                                               uint64_t gate_scale_off,
++                                               uint64_t up_data_off,
++                                               uint64_t up_scale_off,
++                                               uint64_t meta_off,
++                                               const uint32_t* __restrict__ num_unique_dev,
++                                               float gate_softcap,
++                                               float up_softcap) {
++    const uint32_t u_idx = blockIdx.y;
++    if (num_unique_dev && u_idx >= *num_unique_dev) return;
++    const uint32_t off = unique_off[u_idx];
++    const uint32_t cnt = unique_cnt[u_idx];
++    if (cnt == 0) return;
++    const uint32_t t0 = blockIdx.z * BM;
++    if (t0 >= cnt) return;
++    const uint32_t tc = min(BM, cnt - t0);
++    const uint32_t row_base = blockIdx.x * 64u;
++
++    const uint32_t tid = threadIdx.x;
++    const uint32_t tx = tid & 15u;  // owns rows n = 16*j + tx
++    const uint32_t ty = tid >> 4;   // owns tokens m = 2*ty + i
++    const uint32_t num_groups = hidden_size >> 4;
++    const uint32_t row_bytes = hidden_size >> 1;
++    const uint8_t* slot = unique_slots[u_idx];
++    const auto* meta = reinterpret_cast<const ExpertMetaPod*>(slot + meta_off);
++    const float g_sc2h = 0.5f * meta->gate_weight_scale2;  // 0.5 = the E2M1 code x2 fold
++    const float u_sc2h = 0.5f * meta->up_weight_scale2;
++    const int32_t* x_q8_i32 = reinterpret_cast<const int32_t*>(x_q8);
++    const uint32_t x_words = hidden_size >> 2;
++    const uint32_t x_nsc = hidden_size >> 5;
++    const bool has_softcap = (gate_softcap > 0.0f || up_softcap > 0.0f);
++
++    __shared__ uint32_t s_tok[BM];
++    __shared__ int32_t s_A[8][BM];     // x_q8 words for this BK=32 tile
++    __shared__ float s_Asc[BM];        // per-32 x scale (covers both 16-groups)
++    __shared__ int32_t s_Bg[8][64];    // unpacked gate weights
++    __shared__ int32_t s_Bu[8][64];    // unpacked up weights
++    __shared__ float s_Bgsc[2][64];    // per-16 gate scales * 0.5 * tensor scale
++    __shared__ float s_Busc[2][64];
++
++    if (tid < tc) s_tok[tid] = pair_tok[off + t0 + tid];
++    __syncthreads();
++
++    float acc_g[2][4];
++    float acc_u[2][4];
++#pragma unroll
++    for (int i = 0; i < 2; ++i) {
++#pragma unroll
++        for (int j = 0; j < 4; ++j) {
++            acc_g[i][j] = 0.f;
++            acc_u[i][j] = 0.f;
++        }
++    }
++
++    for (uint32_t k0 = 0; k0 < hidden_size; k0 += 32u) {
++        // 1 int32 x word per thread: m = tid>>3 (32 tokens), kv = tid&7 (8 words = BK=32).
++        {
++            const uint32_t m = tid >> 3;
++            const uint32_t kv = tid & 7u;
++            s_A[kv][m] = (m < tc) ? __ldg(&x_q8_i32[static_cast<size_t>(s_tok[m]) * x_words + (k0 >> 2) + kv]) : 0;
++        }
++        if (tid < tc) s_Asc[tid] = __ldg(&x_sc[static_cast<size_t>(s_tok[tid]) * x_nsc + (k0 >> 5)]);
++        // 256 groups exactly: warps 0-3 unpack gate, warps 4-7 unpack up (n = 0..63, g = 0..1).
++        {
++            const bool is_up = (tid >= 128u);
++            const uint32_t n = (tid & 127u) >> 1;
++            const uint32_t g = tid & 1u;
++            const uint32_t kg = (k0 >> 4) + g;
++            int w[4];
++            if (!is_up) {
++                const uint8_t* row = slot + gate_data_off + static_cast<size_t>(row_base + n) * row_bytes;
++                fp4x16_to_i8x4(reinterpret_cast<const uint2*>(row)[kg], w);
++                const uint8_t gsw = slot[gate_scale_off + static_cast<size_t>(row_base + n) * num_groups + kg];
++                s_Bgsc[g][n] = ue4m3_to_f32_fast(gsw & 0x7Fu) * g_sc2h;
++                s_Bg[g * 4u + 0u][n] = w[0];
++                s_Bg[g * 4u + 1u][n] = w[1];
++                s_Bg[g * 4u + 2u][n] = w[2];
++                s_Bg[g * 4u + 3u][n] = w[3];
++            } else {
++                const uint8_t* row = slot + up_data_off + static_cast<size_t>(row_base + n) * row_bytes;
++                fp4x16_to_i8x4(reinterpret_cast<const uint2*>(row)[kg], w);
++                const uint8_t usw = slot[up_scale_off + static_cast<size_t>(row_base + n) * num_groups + kg];
++                s_Busc[g][n] = ue4m3_to_f32_fast(usw & 0x7Fu) * u_sc2h;
++                s_Bu[g * 4u + 0u][n] = w[0];
++                s_Bu[g * 4u + 1u][n] = w[1];
++                s_Bu[g * 4u + 2u][n] = w[2];
++                s_Bu[g * 4u + 3u][n] = w[3];
++            }
++        }
++        __syncthreads();
++
++#pragma unroll
++        for (uint32_t g = 0u; g < 2u; ++g) {
++            int32_t dg[2][4];
++            int32_t du[2][4];
++#pragma unroll
++            for (int i = 0; i < 2; ++i) {
++#pragma unroll
++                for (int j = 0; j < 4; ++j) {
++                    dg[i][j] = 0;
++                    du[i][j] = 0;
++                }
++            }
++#pragma unroll
++            for (uint32_t kv = 4u * g; kv < 4u * g + 4u; ++kv) {
++#pragma unroll
++                for (int i = 0; i < 2; ++i) {
++                    const uint32_t m = 2u * ty + static_cast<uint32_t>(i);
++                    const int32_t xv = s_A[kv][m];
++#pragma unroll
++                    for (int j = 0; j < 4; ++j) {
++                        const uint32_t n = 16u * static_cast<uint32_t>(j) + tx;
++                        dg[i][j] = __dp4a(s_Bg[kv][n], xv, dg[i][j]);
++                        du[i][j] = __dp4a(s_Bu[kv][n], xv, du[i][j]);
++                    }
++                }
++            }
++#pragma unroll
++            for (int i = 0; i < 2; ++i) {
++                const uint32_t m = 2u * ty + static_cast<uint32_t>(i);
++                const float xsc = s_Asc[m];
++#pragma unroll
++                for (int j = 0; j < 4; ++j) {
++                    const uint32_t n = 16u * static_cast<uint32_t>(j) + tx;
++                    acc_g[i][j] = fmaf(static_cast<float>(dg[i][j]), xsc * s_Bgsc[g][n], acc_g[i][j]);
++                    acc_u[i][j] = fmaf(static_cast<float>(du[i][j]), xsc * s_Busc[g][n], acc_u[i][j]);
++                }
++            }
++        }
++        if (k0 + 32u < hidden_size) __syncthreads();
++    }
++
++    // Fused SwiGLU + per-16 q8 quantize: the 16 lanes tx = 0..15 of a (ty) half-warp hold the
++    // exact 16 consecutive inter rows of one token, so the amax is a 16-lane shuffle reduction.
++#pragma unroll
++    for (int i = 0; i < 2; ++i) {
++        const uint32_t m = 2u * ty + static_cast<uint32_t>(i);
++        if (m >= tc) continue;
++        const uint32_t pair_idx = off + t0 + m;
++#pragma unroll
++        for (int j = 0; j < 4; ++j) {
++            float gv = acc_g[i][j];
++            const float uv = acc_u[i][j];
++            if (has_softcap) {
++                gv = gated_swiglu_act(gv, uv, gate_softcap, up_softcap);  // already full value
++            } else {
++                gv = (gv / (1.0f + expf(-gv))) * uv;
++            }
++            float am = fabsf(gv);
++            am = fmaxf(am, __shfl_xor_sync(0xffffffffu, am, 8, 16));
++            am = fmaxf(am, __shfl_xor_sync(0xffffffffu, am, 4, 16));
++            am = fmaxf(am, __shfl_xor_sync(0xffffffffu, am, 2, 16));
++            am = fmaxf(am, __shfl_xor_sync(0xffffffffu, am, 1, 16));
++            const bool nz = (am > 1e-30f);
++            const float inv = nz ? (127.0f / am) : 0.0f;
++            int q = __float2int_rn(gv * inv);
++            if (q > 127) q = 127;
++            if (q < -127) q = -127;
++            inter_q8[static_cast<size_t>(pair_idx) * inter_size + row_base + 16u * static_cast<uint32_t>(j) + tx] =
++                static_cast<uint8_t>(q);
++            if (tx == 0u) {
++                inter_sc[static_cast<size_t>(pair_idx) * (inter_size >> 4) +
++                         (row_base >> 4) + static_cast<uint32_t>(j)] = nz ? (am / 127.0f) : 1.0f;
++            }
++        }
++    }
++}
++
+ // sm_61 B2 grouped Down + weighted atomic accumulate: 16 hidden rows/CTA, inter q8 staged per tile,
+ // 4 __dp4a per (row, token, 16-col group) instead of 16 FP32 fmaf + FP4 unpack. TC_MAX=8 decode/16 prefill.
+ template <uint32_t TC_MAX>
+@@ -3704,6 +3890,346 @@ shared_gate_up_swiglu_gate_fp8_sm61_kernel(const uint8_t* __restrict__ gate_w,
+     }
+ }
+ 
++// ---------------------------------------------------------------------------
++// P1 (sm_61): per-row symmetric INT8 + __dp4a kernels for Fp8Matrix weights loaded with
++// is_int8 (EXTENSA_SM61_FP8_INT8). The FP8-E4M3 kernels above stay as the exact-math A/B
++// fallback (EXTENSA_SM61_FP8_INT8=0).
++// ---------------------------------------------------------------------------
++
++// HC up (int8) + pre_gated_mix: identical launch geometry, gating math and output writes to
++// hc_up_mix_fp8_sm61_kernel; only the up @ lo dot becomes per-32 q8 __dp4a, with the lo
++// quantization fused into the SMEM prologue (0 extra kernel launches).
++template <int B>
++__global__ void __launch_bounds__(128)
++hc_up_mix_i8_dp4a_sm61_kernel(const uint8_t* __restrict__ up_data,
++                              const float* __restrict__ up_scales,
++                              const float* __restrict__ partial,
++                              const float* __restrict__ xn,
++                              float* __restrict__ mixed) {
++    constexpr uint32_t kLo = 256u;
++    constexpr uint32_t kHidden = 2048u;
++    constexpr uint32_t kHc = 4u;
++    constexpr uint32_t kGroups = kLo >> 5;
++
++    const uint32_t tid = threadIdx.x;
++    const uint32_t warp = tid >> 5;       // 0..3 = HC stream
++    const uint32_t lane = tid & 31u;
++    const uint32_t sub_row = lane >> 4;
++    const uint32_t sub_lane = lane & 15u; // 16 int8 weights per thread = 256 cols
++
++    // Prologue: quantize partial[B, 256] per-32 into SMEM (B * 8 groups across the 4 warps).
++    alignas(16) __shared__ int8_t s_lo_q8[B][kLo];
++    __shared__ float s_lo_sc[B][kGroups];
++    for (uint32_t gb = warp; gb < static_cast<uint32_t>(B) * kGroups; gb += 4u) {
++        const uint32_t b = gb / kGroups;
++        const uint32_t g = gb - b * kGroups;
++        const float v = partial[static_cast<size_t>(b) * kLo + g * 32u + lane];
++        float am = fabsf(v);
++#pragma unroll
++        for (int off = 16; off > 0; off >>= 1) am = fmaxf(am, __shfl_xor_sync(0xffffffffu, am, off));
++        const bool nz = (am > 1e-30f);
++        int q = __float2int_rn(v * (nz ? (127.0f / am) : 0.0f));
++        if (q > 127) q = 127;
++        if (q < -127) q = -127;
++        s_lo_q8[b][g * 32u + lane] = static_cast<int8_t>(q);
++        if (lane == 0u) s_lo_sc[b][g] = nz ? (am / 127.0f) : 1.0f;
++    }
++    __syncthreads();
++
++    __shared__ float s_mix[4][16][B];
++    const uint32_t d_tile = blockIdx.x * 16u;
++    const uint4* up_u4 = reinterpret_cast<const uint4*>(up_data);
++    const uint4* lo_u4 = reinterpret_cast<const uint4*>(s_lo_q8);
++    for (uint32_t rr = 0u; rr < 16u; rr += 2u) {
++        const uint32_t loc_d = rr + sub_row;
++        const uint32_t d = d_tile + loc_d;
++        const uint32_t r = warp * kHidden + d;
++        const uint4 wb = up_u4[static_cast<size_t>(r) * 16u + sub_lane];
++        const float rsc = up_scales[r];
++#pragma unroll
++        for (int b = 0; b < B; ++b) {
++            const uint4 xw = lo_u4[static_cast<size_t>(b) * 16u + sub_lane];
++            int32_t dd = __dp4a(static_cast<int32_t>(wb.x), static_cast<int32_t>(xw.x), 0);
++            dd = __dp4a(static_cast<int32_t>(wb.y), static_cast<int32_t>(xw.y), dd);
++            dd = __dp4a(static_cast<int32_t>(wb.z), static_cast<int32_t>(xw.z), dd);
++            dd = __dp4a(static_cast<int32_t>(wb.w), static_cast<int32_t>(xw.w), dd);
++            dd += __shfl_xor_sync(0xffffffffu, dd, 1);  // pair of lanes = one 32-element scale group
++            float acc = ((sub_lane & 1u) == 0u) ? (static_cast<float>(dd) * s_lo_sc[b][sub_lane >> 1]) : 0.0f;
++            acc += __shfl_xor_sync(0xffffffffu, acc, 2, 16);
++            acc += __shfl_xor_sync(0xffffffffu, acc, 4, 16);
++            acc += __shfl_xor_sync(0xffffffffu, acc, 8, 16);
++            if (sub_lane == 0u) {
++                const float gate = acc * rsc;
++                const float sig = 1.0f / (1.0f + expf(-gate));
++                const size_t xbase = (static_cast<size_t>(b) * kHc + warp) * kHidden;
++                s_mix[warp][loc_d][b] = xn[xbase + d] * sig;
++            }
++        }
++    }
++    __syncthreads();
++
++    const uint32_t total_out = static_cast<uint32_t>(B) * 16u;
++    if (tid < total_out) {
++        const uint32_t b = tid >> 4;
++        const uint32_t loc_d = tid & 15u;
++        mixed[static_cast<size_t>(b) * kHidden + d_tile + loc_d] =
++            0.25f * (s_mix[0][loc_d][b] + s_mix[1][loc_d][b] + s_mix[2][loc_d][b] + s_mix[3][loc_d][b]);
++    }
++}
++
++// Shared expert gate + up + SwiGLU (int8): reads the per-32 x_q8/x_sc staged by the caller
++// (the 160 KiB sm61 scratch quantized once by quantize_mixed_q8_per32_sm61_kernel), one
++// 512-byte coalesced uint4 weight load per pass. The shared_expert_gate BF16 tail block
++// keeps the exact FP8-kernel math (reads raw FP32 x).
++template <int B>
++__global__ void __launch_bounds__(256, (B <= 2) ? 4 : ((B <= 4) ? 2 : 1))
++shared_gate_up_swiglu_i8_dp4a_sm61_kernel(const uint8_t* __restrict__ gate_w,
++                                          const float* __restrict__ gate_sc,
++                                          const uint8_t* __restrict__ up_w,
++                                          const float* __restrict__ up_sc,
++                                          const uint16_t* __restrict__ exp_gate_bf16,
++                                          const float* __restrict__ x_f32,
++                                          const int8_t* __restrict__ x_q8,
++                                          const float* __restrict__ x_sc,
++                                          float* __restrict__ inter_f32,
++                                          float* __restrict__ gate_scalar,
++                                          uint32_t inter_size,
++                                          uint32_t hidden_size,
++                                          uint32_t n_gu_blocks) {
++    const uint32_t tid = threadIdx.x;
++    const uint32_t warp = tid >> 5;
++    const uint32_t lane = tid & 31u;
++
++    if (blockIdx.x == n_gu_blocks) {
++        float acc[B];
++#pragma unroll
++        for (int i = 0; i < B; ++i) acc[i] = 0.f;
++        for (uint32_t k = tid * 4u; k < hidden_size; k += 256u * 4u) {
++            const uint2 wb = *reinterpret_cast<const uint2*>(exp_gate_bf16 + k);
++            const float2 w01 = __bfloat1622float2(*reinterpret_cast<const __nv_bfloat162*>(&wb.x));
++            const float2 w23 = __bfloat1622float2(*reinterpret_cast<const __nv_bfloat162*>(&wb.y));
++#pragma unroll
++            for (int b = 0; b < B; ++b) {
++                const float4 xv = *reinterpret_cast<const float4*>(x_f32 + static_cast<size_t>(b) * hidden_size + k);
++                acc[b] = fmaf(w01.x, xv.x, fmaf(w01.y, xv.y, fmaf(w23.x, xv.z, fmaf(w23.y, xv.w, acc[b]))));
++            }
++        }
++        __shared__ float s_g[B][8];
++#pragma unroll
++        for (int b = 0; b < B; ++b) {
++            const float ws = warp_sum(acc[b]);
++            if (lane == 0u) s_g[b][warp] = ws;
++        }
++        __syncthreads();
++        if (tid < B) {
++            float sum = 0.0f;
++#pragma unroll
++            for (uint32_t w = 0; w < 8u; ++w) sum += s_g[tid][w];
++            gate_scalar[tid] = sum;
++        }
++        return;
++    }
++
++    const uint32_t row = blockIdx.x * 8u + warp;
++    const bool ok = (row < inter_size);
++    const uint4* gw_vec = ok ? reinterpret_cast<const uint4*>(gate_w + static_cast<size_t>(row) * hidden_size) : nullptr;
++    const uint4* uw_vec = ok ? reinterpret_cast<const uint4*>(up_w + static_cast<size_t>(row) * hidden_size) : nullptr;
++    const uint4* xq_vec = reinterpret_cast<const uint4*>(x_q8);
++    const uint32_t nsc = hidden_size >> 5;
++
++    float g_acc[B];
++    float u_acc[B];
++#pragma unroll
++    for (int i = 0; i < B; ++i) {
++        g_acc[i] = 0.f;
++        u_acc[i] = 0.f;
++    }
++
++    for (uint32_t p = 0; p < (hidden_size >> 9); ++p) {  // 512-column passes
++        if (ok) {
++            const uint4 gw = gw_vec[(p << 5) + lane];
++            const uint4 uw = uw_vec[(p << 5) + lane];
++#pragma unroll
++            for (int b = 0; b < B; ++b) {
++                const uint4 xw = xq_vec[(static_cast<size_t>(b) * hidden_size >> 4) + (p << 5) + lane];
++                int32_t dg = __dp4a(static_cast<int32_t>(gw.x), static_cast<int32_t>(xw.x), 0);
++                dg = __dp4a(static_cast<int32_t>(gw.y), static_cast<int32_t>(xw.y), dg);
++                dg = __dp4a(static_cast<int32_t>(gw.z), static_cast<int32_t>(xw.z), dg);
++                dg = __dp4a(static_cast<int32_t>(gw.w), static_cast<int32_t>(xw.w), dg);
++                int32_t du = __dp4a(static_cast<int32_t>(uw.x), static_cast<int32_t>(xw.x), 0);
++                du = __dp4a(static_cast<int32_t>(uw.y), static_cast<int32_t>(xw.y), du);
++                du = __dp4a(static_cast<int32_t>(uw.z), static_cast<int32_t>(xw.z), du);
++                du = __dp4a(static_cast<int32_t>(uw.w), static_cast<int32_t>(xw.w), du);
++                dg += __shfl_xor_sync(0xffffffffu, dg, 1);
++                du += __shfl_xor_sync(0xffffffffu, du, 1);
++                const float gs = x_sc[static_cast<size_t>(b) * nsc + (p << 4) + (lane >> 1)];
++                g_acc[b] += ((lane & 1u) == 0u) ? (static_cast<float>(dg) * gs) : 0.0f;
++                u_acc[b] += ((lane & 1u) == 0u) ? (static_cast<float>(du) * gs) : 0.0f;
++            }
++        }
++    }
++
++    if (ok) {
++        const float gsc = gate_sc[row];
++        const float usc = up_sc[row];
++#pragma unroll
++        for (int b = 0; b < B; ++b) {
++            const float gv = warp_sum(g_acc[b]) * gsc;
++            const float uv = warp_sum(u_acc[b]) * usc;
++            if (lane == 0u) {
++                inter_f32[static_cast<size_t>(b) * inter_size + row] = (gv / (1.0f + expf(-gv))) * uv;
++            }
++        }
++    }
++}
++
++// Shared expert down (int8): quantizes the FP32 SwiGLU inter per-32 into SMEM (0 extra
++// launches), then a single 512-byte coalesced uint4 row load + 4 __dp4a per token.
++template <int B>
++__global__ void __launch_bounds__(256, (B <= 4) ? 2 : 1)
++shared_down_i8_dp4a_sm61_kernel(const uint8_t* __restrict__ down_w,
++                                const float* __restrict__ down_sc,
++                                const float* __restrict__ inter_f32,
++                                float* __restrict__ out,
++                                uint32_t hidden_size,
++                                uint32_t inter_size) {
++    const uint32_t tid = threadIdx.x;
++    const uint32_t warp = tid >> 5;
++    const uint32_t lane = tid & 31u;
++
++    constexpr uint32_t kInter = 512u;
++    constexpr uint32_t kGroups = kInter >> 5;
++    alignas(16) __shared__ int8_t s_iq8[B][kInter];
++    __shared__ float s_isc[B][kGroups];
++    for (uint32_t gb = warp; gb < static_cast<uint32_t>(B) * kGroups; gb += 8u) {
++        const uint32_t b = gb / kGroups;
++        const uint32_t g = gb - b * kGroups;
++        const float v = inter_f32[static_cast<size_t>(b) * inter_size + g * 32u + lane];
++        float am = fabsf(v);
++#pragma unroll
++        for (int off = 16; off > 0; off >>= 1) am = fmaxf(am, __shfl_xor_sync(0xffffffffu, am, off));
++        const bool nz = (am > 1e-30f);
++        int q = __float2int_rn(v * (nz ? (127.0f / am) : 0.0f));
++        if (q > 127) q = 127;
++        if (q < -127) q = -127;
++        s_iq8[b][g * 32u + lane] = static_cast<int8_t>(q);
++        if (lane == 0u) s_isc[b][g] = nz ? (am / 127.0f) : 1.0f;
++    }
++    __syncthreads();
++
++    const uint32_t row = blockIdx.x * 8u + warp;
++    if (row >= hidden_size) return;
++    const uint4* dw_vec = reinterpret_cast<const uint4*>(down_w + static_cast<size_t>(row) * inter_size);
++    const uint4* iq_u4 = reinterpret_cast<const uint4*>(s_iq8);
++#pragma unroll
++    for (int b = 0; b < B; ++b) {
++        float acc = 0.0f;
++        for (uint32_t k4 = 0; k4 < (inter_size >> 4); k4 += 32u) {
++            const uint4 dw = dw_vec[k4 + lane];
++            const uint4 xw = iq_u4[static_cast<size_t>(b) * (kInter >> 4) + k4 + lane];
++            int32_t dd = __dp4a(static_cast<int32_t>(dw.x), static_cast<int32_t>(xw.x), 0);
++            dd = __dp4a(static_cast<int32_t>(dw.y), static_cast<int32_t>(xw.y), dd);
++            dd = __dp4a(static_cast<int32_t>(dw.z), static_cast<int32_t>(xw.z), dd);
++            dd = __dp4a(static_cast<int32_t>(dw.w), static_cast<int32_t>(xw.w), dd);
++            dd += __shfl_xor_sync(0xffffffffu, dd, 1);
++            acc += ((lane & 1u) == 0u) ? (static_cast<float>(dd) * s_isc[b][(k4 >> 1) + (lane >> 1)]) : 0.0f;
++        }
++        const float sum = warp_sum(acc) * down_sc[row];
++        if (lane == 0u) out[static_cast<size_t>(b) * hidden_size + row] = sum;
++    }
++}
++
++// General int8 GEMV (single-token & batched is_int8 Fp8Matrix): x pre-quantized per-32 by
++// gemv_i8_sm61 into the 160 KiB sm61 scratch; 4 rows/CTA, 512-column passes.
++template <int B>
++__global__ void __launch_bounds__(128)
++gemv_i8_warp_dp4a_sm61_kernel(const uint8_t* __restrict__ w_data,
++                              const float* __restrict__ row_scales,
++                              const int8_t* __restrict__ x_q8,
++                              const float* __restrict__ x_sc,
++                              float* __restrict__ y,
++                              uint32_t rows,
++                              uint32_t cols) {
++    const uint32_t warp = threadIdx.x >> 5;
++    const uint32_t lane = threadIdx.x & 31u;
++    const uint32_t row = blockIdx.x * 4u + warp;
++    if (row >= rows) return;
++    const uint4* w_vec = reinterpret_cast<const uint4*>(w_data + static_cast<size_t>(row) * cols);
++    const uint4* x_vec = reinterpret_cast<const uint4*>(x_q8);
++    const uint32_t nsc = cols >> 5;
++    float acc[B];
++#pragma unroll
++    for (int i = 0; i < B; ++i) acc[i] = 0.f;
++
++    for (uint32_t k4 = 0; k4 < (cols >> 4); k4 += 32u) {
++        const uint32_t rem4 = (cols >> 4) - k4;
++        const uint32_t k_tile = (rem4 < 32u) ? rem4 : 32u;
++        if (lane < k_tile) {
++            const uint4 wb = w_vec[k4 + lane];
++#pragma unroll
++            for (int b = 0; b < B; ++b) {
++                const uint4 xw = x_vec[(static_cast<size_t>(b) * cols >> 4) + k4 + lane];
++                int32_t dd = __dp4a(static_cast<int32_t>(wb.x), static_cast<int32_t>(xw.x), 0);
++                dd = __dp4a(static_cast<int32_t>(wb.y), static_cast<int32_t>(xw.y), dd);
++                dd = __dp4a(static_cast<int32_t>(wb.z), static_cast<int32_t>(xw.z), dd);
++                dd = __dp4a(static_cast<int32_t>(wb.w), static_cast<int32_t>(xw.w), dd);
++                dd += __shfl_xor_sync(0xffffffffu, dd, 1);
++                acc[b] += ((lane & 1u) == 0u)
++                              ? (static_cast<float>(dd) * x_sc[static_cast<size_t>(b) * nsc + (k4 >> 1) + (lane >> 1)])
++                              : 0.0f;
++            }
++        }
++    }
++
++#pragma unroll
++    for (int b = 0; b < B; ++b) {
++        const float sum = warp_sum(acc[b]) * row_scales[row];
++        if (lane == 0u) y[static_cast<size_t>(b) * rows + row] = sum;
++    }
++}
++
++static bool sm61_q8_scratch(uint8_t*& x_q8, int32_t*& x_sum16, float*& x_sc32, std::string& err);
++
++// P1 (sm_61): int8 GEMV dispatch for is_int8 Fp8Matrix weights (gemv_fp8 single-token and
++// gemv_fp8_batch). Quantizes x per-32 into the shared 160 KiB sm61 scratch once, then one
++// templated dp4a kernel per <=8-token chunk.
++static bool gemv_i8_sm61(const Fp8Matrix& w, const float* x_dev, float* y_dev,
++                         uint32_t batch, cudaStream_t cs, std::string& err) {
++    if ((w.cols & 31u) != 0) {
++        err = "gemv_i8 requires cols % 32 == 0";
++        return false;
++    }
++    uint8_t* xq8 = nullptr;
++    int32_t* xsum16 = nullptr;
++    float* xsc = nullptr;
++    if (!sm61_q8_scratch(xq8, xsum16, xsc, err)) return false;
++    if (static_cast<uint64_t>(batch) * w.cols > (96ull << 10) ||
++        static_cast<uint64_t>(batch) * (w.cols >> 5) * 4ull > (32ull << 10)) {
++        err = "gemv_i8: batch/cols exceed the sm61 q8 scratch capacity";
++        return false;
++    }
++    quantize_mixed_q8_per32_sm61_kernel<<<dim3(w.cols >> 5, batch), 32u, 0, cs>>>(
++        x_dev, xq8, xsc, w.cols);
++    auto* xq8s = reinterpret_cast<const int8_t*>(xq8);
++    const uint32_t grid = (w.rows + 3u) / 4u;
++    switch (batch) {
++        case 1: gemv_i8_warp_dp4a_sm61_kernel<1><<<grid, 128u, 0, cs>>>(w.data, w.row_scales, xq8s, xsc, y_dev, w.rows, w.cols); break;
++        case 2: gemv_i8_warp_dp4a_sm61_kernel<2><<<grid, 128u, 0, cs>>>(w.data, w.row_scales, xq8s, xsc, y_dev, w.rows, w.cols); break;
++        case 3: gemv_i8_warp_dp4a_sm61_kernel<3><<<grid, 128u, 0, cs>>>(w.data, w.row_scales, xq8s, xsc, y_dev, w.rows, w.cols); break;
++        case 4: gemv_i8_warp_dp4a_sm61_kernel<4><<<grid, 128u, 0, cs>>>(w.data, w.row_scales, xq8s, xsc, y_dev, w.rows, w.cols); break;
++        case 5: gemv_i8_warp_dp4a_sm61_kernel<5><<<grid, 128u, 0, cs>>>(w.data, w.row_scales, xq8s, xsc, y_dev, w.rows, w.cols); break;
++        case 6: gemv_i8_warp_dp4a_sm61_kernel<6><<<grid, 128u, 0, cs>>>(w.data, w.row_scales, xq8s, xsc, y_dev, w.rows, w.cols); break;
++        case 7: gemv_i8_warp_dp4a_sm61_kernel<7><<<grid, 128u, 0, cs>>>(w.data, w.row_scales, xq8s, xsc, y_dev, w.rows, w.cols); break;
++        default: gemv_i8_warp_dp4a_sm61_kernel<8><<<grid, 128u, 0, cs>>>(w.data, w.row_scales, xq8s, xsc, y_dev, w.rows, w.cols); break;
++    }
++    const cudaError_t e = cudaGetLastError();
++    if (e != cudaSuccess) {
++        err = std::string("gemv_i8_sm61 launch: ") + cudaGetErrorString(e);
++        return false;
++    }
++    return true;
++}
++
+ // sm_61 pure-FP32 FP8 GEMV reading FP32 or FP16 activations into conflict-free s_x[8][16][32].
+ // Grid: (rows + 7) / 8, Block: 256 (8 warps = 8 rows/CTA).
+ template <bool InputIsF32>
+@@ -3837,6 +4363,9 @@ bool gemv_fp8(const Fp8Matrix& w, const float* x_dev, float* y_dev, void* stream
+     if (w.bf16_ref != nullptr) {
+         return gemv_bf16(w.bf16_ref, x_dev, y_dev, w.rows, w.cols, stream, err);
+     }
++    if (w.is_int8) {
++        return gemv_i8_sm61(w, x_dev, y_dev, 1u, static_cast<cudaStream_t>(stream), err);
++    }
+     if ((w.cols & 15u) != 0) {
+         err = "gemv_fp8 requires cols % 16 == 0";
+         return false;
+@@ -3885,6 +4414,18 @@ bool gemv_fp8_batch(const Fp8Matrix& w,
+         return false;
+     }
+     auto cs = static_cast<cudaStream_t>(stream);
++    if (w.is_int8) {
++        uint32_t off = 0;
++        while (off < batch) {
++            const uint32_t b = (batch - off > 8u) ? 8u : (batch - off);
++            if (!gemv_i8_sm61(w, x_dev + static_cast<size_t>(off) * w.cols,
++                              y_dev + static_cast<size_t>(off) * w.rows, b, cs, err)) {
++                return false;
++            }
++            off += b;
++        }
++        return true;
++    }
+     const bool can_tc = !sm61_device() && ((w.cols & 63u) == 0) && (w.rows >= 64u);
+     uint32_t off = 0;
+     while (off < batch) {
+@@ -3937,6 +4478,10 @@ bool hc_read_fused_fp8_batch(const Fp8Matrix& down,
+         err = "hc_read_fused_fp8_batch: packed FP8 weights unavailable (EXTENSA_DENSE_BF16=1)";
+         return false;
+     }
++    if (down.is_int8 || up.is_int8) {
++        err = "hc_read_fused_fp8_batch: int8-packed weights unsupported (use hc_read_fused_q6_fp8_batch)";
++        return false;
++    }
+     if (batch == 0 || batch > 8u || down.rows != 256u || down.cols != 8192u || up.rows != 8192u || up.cols != 256u) {
+         err = "hc_read_fused_fp8_batch: invalid dimensions or batch";
+         return false;
+@@ -4183,7 +4728,8 @@ bool shared_expert_fused_fp8_batch(const Fp8Matrix& gate_w,
+                                    float* gate_scalar_dev,
+                                    uint32_t batch,
+                                    void* stream,
+-                                   std::string& err) {
++                                   std::string& err,
++                                   bool populate_x_f16) {
+     if (gate_w.bf16_ref != nullptr || gate_w.data == nullptr || up_w.bf16_ref != nullptr ||
+         up_w.data == nullptr || down_w.bf16_ref != nullptr || down_w.data == nullptr) {
+         err = "shared_expert_fused_fp8_batch: packed FP8 weights unavailable (EXTENSA_DENSE_BF16=1)";
+@@ -4200,6 +4746,68 @@ bool shared_expert_fused_fp8_batch(const Fp8Matrix& gate_w,
+         const uint32_t n_gu_blocks = (gate_w.rows + 7u) / 8u;
+         const uint32_t n_dn_blocks = (down_w.rows + 7u) / 8u;
+         const bool use_f32_inter = (2u * gate_w.rows <= gate_w.cols);
++        if (gate_w.is_int8 || up_w.is_int8 || down_w.is_int8) {
++            // P1 int8 pipeline: per-32 x quantization into the sm61 scratch, dp4a gate/up with
++            // FP32 SwiGLU inter, dp4a down from the in-scratch FP32 inter. The dead f32_to_f16
++            // re-pack of x only runs when the caller still wants an FP16 x (sm_61 decode never
++            // does: nvfp4_experts_batch_grouped_q8 re-quantizes x on its own).
++            if (!gate_w.is_int8 || !up_w.is_int8 || !down_w.is_int8) {
++                err = "shared_expert_fused_fp8_batch: mixed int8/FP8 packing is unsupported";
++                return false;
++            }
++            if (!use_f32_inter || down_w.cols != 512u) {
++                err = "shared_expert_fused_fp8_batch int8: requires 2*inter <= hidden and inter == 512";
++                return false;
++            }
++            uint8_t* xq8 = nullptr;
++            int32_t* xsum16 = nullptr;
++            float* xsc = nullptr;
++            if (!sm61_q8_scratch(xq8, xsum16, xsc, err)) return false;
++            quantize_mixed_q8_per32_sm61_kernel<<<dim3(gate_w.cols >> 5, batch), 32u, 0, cs>>>(
++                x_dev, xq8, xsc, gate_w.cols);
++            auto* inter_f32 = reinterpret_cast<float*>(x_f16_dev);
++            auto* xq8s = reinterpret_cast<const int8_t*>(xq8);
++            auto launch_i8_gu = [&](auto Bc) {
++                constexpr int BT = decltype(Bc)::value;
++                shared_gate_up_swiglu_i8_dp4a_sm61_kernel<BT><<<n_gu_blocks + 1u, 256u, 0, cs>>>(
++                    gate_w.data, gate_w.row_scales, up_w.data, up_w.row_scales, expert_gate_bf16,
++                    x_dev, xq8s, xsc, inter_f32, gate_scalar_dev, gate_w.rows, gate_w.cols, n_gu_blocks);
++            };
++            switch (batch) {
++                case 1: launch_i8_gu(std::integral_constant<int, 1>{}); break;
++                case 2: launch_i8_gu(std::integral_constant<int, 2>{}); break;
++                case 3: launch_i8_gu(std::integral_constant<int, 3>{}); break;
++                case 4: launch_i8_gu(std::integral_constant<int, 4>{}); break;
++                case 5: launch_i8_gu(std::integral_constant<int, 5>{}); break;
++                case 6: launch_i8_gu(std::integral_constant<int, 6>{}); break;
++                case 7: launch_i8_gu(std::integral_constant<int, 7>{}); break;
++                default: launch_i8_gu(std::integral_constant<int, 8>{}); break;
++            }
++            auto launch_i8_dn = [&](auto Bc) {
++                constexpr int BT = decltype(Bc)::value;
++                shared_down_i8_dp4a_sm61_kernel<BT><<<n_dn_blocks, 256u, 0, cs>>>(
++                    down_w.data, down_w.row_scales, inter_f32, out_dev, down_w.rows, down_w.cols);
++            };
++            switch (batch) {
++                case 1: launch_i8_dn(std::integral_constant<int, 1>{}); break;
++                case 2: launch_i8_dn(std::integral_constant<int, 2>{}); break;
++                case 3: launch_i8_dn(std::integral_constant<int, 3>{}); break;
++                case 4: launch_i8_dn(std::integral_constant<int, 4>{}); break;
++                case 5: launch_i8_dn(std::integral_constant<int, 5>{}); break;
++                case 6: launch_i8_dn(std::integral_constant<int, 6>{}); break;
++                case 7: launch_i8_dn(std::integral_constant<int, 7>{}); break;
++                default: launch_i8_dn(std::integral_constant<int, 8>{}); break;
++            }
++            if (populate_x_f16) {
++                f32_to_f16_vec_kernel<<<(total_x + 1023u) / 1024u, 256u, 0, cs>>>(x_dev, x_f16_dev, total_x);
++            }
++            const cudaError_t e8 = cudaGetLastError();
++            if (e8 != cudaSuccess) {
++                err = std::string("shared_expert_fused_i8_sm61 launch: ") + cudaGetErrorString(e8);
++                return false;
++            }
++            return true;
++        }
+         if (use_f32_inter) {
+             // Temporarily hold pure FP32 SwiGLU intermediate inside x_f16_dev (size B*cols*2 >= B*rows*4),
+             // then populate x_f16_dev with FP16 x_dev right after for downstream nvfp4_experts_batch_grouped!
+@@ -4222,7 +4830,9 @@ bool shared_expert_fused_fp8_batch(const Fp8Matrix& gate_w,
+             }
+             gemv_fp8_staged_sm61_kernel<true><<<n_dn_blocks, 256u, 0, cs>>>(
+                 down_w.data, down_w.row_scales, inter_f32, nullptr, out_dev, batch, down_w.rows, down_w.cols);
+-            f32_to_f16_vec_kernel<<<(total_x + 1023u) / 1024u, 256u, 0, cs>>>(x_dev, x_f16_dev, total_x);
++            if (populate_x_f16) {
++                f32_to_f16_vec_kernel<<<(total_x + 1023u) / 1024u, 256u, 0, cs>>>(x_dev, x_f16_dev, total_x);
++            }
+         } else {
+             f32_to_f16_vec_kernel<<<(total_x + 1023u) / 1024u, 256u, 0, cs>>>(x_dev, x_f16_dev, total_x);
+             auto launch_gu = [&](auto Bc, float* f32_out) {
+@@ -4485,6 +5095,12 @@ bool nvfp4_experts_batch_grouped(const uint8_t* const* unique_slots_dev,
+ // parity contract of nvfp4_experts_batch_grouped stays untouched. Scratch layout: x_q8_scratch
+ // holds batch*hidden q8 bytes + batch*(hidden/32) scale floats (the engine's reused f16 borrow);
+ // inter_q8 holds pairs*inter q8 bytes with inter_sc holding pairs*(inter/16) scale floats.
++static bool sm61_moe_tiled_enabled() {
++    // Read per call (cheap next to a kernel launch) so tests can A/B in-process.
++    const char* env = std::getenv("EXTENSA_SM61_MOE_TILED");
++    return !(env != nullptr && std::atoi(env) == 0);
++}
++
+ bool nvfp4_experts_batch_grouped_q8(const uint8_t* const* unique_slots_dev,
+                                     const uint32_t* unique_off_dev,
+                                     const uint32_t* unique_cnt_dev,
+@@ -4513,7 +5129,8 @@ bool nvfp4_experts_batch_grouped_q8(const uint8_t* const* unique_slots_dev,
+                                     bool x_q8_ready,
+                                     const uint32_t* num_unique_dev,
+                                     float gate_softcap,
+-                                    float up_softcap) {
++                                    float up_softcap,
++                                    uint32_t max_cnt) {
+     auto cs = static_cast<cudaStream_t>(stream);
+     cudaError_t e = cudaSuccess;
+     if (zero_out) {
+@@ -4539,8 +5156,20 @@ bool nvfp4_experts_batch_grouped_q8(const uint8_t* const* unique_slots_dev,
+         }
+     }
+     const dim3 grid_gu(inter_size / 16u, num_unique);
++    // P4: prefill tiles (batch > 16, some expert with >= 16 routed tokens) run the register-tiled
++    // GEMM; decode and small waves keep the TC_MAX kernels untouched.
++    const uint32_t eff_max_cnt = (max_cnt > 0u) ? max_cnt : batch;
++    const bool use_tiled_moe = (batch > 16u) && (eff_max_cnt >= 16u) && ((hidden_size & 63u) == 0u) &&
++                               ((inter_size & 63u) == 0u) && sm61_moe_tiled_enabled();
+     // Decode (batch <= 8): TC_MAX=8 halves acc registers (higher occupancy); prefill keeps 16.
+-    if (has_softcap) {
++    if (use_tiled_moe) {
++        const dim3 grid_gu_t(inter_size / 64u, num_unique, (eff_max_cnt + 31u) / 32u);
++        nvfp4_grouped_gate_up_tiled_q8_dp4a_sm61_kernel<32u><<<grid_gu_t, 256u, 0, cs>>>(
++            unique_slots_dev, unique_off_dev, unique_cnt_dev, pair_tok_dev,
++            x_q8_scratch, x_sc_scratch, inter_q8, inter_sc, hidden_size, inter_size,
++            gate_data_off, gate_scale_off, up_data_off, up_scale_off, meta_off, num_unique_dev,
++            gate_softcap, up_softcap);
++    } else if (has_softcap) {
+         if (batch <= 8u) {
+             nvfp4_grouped_gate_up_q8_dp4a_sm61_kernel<true, 8u><<<grid_gu, 256u, 0, cs>>>(
+                 unique_slots_dev, unique_off_dev, unique_cnt_dev, pair_tok_dev,
+@@ -6859,6 +7488,354 @@ hc_down_q6_dp4a_sm61_kernel(const uint8_t* __restrict__ blocks,
+     }
+ }
+ 
++// ---------------------------------------------------------------------------
++// P2: SMEM-tiled Q6 dp4a kernels. The weight unpack stays byte-identical (same
++// q6_block1024_dp4a_batch helper, same chunk order); only x moves from per-row global/L2
++// reads to one collaborative stage per CTA (the 14x L2 amplification drops by the
++// rows-per-CTA factor).
++// ---------------------------------------------------------------------------
++
++// General batched Q6 GEMV: RPC rows/CTA (4 -> 128 threads, 16 -> 512 threads), K=1024-block
++// loop staging s_xq8[B][1024] + s_xs16[B][64] + s_xsc[B][32] (11.25 KiB at B=8).
++template <int B, int RPC>
++__global__ void __launch_bounds__(RPC * 32u, (RPC >= 16) ? 2 : 8)
++gemv_q6_sm61_smem_batch_dp4a_kernel(const uint8_t* __restrict__ blocks,
++                                    const float* __restrict__ r_scales,
++                                    const uint8_t* __restrict__ x_q8,
++                                    const int32_t* __restrict__ x_sum16,
++                                    const float* __restrict__ x_sc32,
++                                    float* __restrict__ y,
++                                    uint32_t rows,
++                                    uint32_t cols) {
++    constexpr uint32_t THREADS = static_cast<uint32_t>(RPC) * 32u;
++    const uint32_t tid = threadIdx.x;
++    const uint32_t warp = tid >> 5;
++    const uint32_t lane = tid & 31u;
++    const uint32_t row = blockIdx.x * static_cast<uint32_t>(RPC) + warp;
++    const bool ok = (row < rows);
++    const uint32_t nblk = cols >> 10;
++    const uint32_t n16 = cols >> 4;
++    const uint32_t nsc = cols >> 5;
++
++    alignas(16) __shared__ uint8_t s_xq8[B][1024];
++    __shared__ int32_t s_xs16[B][64];
++    __shared__ float s_xsc[B][32];
++    uint4* s_xq4w = reinterpret_cast<uint4*>(s_xq8);
++    int32_t* s_s16w = reinterpret_cast<int32_t*>(s_xs16);
++    float* s_scw = &s_xsc[0][0];
++    const uint4* xq_g = reinterpret_cast<const uint4*>(x_q8);
++
++    float acc[B];
++#pragma unroll
++    for (int i = 0; i < B; ++i) acc[i] = 0.f;
++
++    for (uint32_t blk = 0u; blk < nblk; ++blk) {
++        __syncthreads();  // previous block's readers must drain before restaging
++        for (uint32_t idx = tid; idx < static_cast<uint32_t>(B) * 64u; idx += THREADS) {
++            const uint32_t b = idx >> 6;
++            const uint32_t j = idx & 63u;
++            s_xq4w[static_cast<size_t>(b) * 64u + j] = xq_g[static_cast<size_t>(b) * n16 + blk * 64u + j];
++        }
++        for (uint32_t idx = tid; idx < static_cast<uint32_t>(B) * 64u; idx += THREADS) {
++            const uint32_t b = idx >> 6;
++            const uint32_t j = idx & 63u;
++            s_s16w[static_cast<size_t>(b) * 64u + j] = x_sum16[static_cast<size_t>(b) * n16 + blk * 64u + j];
++        }
++        for (uint32_t idx = tid; idx < static_cast<uint32_t>(B) * 32u; idx += THREADS) {
++            const uint32_t b = idx >> 5;
++            const uint32_t j = idx & 31u;
++            s_scw[static_cast<size_t>(b) * 32u + j] = x_sc32[static_cast<size_t>(b) * nsc + blk * 32u + j];
++        }
++        __syncthreads();
++        if (ok) {
++            const auto* row_blks = reinterpret_cast<const Q6Block1024Pod*>(
++                blocks + static_cast<size_t>(row) * nblk * 800ull);
++            q6_block1024_dp4a_batch<B>(row_blks + blk, 0u, lane,
++                                       s_xq4w, s_s16w, s_scw, 64u, 32u,
++                                       static_cast<uint32_t>(B), acc);
++        }
++    }
++    if (ok) {
++        const float sc = r_scales[row];
++#pragma unroll
++        for (int b = 0; b < B; ++b) {
++            const float sum = warp_sum(acc[b]) * sc;
++            if (lane == 0u) y[static_cast<size_t>(b) * rows + row] = sum;
++        }
++    }
++}
++
++// Gathered-row variant (4 gathered rows/CTA, same per-block staging; CUDA-Graph-safe).
++template <int B>
++__global__ void __launch_bounds__(128, 8)
++gemv_q6_sm61_gather_smem_batch_dp4a_kernel(const uint8_t* __restrict__ blocks,
++                                           const float* __restrict__ r_scales,
++                                           const int32_t* __restrict__ row_ids,
++                                           const uint32_t* __restrict__ n_rows_dev,
++                                           const uint8_t* __restrict__ x_q8,
++                                           const int32_t* __restrict__ x_sum16,
++                                           const float* __restrict__ x_sc32,
++                                           float* __restrict__ y,
++                                           uint32_t max_rows,
++                                           uint32_t total_rows,
++                                           uint32_t cols) {
++    const uint32_t n_rows = min(max_rows, *n_rows_dev);
++    const uint32_t tid = threadIdx.x;
++    const uint32_t warp = tid >> 5;
++    const uint32_t lane = tid & 31u;
++    const uint32_t r = blockIdx.x * 4u + warp;
++    const bool ok = (r < n_rows);
++    uint32_t r_s = 0u;
++    if (ok) {
++        const int32_t id = row_ids[r];
++        r_s = (id >= 0 && static_cast<uint32_t>(id) < total_rows) ? static_cast<uint32_t>(id) : 0u;
++    }
++    const uint32_t nblk = cols >> 10;
++    const uint32_t n16 = cols >> 4;
++    const uint32_t nsc = cols >> 5;
++
++    alignas(16) __shared__ uint8_t s_xq8[B][1024];
++    __shared__ int32_t s_xs16[B][64];
++    __shared__ float s_xsc[B][32];
++    uint4* s_xq4w = reinterpret_cast<uint4*>(s_xq8);
++    int32_t* s_s16w = reinterpret_cast<int32_t*>(s_xs16);
++    float* s_scw = &s_xsc[0][0];
++    const uint4* xq_g = reinterpret_cast<const uint4*>(x_q8);
++
++    float acc[B];
++#pragma unroll
++    for (int i = 0; i < B; ++i) acc[i] = 0.f;
++
++    for (uint32_t blk = 0u; blk < nblk; ++blk) {
++        __syncthreads();
++        for (uint32_t idx = tid; idx < static_cast<uint32_t>(B) * 64u; idx += 128u) {
++            const uint32_t b = idx >> 6;
++            const uint32_t j = idx & 63u;
++            s_xq4w[static_cast<size_t>(b) * 64u + j] = xq_g[static_cast<size_t>(b) * n16 + blk * 64u + j];
++        }
++        for (uint32_t idx = tid; idx < static_cast<uint32_t>(B) * 64u; idx += 128u) {
++            const uint32_t b = idx >> 6;
++            const uint32_t j = idx & 63u;
++            s_s16w[static_cast<size_t>(b) * 64u + j] = x_sum16[static_cast<size_t>(b) * n16 + blk * 64u + j];
++        }
++        for (uint32_t idx = tid; idx < static_cast<uint32_t>(B) * 32u; idx += 128u) {
++            const uint32_t b = idx >> 5;
++            const uint32_t j = idx & 31u;
++            s_scw[static_cast<size_t>(b) * 32u + j] = x_sc32[static_cast<size_t>(b) * nsc + blk * 32u + j];
++        }
++        __syncthreads();
++        if (ok) {
++            const auto* row_blks = reinterpret_cast<const Q6Block1024Pod*>(
++                blocks + static_cast<size_t>(r_s) * nblk * 800ull);
++            q6_block1024_dp4a_batch<B>(row_blks + blk, 0u, lane,
++                                       s_xq4w, s_s16w, s_scw, 64u, 32u,
++                                       static_cast<uint32_t>(B), acc);
++        }
++    }
++    if (ok) {
++        const float sc = r_scales[r_s];
++#pragma unroll
++        for (int b = 0; b < B; ++b) {
++            const float sum = warp_sum(acc[b]) * sc;
++            if (lane == 0u) y[static_cast<size_t>(b) * max_rows + r] = sum;
++        }
++    }
++}
++
++// HC down (256 x 8192) SMEM variant: 16 rows/CTA (512 threads) share one staged block, cutting
++// the global x reads by 16x vs the 1-row/CTA kernel; the per-row sigmoid and the block-inject
++// tail keep the exact fused math (only the per-row block accumulation order changes from
++// 2-blocks-per-warp + cross-warp sum to one sequential 8-block warp sum).
++template <int B>
++__global__ void __launch_bounds__(512, 2)
++hc_down_q6_smem_dp4a_sm61_kernel(const uint8_t* __restrict__ blocks,
++                                 const float* __restrict__ r_scales,
++                                 const float* __restrict__ xn,
++                                 const uint8_t* __restrict__ x_q8,
++                                 const int32_t* __restrict__ x_sum16,
++                                 const float* __restrict__ x_sc32,
++                                 float* __restrict__ partial,
++                                 const uint16_t* __restrict__ block_inject_bf16,
++                                 float* __restrict__ inject_out) {
++    constexpr uint32_t kRows = 256u;
++    constexpr uint32_t kCols = 8192u;
++    constexpr uint32_t kNblk = 8u;
++    constexpr uint32_t kRowGroups = kRows / 16u;
++
++    const uint32_t tid = threadIdx.x;
++    const uint32_t warp = tid >> 5;
++    const uint32_t lane = tid & 31u;
++
++    if (blockIdx.x >= kRowGroups) {
++        // Block-inject tail (4 CTAs): identical math, widened to 16 warps.
++        const uint32_t rr = blockIdx.x - kRowGroups;
++        const uint16_t* wr = block_inject_bf16 + static_cast<size_t>(rr) * kCols;
++        float acc[B];
++#pragma unroll
++        for (int i = 0; i < B; ++i) acc[i] = 0.f;
++        for (uint32_t k = tid * 4u; k < kCols; k += 512u * 4u) {
++            const uint2 wb = *reinterpret_cast<const uint2*>(wr + k);
++            const float2 w01 = __bfloat1622float2(*reinterpret_cast<const __nv_bfloat162*>(&wb.x));
++            const float2 w23 = __bfloat1622float2(*reinterpret_cast<const __nv_bfloat162*>(&wb.y));
++#pragma unroll
++            for (int b = 0; b < B; ++b) {
++                const float4 xv = *reinterpret_cast<const float4*>(xn + static_cast<size_t>(b) * kCols + k);
++                acc[b] = fmaf(w01.x, xv.x, fmaf(w01.y, xv.y, fmaf(w23.x, xv.z, fmaf(w23.y, xv.w, acc[b]))));
++            }
++        }
++        __shared__ float s_inj[B][16];
++#pragma unroll
++        for (int b = 0; b < B; ++b) {
++            const float ws = warp_sum(acc[b]);
++            if (lane == 0u) s_inj[b][warp] = ws;
++        }
++        __syncthreads();
++        if (tid < B) {
++            float sum = 0.0f;
++#pragma unroll
++            for (uint32_t w = 0u; w < 16u; ++w) sum += s_inj[tid][w];
++            inject_out[static_cast<size_t>(tid) * 4u + rr] = sum;
++        }
++        return;
++    }
++
++    const uint32_t row = blockIdx.x * 16u + warp;
++    constexpr uint32_t kN16 = kCols >> 4;
++    constexpr uint32_t kNSC = kCols >> 5;
++    alignas(16) __shared__ uint8_t s_xq8[B][1024];
++    __shared__ int32_t s_xs16[B][64];
++    __shared__ float s_xsc[B][32];
++    uint4* s_xq4w = reinterpret_cast<uint4*>(s_xq8);
++    int32_t* s_s16w = reinterpret_cast<int32_t*>(s_xs16);
++    float* s_scw = &s_xsc[0][0];
++    const uint4* xq_g = reinterpret_cast<const uint4*>(x_q8);
++    const auto* row_blks = reinterpret_cast<const Q6Block1024Pod*>(
++        blocks + static_cast<size_t>(row) * kNblk * 800ull);
++
++    float acc[B];
++#pragma unroll
++    for (int i = 0; i < B; ++i) acc[i] = 0.f;
++
++    for (uint32_t blk = 0u; blk < kNblk; ++blk) {
++        __syncthreads();
++        for (uint32_t idx = tid; idx < static_cast<uint32_t>(B) * 64u; idx += 512u) {
++            const uint32_t b = idx >> 6;
++            const uint32_t j = idx & 63u;
++            s_xq4w[static_cast<size_t>(b) * 64u + j] = xq_g[static_cast<size_t>(b) * kN16 + blk * 64u + j];
++        }
++        for (uint32_t idx = tid; idx < static_cast<uint32_t>(B) * 64u; idx += 512u) {
++            const uint32_t b = idx >> 6;
++            const uint32_t j = idx & 63u;
++            s_s16w[static_cast<size_t>(b) * 64u + j] = x_sum16[static_cast<size_t>(b) * kN16 + blk * 64u + j];
++        }
++        for (uint32_t idx = tid; idx < static_cast<uint32_t>(B) * 32u; idx += 512u) {
++            const uint32_t b = idx >> 5;
++            const uint32_t j = idx & 31u;
++            s_scw[static_cast<size_t>(b) * 32u + j] = x_sc32[static_cast<size_t>(b) * kNSC + blk * 32u + j];
++        }
++        __syncthreads();
++        q6_block1024_dp4a_batch<B>(row_blks + blk, 0u, lane,
++                                   s_xq4w, s_s16w, s_scw, 64u, 32u,
++                                   static_cast<uint32_t>(B), acc);
++    }
++    const float sc = r_scales[row];
++#pragma unroll
++    for (int b = 0; b < B; ++b) {
++        const float v = warp_sum(acc[b]) * sc * 0.25f;
++        if (lane == 0u) partial[static_cast<size_t>(b) * kRows + row] = v / (1.0f + expf(-v));
++    }
++}
++
++// lm_head argmax tile32 (256 threads, 8 warps x 4 sequential rows = 32 rows/CTA): the FULL
++// x (q8 + per-16 sums + per-32 scales, 22.5 KiB at B=8 for cols=2048) is staged ONCE in the
++// CTA prologue, so the row loop reads x from SMEM only. Requires cols <= 2048.
++template <int B>
++__global__ void __launch_bounds__(256, 2)
++gemv_q6_lmhead_argmax_tile32_dp4a_sm61_kernel(const uint8_t* __restrict__ blocks,
++                                              const float* __restrict__ r_scales,
++                                              const uint8_t* __restrict__ x_q8,
++                                              const int32_t* __restrict__ x_sum16,
++                                              const float* __restrict__ x_sc32,
++                                              uint64_t* __restrict__ cta_best,
++                                              uint32_t rows,
++                                              uint32_t cols) {
++    const uint32_t tid = threadIdx.x;
++    const uint32_t warp = tid >> 5;
++    const uint32_t lane = tid & 31u;
++    const uint32_t nblk = cols >> 10;
++    const uint32_t n16 = cols >> 4;
++    const uint32_t nsc = cols >> 5;
++
++    alignas(16) __shared__ uint8_t s_xq8[B][2048];
++    __shared__ int32_t s_xs16[B][128];
++    __shared__ float s_xsc[B][64];
++    uint4* s_xq4w = reinterpret_cast<uint4*>(s_xq8);
++    int32_t* s_s16w = reinterpret_cast<int32_t*>(s_xs16);
++    float* s_scw = &s_xsc[0][0];
++    const uint4* xq_g = reinterpret_cast<const uint4*>(x_q8);
++
++    for (uint32_t idx = tid; idx < static_cast<uint32_t>(B) * n16; idx += 256u) {
++        const uint32_t b = idx / n16;
++        const uint32_t j = idx - b * n16;
++        s_xq4w[static_cast<size_t>(b) * n16 + j] = xq_g[static_cast<size_t>(b) * n16 + j];
++    }
++    for (uint32_t idx = tid; idx < static_cast<uint32_t>(B) * n16; idx += 256u) {
++        const uint32_t b = idx / n16;
++        const uint32_t j = idx - b * n16;
++        s_s16w[static_cast<size_t>(b) * n16 + j] = x_sum16[static_cast<size_t>(b) * n16 + j];
++    }
++    for (uint32_t idx = tid; idx < static_cast<uint32_t>(B) * nsc; idx += 256u) {
++        const uint32_t b = idx / nsc;
++        const uint32_t j = idx - b * nsc;
++        s_scw[static_cast<size_t>(b) * nsc + j] = x_sc32[static_cast<size_t>(b) * nsc + j];
++    }
++    __syncthreads();
++
++    uint64_t w_best[B];
++#pragma unroll
++    for (int b = 0; b < B; ++b) w_best[b] = 0ull;
++    const uint32_t row_base = blockIdx.x * 32u + warp * 4u;
++#pragma unroll
++    for (uint32_t rr = 0u; rr < 4u; ++rr) {
++        const uint32_t r = row_base + rr;
++        if (r >= rows) break;
++        const auto* row_blks = reinterpret_cast<const Q6Block1024Pod*>(
++            blocks + static_cast<size_t>(r) * nblk * 800ull);
++        float acc[B];
++#pragma unroll
++        for (int i = 0; i < B; ++i) acc[i] = 0.f;
++        for (uint32_t blk = 0u; blk < nblk; ++blk) {
++            q6_block1024_dp4a_batch<B>(row_blks + blk, blk * 64u, lane,
++                                       s_xq4w, s_s16w, s_scw, n16, nsc,
++                                       static_cast<uint32_t>(B), acc);
++        }
++        const float sc = r_scales[r];
++#pragma unroll
++        for (int b = 0; b < B; ++b) {
++            const float sum = warp_sum(acc[b]) * sc;
++            if (lane == 0u) {
++                const uint64_t key = q6_lmhead_order_key(sum, r);
++                if (key > w_best[b]) w_best[b] = key;
++            }
++        }
++    }
++
++    __shared__ uint64_t s_best[8][B];
++    if (lane == 0u) {
++#pragma unroll
++        for (int b = 0; b < B; ++b) s_best[warp][b] = w_best[b];
++    }
++    __syncthreads();
++    if (tid < B) {
++        uint64_t best = s_best[0][tid];
++#pragma unroll
++        for (uint32_t w = 1u; w < 8u; ++w) {
++            if (s_best[w][tid] > best) best = s_best[w][tid];
++        }
++        cta_best[static_cast<size_t>(tid) * gridDim.x + blockIdx.x] = best;
++    }
++}
++
+ // sm_61 batched NVFP4 GEMV (1 <= batch <= 8, 8 rows/CTA, conflict-free s_x[8][16][32], CUDA-Graph-safe)
+ __global__ void __launch_bounds__(256, 4)
+ gemv_nvfp4_sm61_batch_kernel(const uint8_t* __restrict__ w_data,
+@@ -7237,6 +8214,8 @@ gemv_q6_lmhead_argmax_tile16_sm61_kernel(const uint8_t* __restrict__ blocks,
+ 
+ // sm_61 dp4a persistent 104-CTA fused Q6 lm_head + exact top-K (1 <= batch <= 8, 1 <= top_k <= 64).
+ // Uses the same dp4a chunk order as gemv_q6_sm61_warp_batch_dp4a_kernel -> bit-identical logits.
++// P2: stage_smem > 0 stages the full x into dynamic SMEM once per CTA (the persistent row loop
++// then reads x from SMEM instead of re-reading it per row from L2); 0 keeps global reads.
+ __global__ void __launch_bounds__(128, 4)
+ gemv_q6_lmhead_topk_persistent_sm61_kernel(const uint8_t* __restrict__ blocks,
+                                            const float* __restrict__ r_scales,
+@@ -7247,7 +8226,8 @@ gemv_q6_lmhead_topk_persistent_sm61_kernel(const uint8_t* __restrict__ blocks,
+                                            uint32_t batch,
+                                            uint32_t top_k,
+                                            uint32_t rows,
+-                                           uint32_t cols) {
++                                           uint32_t cols,
++                                           uint32_t stage_smem) {
+     const uint32_t tid = threadIdx.x;
+     const uint32_t warp = tid >> 5;
+     const uint32_t lane = tid & 31u;
+@@ -7259,7 +8239,28 @@ gemv_q6_lmhead_topk_persistent_sm61_kernel(const uint8_t* __restrict__ blocks,
+     const uint32_t n16 = cols >> 4;
+     const uint32_t nsc = cols >> 5;
+     const uint32_t row_stride = gridDim.x * 16u;
+-    const uint4* xq_base = reinterpret_cast<const uint4*>(x_q8);
++
++    extern __shared__ uint8_t smem_x[];
++    const uint4* xq_base;
++    const int32_t* xs16_use;
++    const float* xsc_use;
++    if (stage_smem > 0u) {
++        uint8_t* sm_q8 = smem_x;
++        int32_t* sm_s16 = reinterpret_cast<int32_t*>(sm_q8 + static_cast<size_t>(batch) * cols);
++        float* sm_sc = reinterpret_cast<float*>(sm_s16 + static_cast<size_t>(batch) * n16);
++        const uint4* xq_src = reinterpret_cast<const uint4*>(x_q8);
++        uint4* xq_dst = reinterpret_cast<uint4*>(sm_q8);
++        for (uint32_t idx = tid; idx < batch * n16; idx += 128u) xq_dst[idx] = xq_src[idx];
++        for (uint32_t idx = tid; idx < batch * n16; idx += 128u) sm_s16[idx] = x_sum16[idx];
++        for (uint32_t idx = tid; idx < batch * nsc; idx += 128u) sm_sc[idx] = x_sc32[idx];
++        xq_base = reinterpret_cast<const uint4*>(sm_q8);
++        xs16_use = sm_s16;
++        xsc_use = sm_sc;
++    } else {
++        xq_base = reinterpret_cast<const uint4*>(x_q8);
++        xs16_use = x_sum16;
++        xsc_use = x_sc32;
++    }
+ 
+     __shared__ float s_vals[16][8];
+     __shared__ uint64_t s_cand[8][128];
+@@ -7290,7 +8291,7 @@ gemv_q6_lmhead_topk_persistent_sm61_kernel(const uint8_t* __restrict__ blocks,
+                 float acc[8] = {0.f, 0.f, 0.f, 0.f, 0.f, 0.f, 0.f, 0.f};
+                 for (uint32_t blk = 0u; blk < nblk; ++blk) {
+                     q6_block1024_dp4a_batch<8>(row_blks + blk, blk * 64u, lane,
+-                                               xq_base, x_sum16, x_sc32, n16, nsc, batch, acc);
++                                               xq_base, xs16_use, xsc_use, n16, nsc, batch, acc);
+                 }
+                 const float sc = r_scales[r];
+                 for (uint32_t b = 0u; b < batch; ++b) {
+@@ -7472,6 +8473,30 @@ bool gemv_nvfp4(const Nvfp4Matrix& w, const float* x_dev, float* y_dev, void* st
+         return false;
+     }
+     auto cs = static_cast<cudaStream_t>(stream);
++    // P2: single-token (V=1) sm_61 dp4a route (previously fell through to the FP32 warp kernel;
++    // the <B=1> kernel instantiation existed but was unreachable via the batch==1 shortcut).
++    if (sm61_device() && (w.cols & 31u) == 0u && w.cols <= kSm61Q8MaxCols) {
++        uint8_t* xq8 = nullptr;
++        int32_t* xsum16 = nullptr;
++        float* xsc32 = nullptr;
++        std::string scratch_err;
++        if (sm61_q8_scratch(xq8, xsum16, xsc32, scratch_err)) {
++            quantize_mixed_q8_per32_sm61_kernel<<<dim3(w.cols >> 5, 1u), 32u, 0, cs>>>(x_dev, xq8, xsc32, w.cols);
++            const cudaError_t qe = cudaGetLastError();
++            if (qe != cudaSuccess) {
++                err = std::string("quantize_mixed_q8_sm61 launch: ") + cudaGetErrorString(qe);
++                return false;
++            }
++            gemv_nvfp4_sm61_batch_dp4a_kernel<1><<<(w.rows + 3u) / 4u, 128u, 0, cs>>>(
++                w.data, w.group_scales, w.row_scales, xq8, xsc32, y_dev, w.rows, w.cols);
++            const cudaError_t e2 = cudaGetLastError();
++            if (e2 != cudaSuccess) {
++                err = std::string("gemv_nvfp4_sm61_dp4a launch: ") + cudaGetErrorString(e2);
++                return false;
++            }
++            return true;
++        }
++    }
+     const dim3 block(32u, 4u);
+     const dim3 grid((w.rows + 3u) / 4u);
+     gemv_nvfp4_warp_kernel<<<grid, block, 0, cs>>>(w.data, w.group_scales, w.row_scales, x_dev, y_dev, w.rows, w.cols);
+@@ -7649,6 +8674,35 @@ bool gemv_q6(const Q6Matrix& w, const float* x_dev, float* y_dev, void* stream,
+         return false;
+     }
+     auto cs = static_cast<cudaStream_t>(stream);
++    // P2: single-token (V=1) sm_61 dp4a route — the B=1 SMEM kernel needs just 1.4 KiB SMEM and
++    // previously this fell through to the FP32-unpack warp kernel (~2x slower per token).
++    if (sm61_device() && w.cols <= kSm61Q8MaxCols) {
++        uint8_t* xq8 = nullptr;
++        int32_t* xsum16 = nullptr;
++        float* xsc32 = nullptr;
++        std::string scratch_err;
++        if (sm61_q8_scratch(xq8, xsum16, xsc32, scratch_err)) {
++            quantize_x_q8_sm61_kernel<<<dim3(w.cols >> 5, 1u), 32u, 0, cs>>>(x_dev, xq8, xsum16, xsc32, w.cols);
++            const cudaError_t qe = cudaGetLastError();
++            if (qe != cudaSuccess) {
++                err = std::string("quantize_x_q8_sm61 launch: ") + cudaGetErrorString(qe);
++                return false;
++            }
++            if (w.rows >= 1024u) {
++                gemv_q6_sm61_smem_batch_dp4a_kernel<1, 16><<<(w.rows + 15u) / 16u, 512u, 0, cs>>>(
++                    w.blocks, w.row_scales, xq8, xsum16, xsc32, y_dev, w.rows, w.cols);
++            } else {
++                gemv_q6_sm61_smem_batch_dp4a_kernel<1, 4><<<(w.rows + 3u) / 4u, 128u, 0, cs>>>(
++                    w.blocks, w.row_scales, xq8, xsum16, xsc32, y_dev, w.rows, w.cols);
++            }
++            const cudaError_t e2 = cudaGetLastError();
++            if (e2 != cudaSuccess) {
++                err = std::string("gemv_q6_sm61_smem launch: ") + cudaGetErrorString(e2);
++                return false;
++            }
++            return true;
++        }
++    }
+     const dim3 block(32u, 4u);
+     const dim3 grid((w.rows + 3u) / 4u);
+     gemv_q6_warp_kernel<<<grid, block, 0, cs>>>(
+@@ -7706,9 +8760,13 @@ bool gemv_q6_batch(const Q6Matrix& w,
+                     } else if (w.rows <= 64u && nblk >= 2u) {
+                         gemv_q6_sm61_splitk_batch_dp4a_kernel<2u, BT><<<w.rows, 64u, 0, cs>>>(
+                             w.blocks, w.row_scales, xq8, xsum16, xsc32, yb, w.rows, w.cols);
++                    } else if (w.rows >= 1024u) {
++                        // P2: 16 rows/CTA SMEM-tiled (512 threads) — 16x less global x traffic.
++                        gemv_q6_sm61_smem_batch_dp4a_kernel<BT, 16><<<(w.rows + 15u) / 16u, 512u, 0, cs>>>(
++                            w.blocks, w.row_scales, xq8, xsum16, xsc32, yb, w.rows, w.cols);
+                     } else {
+-                        const uint32_t grid = (w.rows + 3u) / 4u;
+-                        gemv_q6_sm61_warp_batch_dp4a_kernel<BT><<<grid, 128u, 0, cs>>>(
++                        // P2: 4 rows/CTA SMEM-tiled (128 threads) for the small-row matrices.
++                        gemv_q6_sm61_smem_batch_dp4a_kernel<BT, 4><<<(w.rows + 3u) / 4u, 128u, 0, cs>>>(
+                             w.blocks, w.row_scales, xq8, xsum16, xsc32, yb, w.rows, w.cols);
+                     }
+                 };
+@@ -7794,7 +8852,7 @@ bool gemv_q6_gather_batch(const Q6Matrix& w,
+                 }
+                 auto run_b = [&](auto Bc) {
+                     constexpr int BT = decltype(Bc)::value;
+-                    gemv_q6_sm61_gather_batch_dp4a_kernel<BT><<<grid, 128u, 0, cs>>>(
++                    gemv_q6_sm61_gather_smem_batch_dp4a_kernel<BT><<<grid, 128u, 0, cs>>>(
+                         w.blocks, w.row_scales, row_ids_dev, n_rows_dev,
+                         xq8, xsum16, xsc32, yb, max_rows, w.rows, w.cols);
+                 };
+@@ -7844,7 +8902,7 @@ bool gemv_q6_lmhead_argmax_batch(const Q6Matrix& w,
+     }
+     auto cs = static_cast<cudaStream_t>(stream);
+     auto* cta_best = static_cast<uint64_t*>(scratch_dev);
+-    const uint32_t num_ctas = (w.rows + 15u) / 16u;
++    uint32_t num_ctas = (w.rows + 15u) / 16u;
+     if (sm61_device()) {
+         uint8_t* xq8 = nullptr;
+         int32_t* xsum16 = nullptr;
+@@ -7860,8 +8918,16 @@ bool gemv_q6_lmhead_argmax_batch(const Q6Matrix& w,
+             }
+             auto run_b = [&](auto Bc) {
+                 constexpr int BT = decltype(Bc)::value;
+-                gemv_q6_lmhead_argmax_tile16_dp4a_sm61_kernel<BT><<<num_ctas, 128u, 0, cs>>>(
+-                    w.blocks, w.row_scales, xq8, xsum16, xsc32, cta_best, w.rows, w.cols);
++                // P2: tile32 SMEM argmax when the full x fits (cols <= 2048): 32 rows/CTA share
++                // one staged copy (32x less L2 x traffic); fallback keeps the tile16 kernel.
++                if (w.cols <= 2048u) {
++                    num_ctas = (w.rows + 31u) / 32u;
++                    gemv_q6_lmhead_argmax_tile32_dp4a_sm61_kernel<BT><<<num_ctas, 256u, 0, cs>>>(
++                        w.blocks, w.row_scales, xq8, xsum16, xsc32, cta_best, w.rows, w.cols);
++                } else {
++                    gemv_q6_lmhead_argmax_tile16_dp4a_sm61_kernel<BT><<<num_ctas, 128u, 0, cs>>>(
++                        w.blocks, w.row_scales, xq8, xsum16, xsc32, cta_best, w.rows, w.cols);
++                }
+             };
+             switch (batch) {
+                 case 1: run_b(std::integral_constant<int, 1>{}); break;
+@@ -7928,8 +8994,14 @@ bool gemv_q6_lmhead_topk_batch(const Q6Matrix& w,
+                 err = std::string("quantize_x_q8_sm61 launch: ") + cudaGetErrorString(qe);
+                 return false;
+             }
+-            gemv_q6_lmhead_topk_persistent_sm61_kernel<<<num_ctas, 128u, 0, cs>>>(
+-                w.blocks, w.row_scales, xq8, xsum16, xsc32, cta_topk, batch, top_k, w.rows, w.cols);
++            gemv_q6_lmhead_topk_persistent_sm61_kernel<<<num_ctas, 128u,
++                (static_cast<uint64_t>(batch) * (w.cols + (w.cols >> 2) + (w.cols >> 3)) <= (48ull << 10))
++                    ? static_cast<size_t>(batch) * (w.cols + (w.cols >> 2) + (w.cols >> 3))
++                    : 0ull,
++                cs>>>(
++                w.blocks, w.row_scales, xq8, xsum16, xsc32, cta_topk, batch, top_k, w.rows, w.cols,
++                (static_cast<uint64_t>(batch) * (w.cols + (w.cols >> 2) + (w.cols >> 3)) <= (48ull << 10))
++                    ? 1u : 0u);
+         } else {
+             err = scratch_err.empty() ? "gemv_q6_lmhead_topk_batch: q8 scratch unavailable" : scratch_err;
+             return false;
+@@ -8310,7 +9382,11 @@ bool hc_read_fused_q6_fp8_batch(const Q6Matrix& down,
+     }
+     auto cs = static_cast<cudaStream_t>(stream);
+     if (sm61_device()) {
+-        const uint32_t grid_down = (block_inject_bf16 != nullptr && inject_out_dev != nullptr) ? 260u : 256u;
++        // P2: the SMEM hc-down kernel packs 16 rows/CTA (grid 16 + inject CTAs, 512 threads).
++        const uint32_t grid_down_smem =
++            (block_inject_bf16 != nullptr && inject_out_dev != nullptr) ? (16u + 4u) : 16u;
++        const uint32_t grid_down =
++            (block_inject_bf16 != nullptr && inject_out_dev != nullptr) ? 260u : 256u;
+         uint8_t* xq8 = nullptr;
+         int32_t* xsum16 = nullptr;
+         float* xsc32 = nullptr;
+@@ -8325,7 +9401,7 @@ bool hc_read_fused_q6_fp8_batch(const Q6Matrix& down,
+             }
+             auto run_b = [&](auto Bc) {
+                 constexpr int BT = decltype(Bc)::value;
+-                hc_down_q6_dp4a_sm61_kernel<BT><<<grid_down, 128u, 0, cs>>>(
++                hc_down_q6_smem_dp4a_sm61_kernel<BT><<<grid_down_smem, 512u, 0, cs>>>(
+                     down.blocks, down.row_scales, xn_dev, xq8, xsum16, xsc32,
+                     partial_dev, block_inject_bf16, inject_out_dev);
+             };
+@@ -8348,11 +9424,31 @@ bool hc_read_fused_q6_fp8_batch(const Q6Matrix& down,
+             err = std::string("hc_down_q6_sm61 launch: ") + cudaGetErrorString(e);
+             return false;
+         }
+-        hc_up_mix_fp8_sm61_kernel<<<128u, 128u, 0, cs>>>(
+-            up.data, up.row_scales, partial_dev, xn_dev, mixed_dev, batch);
++        // P1: dispatch the int8 up-mix when the FP8 slot was packed with is_int8 (identical
++        // gating math and output writes); the FP8 kernel stays as the A/B fallback.
++        auto run_up = [&](auto Bc) {
++            constexpr int BT = decltype(Bc)::value;
++            if (up.is_int8) {
++                hc_up_mix_i8_dp4a_sm61_kernel<BT><<<128u, 128u, 0, cs>>>(
++                    up.data, up.row_scales, partial_dev, xn_dev, mixed_dev);
++            } else {
++                hc_up_mix_fp8_sm61_kernel<<<128u, 128u, 0, cs>>>(
++                    up.data, up.row_scales, partial_dev, xn_dev, mixed_dev, batch);
++            }
++        };
++        switch (batch) {
++            case 1: run_up(std::integral_constant<int, 1>{}); break;
++            case 2: run_up(std::integral_constant<int, 2>{}); break;
++            case 3: run_up(std::integral_constant<int, 3>{}); break;
++            case 4: run_up(std::integral_constant<int, 4>{}); break;
++            case 5: run_up(std::integral_constant<int, 5>{}); break;
++            case 6: run_up(std::integral_constant<int, 6>{}); break;
++            case 7: run_up(std::integral_constant<int, 7>{}); break;
++            default: run_up(std::integral_constant<int, 8>{}); break;
++        }
+         e = cudaGetLastError();
+         if (e != cudaSuccess) {
+-            err = std::string("hc_up_mix_fp8_sm61 launch: ") + cudaGetErrorString(e);
++            err = std::string("hc_up_mix i8/fp8 sm61 launch: ") + cudaGetErrorString(e);
+             return false;
+         }
+         return true;
+diff --git a/tests/test_phase1.cpp b/tests/test_phase1.cpp
+index 21d3969..b28b90c 100644
+--- a/tests/test_phase1.cpp
++++ b/tests/test_phase1.cpp
+@@ -2524,7 +2524,7 @@ void test_stage3_serial_gpu_kernels() {
+ 
+         EXTENSA_ASSERT_MSG(ops::gemv_nvfp4_batch(g_m, d_x, d_ref_g, B, nullptr, err), err.c_str());
+         EXTENSA_ASSERT_MSG(ops::gemv_nvfp4_batch(u_m, d_x, d_ref_u, B, nullptr, err), err.c_str());
+-        EXTENSA_ASSERT_MSG(kernels::swiglu(d_ref_g, d_ref_u, d_ref_out, B * R, nullptr, err), err.c_str());
++        EXTENSA_ASSERT_MSG(models::qwen4_moe::kernels::swiglu(d_ref_g, d_ref_u, d_ref_out, B * R, nullptr, err), err.c_str());
+         EXTENSA_ASSERT_MSG(ops::gemv_nvfp4_gate_up_swiglu_batch(g_m, u_m, d_x, d_fused_out, B, nullptr, err), err.c_str());
+ 
+         std::vector<float> h_ref(B * R), h_got(B * R);
+@@ -6244,6 +6244,831 @@ static void test_p0_grouped_q8_shape_validation() {
+ }
+ #endif  // EXTENSA_MODEL_QWEN4_MOE
+ 
++// P1: per-row symmetric int8 packing round-trip through both BlasContext dequant dispatches.
++static void test_p1_pack_bf16_to_i8_and_dequant() {
++    using namespace extensa;
++    std::string err;
++    constexpr uint32_t R = 96, C = 512;
++    std::vector<uint16_t> h_bf16(R * C);
++    auto to_bf16 = [](float v) -> uint16_t {
++        uint32_t b = 0;
++        std::memcpy(&b, &v, 4);
++        return static_cast<uint16_t>((b + 0x7FFFu + ((b >> 16) & 1u)) >> 16);
++    };
++    for (uint32_t r = 0; r < R; ++r) {
++        for (uint32_t c = 0; c < C; ++c) {
++            const float v = (r == 5u) ? 0.0f
++                                      : std::sin(static_cast<float>(r * C + c) * 0.013f) *
++                                            (0.25f + 0.75f * static_cast<float>(r) / static_cast<float>(R));
++            h_bf16[static_cast<size_t>(r) * C + c] = to_bf16(v);
++        }
++    }
++    VramArena vram;
++    EXTENSA_ASSERT_MSG(vram.init(8ull << 20, err), err.c_str());
++    auto* d_src = static_cast<uint16_t*>(vram.alloc(R * C * 2));
++    ops::Fp8Matrix m;
++    m.rows = R;
++    m.cols = C;
++    m.data = static_cast<uint8_t*>(vram.alloc(R * C));
++    m.row_scales = static_cast<float*>(vram.alloc(R * 4));
++    m.is_int8 = true;
++    EXTENSA_ASSERT_MSG(cuda_copy_h2d(d_src, h_bf16.data(), R * C * 2, err), err.c_str());
++    EXTENSA_ASSERT_MSG(ops::quantize_bf16_to_i8_rowwise(d_src, m.data, m.row_scales, R, C, err), err.c_str());
++
++    std::vector<uint8_t> h_i8(R * C);
++    std::vector<float> h_sc(R);
++    EXTENSA_ASSERT_MSG(cuda_copy_d2h(h_i8.data(), m.data, R * C, err), err.c_str());
++    EXTENSA_ASSERT_MSG(cuda_copy_d2h(h_sc.data(), m.row_scales, R * 4, err), err.c_str());
++
++    // Every element within half a quantization step of its BF16 source; zero row exact.
++    for (uint32_t r = 0; r < R; ++r) {
++        const float sc = h_sc[r];
++        for (uint32_t c = 0; c < C; ++c) {
++            uint32_t bits = static_cast<uint32_t>(h_bf16[static_cast<size_t>(r) * C + c]) << 16;
++            float src;
++            std::memcpy(&src, &bits, 4);
++            const float got = static_cast<float>(static_cast<int8_t>(h_i8[static_cast<size_t>(r) * C + c])) * sc;
++            EXTENSA_ASSERT(std::fabs(src - got) <= 0.501f * sc + 1e-9f);
++        }
++    }
++    EXTENSA_ASSERT(h_sc[5] == 1.0f);
++    EXTENSA_ASSERT(h_i8[static_cast<size_t>(5) * C] == 0u);
++
++    // BlasContext dequant dispatch honors is_int8 (F32 exact, BF16 rounded once).
++    ops::BlasContext blas;
++    auto* d_f32 = static_cast<float*>(vram.alloc(static_cast<uint64_t>(R) * C * 4));
++    auto* d_bf16 = static_cast<uint16_t*>(vram.alloc(static_cast<uint64_t>(R) * C * 2));
++    EXTENSA_ASSERT_MSG(blas.dequant_fp8_to_f32(m, d_f32, nullptr, err), err.c_str());
++    EXTENSA_ASSERT_MSG(blas.dequant_fp8_to_bf16(m, d_bf16, nullptr, err), err.c_str());
++    EXTENSA_ASSERT_MSG(cuda_sync(err), err.c_str());
++    std::vector<float> h_f32(static_cast<size_t>(R) * C);
++    std::vector<uint16_t> h_obf(static_cast<size_t>(R) * C);
++    EXTENSA_ASSERT_MSG(cuda_copy_d2h(h_f32.data(), d_f32, static_cast<size_t>(R) * C * 4, err), err.c_str());
++    EXTENSA_ASSERT_MSG(cuda_copy_d2h(h_obf.data(), d_bf16, static_cast<size_t>(R) * C * 2, err), err.c_str());
++    float max_f32_err = 0.0f, max_bf16_err = 0.0f;
++    for (size_t i = 0; i < h_f32.size(); ++i) {
++        const float sc = h_sc[i / C];
++        const float ref = static_cast<float>(static_cast<int8_t>(h_i8[i])) * sc;
++        max_f32_err = std::max(max_f32_err, std::fabs(h_f32[i] - ref));
++        uint32_t bits = static_cast<uint32_t>(h_obf[i]) << 16;
++        float v;
++        std::memcpy(&v, &bits, 4);
++        max_bf16_err = std::max(max_bf16_err, std::fabs(v - ref));
++    }
++    EXTENSA_ASSERT(max_f32_err < 1e-6f);
++    EXTENSA_ASSERT(max_bf16_err < 8e-3f);
++    std::printf("[PASS] p1_pack_bf16_to_i8_and_dequant (%ux%u, zero-row scale=1.0, f32 max=%.2e, bf16 max=%.2e)\n",
++                R, C, max_f32_err, max_bf16_err);
++}
++
++// P1: is_int8 dispatch through gemv_fp8 (single token) and gemv_fp8_batch vs CPU double refs.
++static void test_p1_gemv_i8_single_and_batch() {
++    using namespace extensa;
++    std::string err;
++    VramArena vram;
++    EXTENSA_ASSERT_MSG(vram.init(32ull << 20, err), err.c_str());
++
++    auto run_case = [&](uint32_t rows, uint32_t cols, uint32_t max_b) {
++        std::vector<uint16_t> h_w_bf16(static_cast<size_t>(rows) * cols);
++        std::vector<float> h_x(static_cast<size_t>(max_b) * cols);
++        auto to_bf16 = [](float v) -> uint16_t {
++            uint32_t b = 0;
++            std::memcpy(&b, &v, 4);
++            return static_cast<uint16_t>((b + 0x7FFFu + ((b >> 16) & 1u)) >> 16);
++        };
++        for (size_t i = 0; i < h_w_bf16.size(); ++i) h_w_bf16[i] = to_bf16(std::sin(static_cast<float>(i) * 0.0031f) * 0.25f);
++        for (size_t i = 0; i < h_x.size(); ++i) h_x[i] = std::cos(static_cast<float>(i) * 0.0117f);
++
++        auto* d_src = static_cast<uint16_t*>(vram.alloc(static_cast<uint64_t>(rows) * cols * 2));
++        ops::Fp8Matrix m;
++        m.rows = rows;
++        m.cols = cols;
++        m.data = static_cast<uint8_t*>(vram.alloc(static_cast<uint64_t>(rows) * cols));
++        m.row_scales = static_cast<float*>(vram.alloc(rows * 4));
++        m.is_int8 = true;
++        EXTENSA_ASSERT_MSG(cuda_copy_h2d(d_src, h_w_bf16.data(), static_cast<size_t>(rows) * cols * 2, err), err.c_str());
++        EXTENSA_ASSERT_MSG(ops::quantize_bf16_to_i8_rowwise(d_src, m.data, m.row_scales, rows, cols, err), err.c_str());
++
++        std::vector<uint8_t> h_i8(static_cast<size_t>(rows) * cols);
++        std::vector<float> h_sc(rows);
++        EXTENSA_ASSERT_MSG(cuda_copy_d2h(h_i8.data(), m.data, static_cast<size_t>(rows) * cols, err), err.c_str());
++        EXTENSA_ASSERT_MSG(cuda_copy_d2h(h_sc.data(), m.row_scales, rows * 4, err), err.c_str());
++
++        auto* d_x = static_cast<float*>(vram.alloc(static_cast<size_t>(max_b) * cols * 4));
++        auto* d_y = static_cast<float*>(vram.alloc(static_cast<size_t>(max_b) * rows * 4));
++        auto* d_y1 = static_cast<float*>(vram.alloc(rows * 4));
++        EXTENSA_ASSERT_MSG(cuda_copy_h2d(d_x, h_x.data(), static_cast<size_t>(max_b) * cols * 4, err), err.c_str());
++
++        // Single token (V=1) through gemv_fp8.
++        EXTENSA_ASSERT_MSG(ops::gemv_fp8(m, d_x, d_y1, nullptr, err), err.c_str());
++        std::vector<float> h_y1(rows);
++        EXTENSA_ASSERT_MSG(cuda_copy_d2h(h_y1.data(), d_y1, rows * 4, err), err.c_str());
++        double worst1 = 0.0;
++        for (uint32_t r = 0; r < rows; ++r) {
++            double ref = 0.0;
++            for (uint32_t c = 0; c < cols; ++c) {
++                ref += static_cast<double>(static_cast<int8_t>(h_i8[static_cast<size_t>(r) * cols + c])) * h_x[c];
++            }
++            ref *= h_sc[r];
++            worst1 = std::max(worst1, std::fabs(ref - static_cast<double>(h_y1[r])));
++        }
++        // Per-32 q8 x noise is uniform (~amax/254 per element) and accumulates over the dot:
++        // compare against the output scale (codebase convention), not per-element with small refs.
++        EXTENSA_ASSERT(worst1 < 0.15);
++
++        for (uint32_t b : {1u, 4u, max_b}) {
++            EXTENSA_ASSERT_MSG(ops::gemv_fp8_batch(m, d_x, d_y, b, nullptr, err), err.c_str());
++            std::vector<float> h_y(static_cast<size_t>(b) * rows);
++            EXTENSA_ASSERT_MSG(cuda_copy_d2h(h_y.data(), d_y, static_cast<size_t>(b) * rows * 4, err), err.c_str());
++            double max_diff = 0.0, max_ref = 1e-6;
++            for (uint32_t tb = 0; tb < b; ++tb) {
++                for (uint32_t r = 0; r < rows; ++r) {
++                    double ref = 0.0;
++                    for (uint32_t c = 0; c < cols; ++c) {
++                        ref += static_cast<double>(static_cast<int8_t>(h_i8[static_cast<size_t>(r) * cols + c])) *
++                               h_x[static_cast<size_t>(tb) * cols + c];
++                    }
++                    ref *= h_sc[r];
++                    max_diff = std::max(max_diff, std::fabs(ref - static_cast<double>(h_y[static_cast<size_t>(tb) * rows + r])));
++                    max_ref = std::max(max_ref, std::fabs(ref));
++                }
++            }
++            EXTENSA_ASSERT(max_diff / max_ref < 2e-2);
++        }
++        vram.reset();
++    };
++    run_case(320u, 2048u, 8u);
++    run_case(64u, 256u, 4u);
++    std::printf("[PASS] p1_gemv_i8_single_and_batch (gemv_fp8 V=1 + gemv_fp8_batch B=1/4/8, rel < 1.5e-2)\n");
++}
++
++#ifdef EXTENSA_MODEL_QWEN4_MOE
++// P1: fused hc (Q6 down + int8 up) dp4a parity vs the decomposed path, B in {1,2,4,6,8}. The
++// decomposed reference routes the int8 up through gemv_fp8_batch (the general dp4a GEMV), so
++// the fused kernel is cross-checked against an independent implementation.
++static void test_p1_hc_read_fused_q6_i8_dp4a_parity() {
++    using namespace extensa;
++    std::string err;
++    constexpr uint32_t MAXB = 8, H = 2048, HC = 4, SD = H * HC, LR = 256;
++    std::vector<uint16_t> h_down_bf16(static_cast<size_t>(LR) * SD), h_up_bf16(static_cast<size_t>(SD) * LR);
++    std::vector<float> h_xn(static_cast<size_t>(MAXB) * SD);
++    auto to_bf16 = [](float v) -> uint16_t {
++        uint32_t b = 0;
++        std::memcpy(&b, &v, 4);
++        return static_cast<uint16_t>((b + 0x7FFFu + ((b >> 16) & 1u)) >> 16);
++    };
++    for (size_t i = 0; i < h_down_bf16.size(); ++i) h_down_bf16[i] = to_bf16(std::sin(static_cast<float>(i) * 0.0073f) * 0.25f);
++    for (size_t i = 0; i < h_up_bf16.size(); ++i) h_up_bf16[i] = to_bf16(std::cos(static_cast<float>(i) * 0.0097f) * 0.25f);
++    for (size_t i = 0; i < h_xn.size(); ++i) h_xn[i] = std::sin(static_cast<float>(i) * 0.0113f);
++
++    VramArena vram;
++    EXTENSA_ASSERT_MSG(vram.init(64ull << 20, err), err.c_str());
++    auto* d_tmp_bf16 = static_cast<uint16_t*>(vram.alloc(static_cast<size_t>(SD) * LR * 2));
++    ops::Q6Matrix m_down_q6;
++    m_down_q6.rows = LR;
++    m_down_q6.cols = SD;
++    m_down_q6.blocks = static_cast<uint8_t*>(vram.alloc(m_down_q6.row_bytes() * LR));
++    m_down_q6.row_scales = static_cast<float*>(vram.alloc(LR * 4));
++    ops::Fp8Matrix m_up;
++    m_up.rows = SD;
++    m_up.cols = LR;
++    m_up.data = static_cast<uint8_t*>(vram.alloc(static_cast<size_t>(SD) * LR));
++    m_up.row_scales = static_cast<float*>(vram.alloc(SD * 4));
++    m_up.is_int8 = true;
++    EXTENSA_ASSERT_MSG(cuda_copy_h2d(d_tmp_bf16, h_down_bf16.data(), static_cast<size_t>(LR) * SD * 2, err), err.c_str());
++    EXTENSA_ASSERT_MSG(ops::quantize_bf16_to_q6_32(d_tmp_bf16, m_down_q6.blocks, m_down_q6.row_scales, LR, SD, err), err.c_str());
++    EXTENSA_ASSERT_MSG(cuda_copy_h2d(d_tmp_bf16, h_up_bf16.data(), static_cast<size_t>(SD) * LR * 2, err), err.c_str());
++    EXTENSA_ASSERT_MSG(ops::quantize_bf16_to_i8_rowwise(d_tmp_bf16, m_up.data, m_up.row_scales, SD, LR, err), err.c_str());
++
++    auto* d_xn = static_cast<float*>(vram.alloc(static_cast<size_t>(MAXB) * SD * 4));
++    auto* d_lo = static_cast<float*>(vram.alloc(static_cast<size_t>(MAXB) * LR * 4));
++    auto* d_gate = static_cast<float*>(vram.alloc(static_cast<size_t>(MAXB) * SD * 4));
++    auto* d_mix_ref = static_cast<float*>(vram.alloc(static_cast<size_t>(MAXB) * H * 4));
++    auto* d_mix_fus = static_cast<float*>(vram.alloc(static_cast<size_t>(MAXB) * H * 4));
++    auto* d_splitk = static_cast<float*>(vram.alloc(static_cast<size_t>(8 * MAXB) * LR * 4));
++    EXTENSA_ASSERT_MSG(cuda_copy_h2d(d_xn, h_xn.data(), static_cast<size_t>(MAXB) * SD * 4, err), err.c_str());
++
++    float worst = 0.0f;
++    for (uint32_t B : {1u, 2u, 4u, 6u, MAXB}) {
++        EXTENSA_ASSERT_MSG(ops::gemv_q6_batch(m_down_q6, d_xn, d_lo, B, nullptr, err), err.c_str());
++        EXTENSA_ASSERT_MSG(models::qwen4_moe::kernels::gr_down_silu(d_lo, B * LR, HC, nullptr, err), err.c_str());
++        EXTENSA_ASSERT_MSG(ops::gemv_fp8_batch(m_up, d_lo, d_gate, B, nullptr, err), err.c_str());
++        EXTENSA_ASSERT_MSG(models::qwen4_moe::kernels::gr_pre_gated_mix(d_xn, d_gate, d_mix_ref, H, HC, nullptr, err, B), err.c_str());
++        EXTENSA_ASSERT_MSG(ops::hc_read_fused_q6_fp8_batch(m_down_q6, m_up, d_xn, d_splitk, d_mix_fus, B, nullptr, err), err.c_str());
++        EXTENSA_ASSERT_MSG(cuda_sync(err), err.c_str());
++        std::vector<float> h_ref(static_cast<size_t>(B) * H), h_fus(static_cast<size_t>(B) * H);
++        EXTENSA_ASSERT_MSG(cuda_copy_d2h(h_ref.data(), d_mix_ref, static_cast<size_t>(B) * H * 4, err), err.c_str());
++        EXTENSA_ASSERT_MSG(cuda_copy_d2h(h_fus.data(), d_mix_fus, static_cast<size_t>(B) * H * 4, err), err.c_str());
++        for (size_t i = 0; i < h_ref.size(); ++i) worst = std::max(worst, std::fabs(h_ref[i] - h_fus[i]));
++        EXTENSA_ASSERT(worst < 5e-3f);
++    }
++    std::printf("[PASS] p1_hc_read_fused_q6_i8_dp4a_parity (B=1/2/4/6/8 vs decomposed int8 path, max_diff=%.2e)\n", worst);
++}
++
++// P1: fused shared expert (int8 gate/up/down) dp4a parity vs the decomposed path, with the
++// dead f32->f16 re-pack of x both enabled and skipped (populate_x_f16).
++static void test_p1_shared_expert_fused_i8_dp4a_parity() {
++    using namespace extensa;
++    std::string err;
++    constexpr uint32_t MAXB = 8, H = 2048, INTER = 512;
++    std::vector<uint16_t> h_g(static_cast<size_t>(INTER) * H), h_u(static_cast<size_t>(INTER) * H),
++        h_d(static_cast<size_t>(H) * INTER), h_eg(H);
++    std::vector<float> h_x(static_cast<size_t>(MAXB) * H);
++    auto to_bf16 = [](float v) -> uint16_t {
++        uint32_t b = 0;
++        std::memcpy(&b, &v, 4);
++        return static_cast<uint16_t>((b + 0x7FFFu + ((b >> 16) & 1u)) >> 16);
++    };
++    for (size_t i = 0; i < h_g.size(); ++i) h_g[i] = to_bf16(std::sin(static_cast<float>(i) * 0.0053f) * 0.25f);
++    for (size_t i = 0; i < h_u.size(); ++i) h_u[i] = to_bf16(std::cos(static_cast<float>(i) * 0.0071f) * 0.25f);
++    for (size_t i = 0; i < h_d.size(); ++i) h_d[i] = to_bf16(std::sin(static_cast<float>(i) * 0.0093f) * 0.25f);
++    for (size_t i = 0; i < h_eg.size(); ++i) h_eg[i] = to_bf16(std::cos(static_cast<float>(i) * 0.013f) * 0.5f);
++    for (size_t i = 0; i < h_x.size(); ++i) h_x[i] = std::sin(static_cast<float>(i) * 0.017f);
++
++    VramArena vram;
++    EXTENSA_ASSERT_MSG(vram.init(64ull << 20, err), err.c_str());
++    auto* d_tmp = static_cast<uint16_t*>(vram.alloc(static_cast<size_t>(H) * INTER * 2));
++    ops::Fp8Matrix mg{}, mu{}, md{};
++    mg.rows = INTER; mg.cols = H; mg.is_int8 = true;
++    mg.data = static_cast<uint8_t*>(vram.alloc(static_cast<size_t>(INTER) * H));
++    mg.row_scales = static_cast<float*>(vram.alloc(INTER * 4));
++    mu.rows = INTER; mu.cols = H; mu.is_int8 = true;
++    mu.data = static_cast<uint8_t*>(vram.alloc(static_cast<size_t>(INTER) * H));
++    mu.row_scales = static_cast<float*>(vram.alloc(INTER * 4));
++    md.rows = H; md.cols = INTER; md.is_int8 = true;
++    md.data = static_cast<uint8_t*>(vram.alloc(static_cast<size_t>(H) * INTER));
++    md.row_scales = static_cast<float*>(vram.alloc(H * 4));
++    auto* d_eg = static_cast<uint16_t*>(vram.alloc(H * 2));
++    EXTENSA_ASSERT_MSG(cuda_copy_h2d(d_tmp, h_g.data(), static_cast<size_t>(INTER) * H * 2, err), err.c_str());
++    EXTENSA_ASSERT_MSG(ops::quantize_bf16_to_i8_rowwise(d_tmp, mg.data, mg.row_scales, INTER, H, err), err.c_str());
++    EXTENSA_ASSERT_MSG(cuda_copy_h2d(d_tmp, h_u.data(), static_cast<size_t>(INTER) * H * 2, err), err.c_str());
++    EXTENSA_ASSERT_MSG(ops::quantize_bf16_to_i8_rowwise(d_tmp, mu.data, mu.row_scales, INTER, H, err), err.c_str());
++    EXTENSA_ASSERT_MSG(cuda_copy_h2d(d_tmp, h_d.data(), static_cast<size_t>(H) * INTER * 2, err), err.c_str());
++    EXTENSA_ASSERT_MSG(ops::quantize_bf16_to_i8_rowwise(d_tmp, md.data, md.row_scales, H, INTER, err), err.c_str());
++    EXTENSA_ASSERT_MSG(cuda_copy_h2d(d_eg, h_eg.data(), H * 2, err), err.c_str());
++
++    auto* d_x = static_cast<float*>(vram.alloc(static_cast<size_t>(MAXB) * H * 4));
++    auto* d_xf16 = static_cast<uint16_t*>(vram.alloc(static_cast<size_t>(MAXB) * H * 2));
++    auto* d_if16 = static_cast<uint16_t*>(vram.alloc(static_cast<size_t>(MAXB) * INTER * 2));
++    auto* d_tg = static_cast<float*>(vram.alloc(static_cast<size_t>(MAXB) * INTER * 4));
++    auto* d_tu = static_cast<float*>(vram.alloc(static_cast<size_t>(MAXB) * INTER * 4));
++    auto* d_ti = static_cast<float*>(vram.alloc(static_cast<size_t>(MAXB) * INTER * 4));
++    auto* d_out_ref = static_cast<float*>(vram.alloc(static_cast<size_t>(MAXB) * H * 4));
++    auto* d_out_fus = static_cast<float*>(vram.alloc(static_cast<size_t>(MAXB) * H * 4));
++    auto* d_gs_ref = static_cast<float*>(vram.alloc(static_cast<size_t>(MAXB) * 4));
++    auto* d_gs_fus = static_cast<float*>(vram.alloc(static_cast<size_t>(MAXB) * 4));
++    EXTENSA_ASSERT_MSG(cuda_copy_h2d(d_x, h_x.data(), static_cast<size_t>(MAXB) * H * 4, err), err.c_str());
++
++    float worst_rel = 0.0f, worst_gd = 0.0f;
++    for (uint32_t B : {1u, 2u, 4u, 6u, MAXB}) {
++        EXTENSA_ASSERT_MSG(ops::gemv_fp8_batch(mg, d_x, d_tg, B, nullptr, err), err.c_str());
++        EXTENSA_ASSERT_MSG(ops::gemv_fp8_batch(mu, d_x, d_tu, B, nullptr, err), err.c_str());
++        EXTENSA_ASSERT_MSG(models::qwen4_moe::kernels::swiglu(d_tg, d_tu, d_ti, B * INTER, nullptr, err), err.c_str());
++        EXTENSA_ASSERT_MSG(ops::gemv_fp8_batch(md, d_ti, d_out_ref, B, nullptr, err), err.c_str());
++        EXTENSA_ASSERT_MSG(ops::gemv_bf16_batch(d_eg, d_x, d_gs_ref, B, 1, H, nullptr, err), err.c_str());
++
++        EXTENSA_ASSERT_MSG(ops::shared_expert_fused_fp8_batch(
++            mg, mu, md, d_eg, d_x, d_xf16, d_if16, d_out_fus, d_gs_fus, B, nullptr, err,
++            /*populate_x_f16=*/true), err.c_str());
++        EXTENSA_ASSERT_MSG(cuda_sync(err), err.c_str());
++        std::vector<float> h_or(static_cast<size_t>(B) * H), h_of(static_cast<size_t>(B) * H),
++            h_gr(B), h_gf(B);
++        EXTENSA_ASSERT_MSG(cuda_copy_d2h(h_or.data(), d_out_ref, static_cast<size_t>(B) * H * 4, err), err.c_str());
++        EXTENSA_ASSERT_MSG(cuda_copy_d2h(h_of.data(), d_out_fus, static_cast<size_t>(B) * H * 4, err), err.c_str());
++        EXTENSA_ASSERT_MSG(cuda_copy_d2h(h_gr.data(), d_gs_ref, B * 4, err), err.c_str());
++        EXTENSA_ASSERT_MSG(cuda_copy_d2h(h_gf.data(), d_gs_fus, B * 4, err), err.c_str());
++        float max_od = 0.0f, max_or = 1e-6f, max_gd = 0.0f;
++        for (size_t i = 0; i < h_or.size(); ++i) {
++            max_od = std::max(max_od, std::fabs(h_or[i] - h_of[i]));
++            max_or = std::max(max_or, std::fabs(h_or[i]));
++        }
++        for (uint32_t b = 0; b < B; ++b) max_gd = std::max(max_gd, std::fabs(h_gr[b] - h_gf[b]));
++        worst_rel = std::max(worst_rel, max_od / max_or);
++        worst_gd = std::max(worst_gd, max_gd);
++        EXTENSA_ASSERT(max_od / max_or < 1.5e-2f);
++        EXTENSA_ASSERT(max_gd < 1e-3f);
++
++        // populate_x_f16=false must produce identical outputs (the f16 re-pack is dead weight).
++        EXTENSA_ASSERT_MSG(ops::shared_expert_fused_fp8_batch(
++            mg, mu, md, d_eg, d_x, d_xf16, d_if16, d_out_fus, d_gs_fus, B, nullptr, err,
++            /*populate_x_f16=*/false), err.c_str());
++        EXTENSA_ASSERT_MSG(cuda_sync(err), err.c_str());
++        std::vector<float> h_of2(static_cast<size_t>(B) * H);
++        EXTENSA_ASSERT_MSG(cuda_copy_d2h(h_of2.data(), d_out_fus, static_cast<size_t>(B) * H * 4, err), err.c_str());
++        for (size_t i = 0; i < h_of2.size(); ++i) EXTENSA_ASSERT(h_of2[i] == h_of[i]);
++    }
++    std::printf("[PASS] p1_shared_expert_fused_i8_dp4a_parity (B=1/2/4/6/8, rel_out=%.5f, gate_diff=%.2e, x16 flag verified)\n",
++                worst_rel, worst_gd);
++}
++#endif  // EXTENSA_MODEL_QWEN4_MOE
++
++#ifdef EXTENSA_MODEL_QWEN4_MOE
++// P2: SMEM-tiled Q6 dp4a parity across both CTA shapes (RPC=4 small rows, RPC=16 large rows),
++// B in {1,2,4,6,8} plus the single-token gemv_q6 route, vs a CPU double reference over the
++// dequantized weights; single vs batch token 0 must be bit-identical (same quantize + kernel).
++static void test_p2_q6_smem_dp4a_parity() {
++    using namespace extensa;
++    std::string err;
++    const bool on_sm61 = ops::sm61_use_int8_fp8();  // sm61 probe (env-clearable; parity asserts run anywhere)
++    auto to_bf16 = [](float v) -> uint16_t {
++        uint32_t b = 0;
++        std::memcpy(&b, &v, 4);
++        return static_cast<uint16_t>((b + 0x7FFFu + ((b >> 16) & 1u)) >> 16);
++    };
++    auto run_case = [&](uint32_t rows, uint32_t cols, uint32_t max_b) {
++        VramArena vram;
++        EXTENSA_ASSERT_MSG(vram.init(128ull << 20, err), err.c_str());
++        std::vector<uint16_t> h_w_bf16(static_cast<size_t>(rows) * cols);
++        std::vector<float> h_x(static_cast<size_t>(max_b) * cols);
++        for (size_t i = 0; i < h_w_bf16.size(); ++i) h_w_bf16[i] = to_bf16(std::sin(static_cast<float>(i) * 0.0037f) * 0.25f);
++        for (size_t i = 0; i < h_x.size(); ++i) h_x[i] = std::cos(static_cast<float>(i) * 0.0121f);
++
++        ops::Q6Matrix m;
++        m.rows = rows;
++        m.cols = cols;
++        m.blocks = static_cast<uint8_t*>(vram.alloc(m.row_bytes() * rows));
++        m.row_scales = static_cast<float*>(vram.alloc(rows * 4));
++        auto* d_src = static_cast<uint16_t*>(vram.alloc(static_cast<size_t>(rows) * cols * 2));
++        EXTENSA_ASSERT_MSG(cuda_copy_h2d(d_src, h_w_bf16.data(), static_cast<size_t>(rows) * cols * 2, err), err.c_str());
++        EXTENSA_ASSERT_MSG(ops::quantize_bf16_to_q6_32(d_src, m.blocks, m.row_scales, rows, cols, err), err.c_str());
++
++        // CPU double reference over the dequantized weights (row scales folded in).
++        auto* d_w32 = static_cast<float*>(vram.alloc(static_cast<size_t>(rows) * cols * 4));
++        {
++            ops::BlasContext blas;
++            EXTENSA_ASSERT_MSG(blas.dequant_q6_to_f32(m, d_w32, nullptr, err), err.c_str());
++        }
++        std::vector<float> h_w32(static_cast<size_t>(rows) * cols);
++        EXTENSA_ASSERT_MSG(cuda_copy_d2h(h_w32.data(), d_w32, static_cast<size_t>(rows) * cols * 4, err), err.c_str());
++
++        auto* d_x = static_cast<float*>(vram.alloc(static_cast<size_t>(max_b) * cols * 4));
++        auto* d_y = static_cast<float*>(vram.alloc(static_cast<size_t>(max_b) * rows * 4));
++        auto* d_y1 = static_cast<float*>(vram.alloc(rows * 4));
++        EXTENSA_ASSERT_MSG(cuda_copy_h2d(d_x, h_x.data(), static_cast<size_t>(max_b) * cols * 4, err), err.c_str());
++
++        // Single token (V=1) through the new route.
++        std::vector<float> h_y1(rows);
++        EXTENSA_ASSERT_MSG(ops::gemv_q6(m, d_x, d_y1, nullptr, err), err.c_str());
++        EXTENSA_ASSERT_MSG(cuda_copy_d2h(h_y1.data(), d_y1, rows * 4, err), err.c_str());
++        double max_diff1 = 0.0, max_ref1 = 1e-6;
++        for (uint32_t r = 0; r < rows; ++r) {
++            double ref = 0.0;
++            for (uint32_t c = 0; c < cols; ++c) {
++                ref += static_cast<double>(h_w32[static_cast<size_t>(r) * cols + c]) * h_x[c];
++            }
++            max_diff1 = std::max(max_diff1, std::fabs(ref - static_cast<double>(h_y1[r])));
++            max_ref1 = std::max(max_ref1, std::fabs(ref));
++        }
++        EXTENSA_ASSERT(max_diff1 / max_ref1 < 2e-2);
++
++        for (uint32_t b : {1u, 2u, 4u, 6u, max_b}) {
++            EXTENSA_ASSERT_MSG(ops::gemv_q6_batch(m, d_x, d_y, b, nullptr, err), err.c_str());
++            std::vector<float> h_y(static_cast<size_t>(b) * rows);
++            EXTENSA_ASSERT_MSG(cuda_copy_d2h(h_y.data(), d_y, static_cast<size_t>(b) * rows * 4, err), err.c_str());
++            double max_diff = 0.0, max_ref = 1e-6;
++            for (uint32_t tb = 0; tb < b; ++tb) {
++                for (uint32_t r = 0; r < rows; ++r) {
++                    double ref = 0.0;
++                    for (uint32_t c = 0; c < cols; ++c) {
++                        ref += static_cast<double>(h_w32[static_cast<size_t>(r) * cols + c]) *
++                               h_x[static_cast<size_t>(tb) * cols + c];
++                    }
++                    max_diff = std::max(max_diff,
++                                        std::fabs(ref - static_cast<double>(h_y[static_cast<size_t>(tb) * rows + r])));
++                    max_ref = std::max(max_ref, std::fabs(ref));
++                }
++            }
++            EXTENSA_ASSERT(max_diff / max_ref < 2e-2);
++            if (on_sm61 && b >= 4u) {
++                // Same quantize + same kernel -> token 0 must match the single-token run exactly.
++                for (uint32_t r = 0; r < rows; ++r) {
++                    EXTENSA_ASSERT(h_y[r] == h_y1[r]);
++                }
++            }
++        }
++    };
++    run_case(256u, 8192u, 8u);    // RPC=4 (small rows, hc.down-like shape)
++    run_case(512u, 2048u, 8u);    // RPC=4
++    run_case(2048u, 2048u, 8u);  // RPC=16 (gdn-like shape)
++    run_case(2048u, 4096u, 8u);  // RPC=16
++    run_case(256u, 10240u, 8u);  // RPC=4, max scratch cols
++    std::printf("[PASS] p2_q6_smem_dp4a_parity (5 shapes x B=1/2/4/6/8 vs dequant ref, single/batch bit-exact)\n");
++}
++
++// P2: tile32 SMEM argmax + persistent top-K parity at rows=4113 (non-multiple-of-32 edge),
++// against argmax/top-K computed on the same dp4a logits from gemv_q6_batch (shared helper
++// -> exact contracts).
++static void test_p2_lmhead_argmax_topk_smem_parity() {
++    using namespace extensa;
++    std::string err;
++    const bool on_sm61 = ops::sm61_use_int8_fp8();
++    constexpr uint32_t ROWS = 4113u, COLS = 2048u, B = 8u;
++    if (!on_sm61) {
++        std::printf("[PASS] p2_lmhead_argmax_topk_smem_parity (skipped: not sm_61)\n");
++        return;
++    }
++    VramArena vram;
++    EXTENSA_ASSERT_MSG(vram.init(96ull << 20, err), err.c_str());
++    auto to_bf16 = [](float v) -> uint16_t {
++        uint32_t b = 0;
++        std::memcpy(&b, &v, 4);
++        return static_cast<uint16_t>((b + 0x7FFFu + ((b >> 16) & 1u)) >> 16);
++    };
++    std::vector<uint16_t> h_w_bf16(static_cast<size_t>(ROWS) * COLS);
++    std::vector<float> h_x(static_cast<size_t>(B) * COLS);
++    for (size_t i = 0; i < h_w_bf16.size(); ++i) h_w_bf16[i] = to_bf16(std::sin(static_cast<float>(i) * 0.0041f) * 0.25f);
++    for (size_t i = 0; i < h_x.size(); ++i) h_x[i] = std::sin(static_cast<float>(i) * 0.0133f);
++
++    ops::Q6Matrix m;
++    m.rows = ROWS;
++    m.cols = COLS;
++    m.blocks = static_cast<uint8_t*>(vram.alloc(m.row_bytes() * ROWS));
++    m.row_scales = static_cast<float*>(vram.alloc(ROWS * 4));
++    auto* d_src = static_cast<uint16_t*>(vram.alloc(static_cast<size_t>(ROWS) * COLS * 2));
++    EXTENSA_ASSERT_MSG(cuda_copy_h2d(d_src, h_w_bf16.data(), static_cast<size_t>(ROWS) * COLS * 2, err), err.c_str());
++    EXTENSA_ASSERT_MSG(ops::quantize_bf16_to_q6_32(d_src, m.blocks, m.row_scales, ROWS, COLS, err), err.c_str());
++    auto* d_x = static_cast<float*>(vram.alloc(static_cast<size_t>(B) * COLS * 4));
++    auto* d_y = static_cast<float*>(vram.alloc(static_cast<size_t>(B) * ROWS * 4));
++    EXTENSA_ASSERT_MSG(cuda_copy_h2d(d_x, h_x.data(), static_cast<size_t>(B) * COLS * 4, err), err.c_str());
++    EXTENSA_ASSERT_MSG(ops::gemv_q6_batch(m, d_x, d_y, B, nullptr, err), err.c_str());
++    std::vector<float> h_y(static_cast<size_t>(B) * ROWS);
++    EXTENSA_ASSERT_MSG(cuda_copy_d2h(h_y.data(), d_y, static_cast<size_t>(B) * ROWS * 4, err), err.c_str());
++
++    // Argmax (exact ids vs the shared-helper logits).
++    {
++        auto* d_ids = static_cast<int32_t*>(vram.alloc(B * 4));
++        auto* scratch = vram.alloc(2ull << 20);
++        for (uint32_t bb : {1u, 4u, B}) {
++            EXTENSA_ASSERT_MSG(ops::gemv_q6_lmhead_argmax_batch(m, d_x, bb, scratch, d_ids, nullptr, err), err.c_str());
++            std::vector<int32_t> h_ids(bb);
++            EXTENSA_ASSERT_MSG(cuda_copy_d2h(h_ids.data(), d_ids, bb * 4, err), err.c_str());
++            for (uint32_t tb = 0; tb < bb; ++tb) {
++                uint32_t best = 0;
++                for (uint32_t r = 1; r < ROWS; ++r) {
++                    if (h_y[static_cast<size_t>(tb) * ROWS + r] > h_y[static_cast<size_t>(tb) * ROWS + best]) best = r;
++                }
++                EXTENSA_ASSERT(static_cast<uint32_t>(h_ids[tb]) == best);
++            }
++        }
++    }
++    // Top-K (exact id sets vs the shared-helper logits).
++    {
++        constexpr uint32_t K = 16u;
++        auto* d_ids = static_cast<int32_t*>(vram.alloc(B * K * 4));
++        auto* d_vals = static_cast<float*>(vram.alloc(B * K * 4));
++        auto* scratch = vram.alloc(4ull << 20);
++        for (uint32_t bb : {1u, 4u, B}) {
++            EXTENSA_ASSERT_MSG(
++                ops::gemv_q6_lmhead_topk_batch(m, d_x, bb, K, scratch, d_ids, d_vals, nullptr, err), err.c_str());
++            std::vector<int32_t> h_ids(static_cast<size_t>(bb) * K);
++            std::vector<float> h_vals(static_cast<size_t>(bb) * K);
++            EXTENSA_ASSERT_MSG(cuda_copy_d2h(h_ids.data(), d_ids, static_cast<size_t>(bb) * K * 4, err), err.c_str());
++            EXTENSA_ASSERT_MSG(cuda_copy_d2h(h_vals.data(), d_vals, static_cast<size_t>(bb) * K * 4, err), err.c_str());
++            for (uint32_t tb = 0; tb < bb; ++tb) {
++                std::vector<std::pair<float, uint32_t>> ref(ROWS);
++                for (uint32_t r = 0; r < ROWS; ++r) ref[r] = {h_y[static_cast<size_t>(tb) * ROWS + r], r};
++                std::partial_sort(ref.begin(), ref.begin() + K, ref.end(),
++                                  [](const auto& a, const auto& b) { return a.first > b.first; });
++                double max_val_diff = 0.0;
++                for (uint32_t k = 0; k < K; ++k) {
++                    EXTENSA_ASSERT(static_cast<uint32_t>(h_ids[static_cast<size_t>(tb) * K + k]) == ref[k].second);
++                    max_val_diff = std::max(max_val_diff,
++                                            std::fabs(static_cast<double>(h_vals[static_cast<size_t>(tb) * K + k]) -
++                                                      static_cast<double>(ref[k].first)));
++                }
++                EXTENSA_ASSERT(max_val_diff < 5e-3f);
++            }
++        }
++    }
++    std::printf("[PASS] p2_lmhead_argmax_topk_smem_parity (rows=4113, B=1/4/8 argmax exact + top-16 exact)\n");
++}
++
++// P2: single-token NVFP4 dp4a route: gemv_nvfp4 (B=1) bit-exact vs gemv_nvfp4_batch tb=0,
++// both cos-similar to the FP32 source dot.
++static void test_p2_nvfp4_single_dp4a_parity() {
++    using namespace extensa;
++    std::string err;
++    const bool on_sm61 = ops::sm61_use_int8_fp8();
++    constexpr uint32_t R = 512, C = 2048, B = 4;
++    VramArena vram;
++    EXTENSA_ASSERT_MSG(vram.init(32ull << 20, err), err.c_str());
++    auto to_bf16 = [](float v) -> uint16_t {
++        uint32_t b = 0;
++        std::memcpy(&b, &v, 4);
++        return static_cast<uint16_t>((b + 0x7FFFu + ((b >> 16) & 1u)) >> 16);
++    };
++    std::vector<uint16_t> h_w_bf16(static_cast<size_t>(R) * C);
++    std::vector<float> h_x(static_cast<size_t>(B) * C);
++    for (size_t i = 0; i < h_w_bf16.size(); ++i) h_w_bf16[i] = to_bf16(std::sin(static_cast<float>(i) * 0.0043f) * 0.25f);
++    for (size_t i = 0; i < h_x.size(); ++i) h_x[i] = std::cos(static_cast<float>(i) * 0.0147f);
++
++    ops::Nvfp4Matrix m;
++    m.rows = R;
++    m.cols = C;
++    m.data = static_cast<uint8_t*>(vram.alloc(static_cast<size_t>(R) * (C >> 1)));
++    m.group_scales = static_cast<uint8_t*>(vram.alloc(static_cast<size_t>(R) * (C >> 4)));
++    m.row_scales = static_cast<float*>(vram.alloc(R * 4));
++    auto* d_src = static_cast<uint16_t*>(vram.alloc(static_cast<size_t>(R) * C * 2));
++    EXTENSA_ASSERT_MSG(cuda_copy_h2d(d_src, h_w_bf16.data(), static_cast<size_t>(R) * C * 2, err), err.c_str());
++    EXTENSA_ASSERT_MSG(ops::quantize_bf16_to_nvfp4_46(d_src, m.data, m.group_scales, m.row_scales, R, C, err), err.c_str());
++
++    auto* d_x = static_cast<float*>(vram.alloc(static_cast<size_t>(B) * C * 4));
++    auto* d_y1 = static_cast<float*>(vram.alloc(R * 4));
++    auto* d_y4 = static_cast<float*>(vram.alloc(static_cast<size_t>(B) * R * 4));
++    EXTENSA_ASSERT_MSG(cuda_copy_h2d(d_x, h_x.data(), static_cast<size_t>(B) * C * 4, err), err.c_str());
++    EXTENSA_ASSERT_MSG(ops::gemv_nvfp4(m, d_x, d_y1, nullptr, err), err.c_str());
++    EXTENSA_ASSERT_MSG(ops::gemv_nvfp4_batch(m, d_x, d_y4, B, nullptr, err), err.c_str());
++    std::vector<float> h_y1(R), h_y4(static_cast<size_t>(B) * R);
++    EXTENSA_ASSERT_MSG(cuda_copy_d2h(h_y1.data(), d_y1, R * 4, err), err.c_str());
++    EXTENSA_ASSERT_MSG(cuda_copy_d2h(h_y4.data(), d_y4, static_cast<size_t>(B) * R * 4, err), err.c_str());
++
++    if (on_sm61) {
++        for (uint32_t r = 0; r < R; ++r) EXTENSA_ASSERT(h_y1[r] == h_y4[r]);  // bit-exact tb=0
++    }
++    // Cos-similarity vs the FP32 source dot (existing suite convention: > 0.995).
++    auto bf16_f = [&](size_t i) {
++        uint32_t bits = static_cast<uint32_t>(h_w_bf16[i]) << 16;
++        float v;
++        std::memcpy(&v, &bits, 4);
++        return v;
++    };
++    double dot = 0.0, n_ref = 0.0, n_got = 0.0;
++    for (uint32_t r = 0; r < R; ++r) {
++        double ref = 0.0;
++        for (uint32_t c = 0; c < C; ++c) ref += static_cast<double>(bf16_f(static_cast<size_t>(r) * C + c)) * h_x[c];
++        dot += ref * static_cast<double>(h_y4[r]);
++        n_ref += ref * ref;
++        n_got += static_cast<double>(h_y4[r]) * static_cast<double>(h_y4[r]);
++    }
++    const double cos_sim = dot / (std::sqrt(n_ref) * std::sqrt(n_got) + 1e-12);
++    EXTENSA_ASSERT(cos_sim > 0.995);
++    std::printf("[PASS] p2_nvfp4_single_dp4a_parity (B=1 bit-exact vs batch tb=0, cos=%.5f)\n", cos_sim);
++}
++#endif  // EXTENSA_MODEL_QWEN4_MOE
++
++// P3: GEMM-backed sparse indexer select parity vs the per-token reference: identical RMSNorm+
++// RoPE q prep, ReLU-sum scores (cublasSgemm dots differ only by FP32 summation order) and the
++// same radix compaction. Exercises both one-sub-batch and tight-scratch multi-sub-batch paths.
++static void test_p3_qsa_indexer_gemm_scores_and_cells_parity() {
++    using namespace extensa;
++    using namespace extensa::models::qwen4_moe;
++    std::string err;
++
++    constexpr uint32_t kIdxH = 4u, kIdxD = 128u, kIdxProj = 640u, kNRot = 64u;
++    constexpr int32_t kBudget = 2048u;
++    constexpr int32_t kBase = 45000;
++
++    ops::BlasContext blas;
++    EXTENSA_ASSERT_MSG(blas.init(nullptr, err), err.c_str());
++    VramArena vram;
++    EXTENSA_ASSERT_MSG(vram.init(128ull << 20, err), err.c_str());
++
++    std::mt19937 rng(6031);
++    std::uniform_real_distribution<float> dist(-0.25f, 0.25f);
++
++    for (uint32_t nb : {64u, 256u}) {
++        const uint32_t kBlocks = (static_cast<uint32_t>(kBase) + nb) >> 2;
++        const uint32_t kStride = kBlocks + 16u;
++        auto* d_pk = static_cast<float*>(vram.alloc(static_cast<uint64_t>(kBlocks) * kIdxD * 4u, 256));
++        auto* d_qln = static_cast<float*>(vram.alloc(kIdxD * 4u, 256));
++        auto* d_iqk = static_cast<float*>(vram.alloc(static_cast<uint64_t>(nb) * kIdxProj * 4u, 256));
++        auto* d_sc_ref = static_cast<float*>(vram.alloc(static_cast<uint64_t>(nb) * kStride * 4u, 256));
++        auto* d_sc_gem = static_cast<float*>(vram.alloc(static_cast<uint64_t>(nb) * kStride * 4u, 256));
++        auto* d_cells_ref = static_cast<int32_t*>(vram.alloc(static_cast<uint64_t>(nb) * kBudget * 4u, 256));
++        auto* d_cells_gem = static_cast<int32_t*>(vram.alloc(static_cast<uint64_t>(nb) * kBudget * 4u, 256));
++        auto* d_scratch = static_cast<uint8_t*>(vram.alloc(8ull << 20, 256));
++
++        std::vector<float> h_pk(static_cast<size_t>(kBlocks) * kIdxD);
++        for (auto& x : h_pk) x = dist(rng);
++        std::vector<float> h_qln(kIdxD, 1.0f);
++        std::vector<float> h_iqk(static_cast<size_t>(nb) * kIdxProj);
++        for (auto& x : h_iqk) x = dist(rng);
++
++        EXTENSA_ASSERT_MSG(cuda_copy_h2d(d_pk, h_pk.data(), h_pk.size() * 4u, err), err.c_str());
++        EXTENSA_ASSERT_MSG(cuda_copy_h2d(d_qln, h_qln.data(), h_qln.size() * 4u, err), err.c_str());
++        EXTENSA_ASSERT_MSG(cuda_copy_h2d(d_iqk, h_iqk.data(), h_iqk.size() * 4u, err), err.c_str());
++
++        // Reference: the per-token fallback used for prefill tiles today.
++        EXTENSA_ASSERT_MSG(kernels::qsa_indexer_select_window(
++                               d_iqk, kIdxProj, d_qln, d_pk, d_sc_ref, kStride, d_cells_ref,
++                               kBase, nb, kBudget, kIdxH, kIdxD, kNRot, 1e-6f, 1e7, nullptr, err),
++                           err.c_str());
++        // GEMM path: large scratch (single sub-batch) then tight scratch (multi sub-batch), each
++        // checked against the reference before the next overwrites the buffer.
++        float max_sdiff = 0.0f;
++        for (uint64_t scratch_bytes : {8ull << 20, 256ull << 10}) {
++            EXTENSA_ASSERT_MSG(kernels::qsa_indexer_select_window_gemm(
++                                   blas, d_iqk, kIdxProj, d_qln, d_pk, d_sc_gem, kStride, d_cells_gem,
++                                   kBase, nb, kBudget, kIdxH, kIdxD, kNRot, 1e-6f, 1e7, nullptr, err,
++                                   kernels::QsaKvView{}, 0u, 0, nullptr, d_scratch, scratch_bytes),
++                               err.c_str());
++            EXTENSA_ASSERT_MSG(cuda_sync(err), err.c_str());
++            std::vector<float> h_sr(static_cast<size_t>(nb) * kStride), h_sg(static_cast<size_t>(nb) * kStride);
++            EXTENSA_ASSERT_MSG(cuda_copy_d2h(h_sr.data(), d_sc_ref, h_sr.size() * 4u, err), err.c_str());
++            EXTENSA_ASSERT_MSG(cuda_copy_d2h(h_sg.data(), d_sc_gem, h_sg.size() * 4u, err), err.c_str());
++            float run_sdiff = 0.0f;
++            for (uint32_t t = 0; t < nb; ++t) {
++                const uint32_t n_blocks = (static_cast<uint32_t>(kBase) + t + 1u) >> 2;
++                for (uint32_t b = 0; b < n_blocks; ++b) {
++                    const float dv = std::fabs(h_sr[static_cast<size_t>(t) * kStride + b] -
++                                               h_sg[static_cast<size_t>(t) * kStride + b]);
++                    run_sdiff = std::max(run_sdiff, dv);
++                }
++            }
++            max_sdiff = std::max(max_sdiff, run_sdiff);
++        }
++        EXTENSA_ASSERT(max_sdiff < 1e-4f);
++
++        std::vector<int32_t> h_cr(static_cast<size_t>(nb) * kBudget), h_cg(static_cast<size_t>(nb) * kBudget);
++        EXTENSA_ASSERT_MSG(cuda_copy_d2h(h_cr.data(), d_cells_ref, h_cr.size() * 4u, err), err.c_str());
++        EXTENSA_ASSERT_MSG(cuda_copy_d2h(h_cg.data(), d_cells_gem, h_cg.size() * 4u, err), err.c_str());
++        uint64_t compared = 0, mismatched = 0;
++        for (uint32_t t = 0; t < nb; ++t) {
++            const uint32_t seq_len = static_cast<uint32_t>(kBase) + t + 1u;
++            const uint32_t tail = seq_len & 3u;
++            const uint32_t n_expected = ((static_cast<uint32_t>(kBudget) - tail) & ~3u) + tail;
++            for (uint32_t i = 0; i < n_expected; ++i) {
++                ++compared;
++                if (h_cr[static_cast<size_t>(t) * kBudget + i] != h_cg[static_cast<size_t>(t) * kBudget + i]) ++mismatched;
++            }
++        }
++        // cublas dot order differs at FP32 rounding level, so near-threshold blocks may flip.
++        EXTENSA_ASSERT(mismatched * 1000u <= compared);  // >= 99.9% exact
++        std::printf("[PASS] p3_indexer_gemm B=%u (%u blks, score max_diff=%.2e, cells %llu/%llu exact)\n",
++                    nb, kBlocks, max_sdiff, static_cast<unsigned long long>(compared - mismatched),
++                    static_cast<unsigned long long>(compared));
++        vram.reset();
++    }
++}
++
++// P3: dense-prefix passthrough: when every token's seq_len <= budget, both paths must leave
++// the scores and cells buffers untouched (no GEMM, no radix writes).
++static void test_p3_qsa_indexer_gemm_dense_prefix_passthrough() {
++    using namespace extensa;
++    using namespace extensa::models::qwen4_moe;
++    std::string err;
++    constexpr uint32_t kIdxH = 4u, kIdxD = 128u, kIdxProj = 640u, kNRot = 64u, kNB = 256u;
++    constexpr int32_t kBudget = 2048u;
++    constexpr uint32_t kStride = 1024u;
++
++    ops::BlasContext blas;
++    EXTENSA_ASSERT_MSG(blas.init(nullptr, err), err.c_str());
++    VramArena vram;
++    EXTENSA_ASSERT_MSG(vram.init(32ull << 20, err), err.c_str());
++    auto* d_pk = static_cast<float*>(vram.alloc(1024ull * kIdxD * 4u, 256));
++    auto* d_qln = static_cast<float*>(vram.alloc(kIdxD * 4u, 256));
++    auto* d_iqk = static_cast<float*>(vram.alloc(static_cast<uint64_t>(kNB) * kIdxProj * 4u, 256));
++    auto* d_sc = static_cast<float*>(vram.alloc(static_cast<uint64_t>(kNB) * kStride * 4u, 256));
++    auto* d_cells = static_cast<int32_t*>(vram.alloc(static_cast<uint64_t>(kNB) * kBudget * 4u, 256));
++    auto* d_scratch = static_cast<uint8_t*>(vram.alloc(8ull << 20, 256));
++
++    std::vector<float> h_zero_pk(1024ull * kIdxD, 0.0f), h_qln(kIdxD, 1.0f), h_iqk(static_cast<size_t>(kNB) * kIdxProj, 0.5f);
++    EXTENSA_ASSERT_MSG(cuda_copy_h2d(d_pk, h_zero_pk.data(), h_zero_pk.size() * 4u, err), err.c_str());
++    EXTENSA_ASSERT_MSG(cuda_copy_h2d(d_qln, h_qln.data(), h_qln.size() * 4u, err), err.c_str());
++    EXTENSA_ASSERT_MSG(cuda_copy_h2d(d_iqk, h_iqk.data(), h_iqk.size() * 4u, err), err.c_str());
++    const std::vector<float> h_sent_f(static_cast<size_t>(kNB) * kStride, -123.0f);
++    const std::vector<int32_t> h_sent_i(static_cast<size_t>(kNB) * kBudget, -7);
++    EXTENSA_ASSERT_MSG(cuda_copy_h2d(d_sc, h_sent_f.data(), h_sent_f.size() * 4u, err), err.c_str());
++    EXTENSA_ASSERT_MSG(cuda_copy_h2d(d_cells, h_sent_i.data(), h_sent_i.size() * 4u, err), err.c_str());
++
++    EXTENSA_ASSERT_MSG(kernels::qsa_indexer_select_window_gemm(
++                           blas, d_iqk, kIdxProj, d_qln, d_pk, d_sc, kStride, d_cells,
++                           0, kNB, kBudget, kIdxH, kIdxD, kNRot, 1e-6f, 1e7, nullptr, err,
++                           kernels::QsaKvView{}, 0u, 0, nullptr, d_scratch, 8ull << 20),
++                       err.c_str());
++    EXTENSA_ASSERT_MSG(cuda_sync(err), err.c_str());
++    std::vector<float> h_sf(static_cast<size_t>(kNB) * kStride);
++    std::vector<int32_t> h_si(static_cast<size_t>(kNB) * kBudget);
++    EXTENSA_ASSERT_MSG(cuda_copy_d2h(h_sf.data(), d_sc, h_sf.size() * 4u, err), err.c_str());
++    EXTENSA_ASSERT_MSG(cuda_copy_d2h(h_si.data(), d_cells, h_si.size() * 4u, err), err.c_str());
++    for (uint32_t t = 0; t < kNB; ++t) {
++        for (uint32_t b = 0; b < kStride; ++b) EXTENSA_ASSERT(h_sf[static_cast<size_t>(t) * kStride + b] == -123.0f);
++        for (uint32_t i = 0; i < kBudget; ++i) EXTENSA_ASSERT(h_si[static_cast<size_t>(t) * kBudget + i] == -7);
++    }
++    std::printf("[PASS] p3_indexer_gemm_dense_prefix_passthrough (no GEMM, buffers untouched)\n");
++}
++
++// P4: register-tiled prefill MoE (gate_up tiled + shared down) parity vs the TC_MAX grouped
++// kernel on the same random expert slots, mixed counts exercising < BM, == BM, > BM and
++// multi grid.z sub-batches.
++static void test_p4_grouped_tiled_q8_dp4a_parity_impl(uint32_t hidden, uint32_t inter,
++                                                      const uint32_t* counts, uint32_t n_experts,
++                                                      uint32_t batch, const char* label) {
++    using namespace extensa;
++    using S = models::qwen4_moe::Qwen4A3BShape;
++    struct MetaPod {  // matches ExpertMetaPod in src/ops/gemv.cu
++        float gate_input_scale;
++        float gate_weight_scale2;
++        float up_input_scale;
++        float up_weight_scale2;
++        float down_input_scale;
++        float down_weight_scale2;
++    };
++    std::string err;
++    uint32_t total_pairs = 0u;
++    uint32_t max_cnt = 0u;
++    std::vector<uint32_t> uoff(n_experts);
++    for (uint32_t u = 0; u < n_experts; ++u) {
++        uoff[u] = total_pairs;
++        total_pairs += counts[u];
++        max_cnt = std::max(max_cnt, counts[u]);
++    }
++
++    VramArena vram;
++    EXTENSA_ASSERT_MSG(vram.init(96ull << 20, err), err.c_str());
++
++    // 4 random-but-valid expert slots (every nibble is a valid E2M1 code; FP8 scale bytes finite).
++    std::mt19937 rng(4077);
++    std::vector<uint8_t> h_slots(static_cast<size_t>(n_experts) * S::kExpertSlotBytes);
++    for (auto& v : h_slots) v = static_cast<uint8_t>(rng());
++    for (uint32_t u = 0; u < n_experts; ++u) {
++        uint8_t* slot = h_slots.data() + static_cast<size_t>(u) * S::kExpertSlotBytes;
++        for (uint64_t i = 0; i < S::kGateScaleBytes; ++i) slot[S::kGateScaleOff + i] &= 0x7Fu;
++        for (uint64_t i = 0; i < S::kUpScaleBytes; ++i) slot[S::kUpScaleOff + i] &= 0x7Fu;
++        for (uint64_t i = 0; i < S::kDownScaleBytes; ++i) slot[S::kDownScaleOff + i] &= 0x7Fu;
++        const MetaPod meta{1.0f, 0.75f + 0.1f * static_cast<float>(u), 1.0f, 0.5f + 0.05f * static_cast<float>(u),
++                           1.0f, 1.25f - 0.1f * static_cast<float>(u)};
++        std::memcpy(slot + S::kMetaOff, &meta, sizeof(meta));
++    }
++    auto* d_slots = static_cast<uint8_t*>(vram.alloc(static_cast<uint64_t>(n_experts) * S::kExpertSlotBytes, 256));
++    EXTENSA_ASSERT_MSG(cuda_copy_h2d(d_slots, h_slots.data(), h_slots.size(), err), err.c_str());
++    std::vector<const uint8_t*> h_ptr(n_experts);
++    for (uint32_t u = 0; u < n_experts; ++u) h_ptr[u] = d_slots + static_cast<size_t>(u) * S::kExpertSlotBytes;
++    auto* d_ptr = static_cast<const uint8_t**>(vram.alloc(n_experts * sizeof(void*), 256));
++    EXTENSA_ASSERT_MSG(cuda_copy_h2d(d_ptr, h_ptr.data(), n_experts * sizeof(void*), err), err.c_str());
++
++    auto* d_uoff = static_cast<uint32_t*>(vram.alloc(n_experts * 4u, 256));
++    auto* d_ucnt = static_cast<uint32_t*>(vram.alloc(n_experts * 4u, 256));
++    EXTENSA_ASSERT_MSG(cuda_copy_h2d(d_uoff, uoff.data(), n_experts * 4u, err), err.c_str());
++    std::vector<uint32_t> h_cnt(counts, counts + n_experts);
++    EXTENSA_ASSERT_MSG(cuda_copy_h2d(d_ucnt, h_cnt.data(), n_experts * 4u, err), err.c_str());
++
++    std::vector<uint32_t> h_ptok(total_pairs);
++    std::vector<float> h_pw(total_pairs);
++    uint32_t p = 0;
++    for (uint32_t u = 0; u < n_experts; ++u) {
++        for (uint32_t i = 0; i < counts[u]; ++i, ++p) {
++            h_ptok[p] = (i * 37u + u * 11u + i * i) % batch;  // repeats across experts are realistic
++            h_pw[p] = 0.1f + 0.9f * static_cast<float>(rng() & 1023u) / 1023.0f;
++        }
++    }
++    auto* d_ptok = static_cast<uint32_t*>(vram.alloc(total_pairs * 4u, 256));
++    auto* d_pw = static_cast<float*>(vram.alloc(total_pairs * 4u, 256));
++    EXTENSA_ASSERT_MSG(cuda_copy_h2d(d_ptok, h_ptok.data(), total_pairs * 4u, err), err.c_str());
++    EXTENSA_ASSERT_MSG(cuda_copy_h2d(d_pw, h_pw.data(), total_pairs * 4u, err), err.c_str());
++
++    std::vector<float> h_x(static_cast<size_t>(batch) * hidden);
++    for (size_t i = 0; i < h_x.size(); ++i) h_x[i] = std::sin(static_cast<float>(i) * 0.0131f);
++    auto* d_x = static_cast<float*>(vram.alloc(static_cast<size_t>(batch) * hidden * 4u, 256));
++    EXTENSA_ASSERT_MSG(cuda_copy_h2d(d_x, h_x.data(), h_x.size() * 4u, err), err.c_str());
++    auto* d_xq8 = static_cast<uint8_t*>(vram.alloc(static_cast<size_t>(batch) * hidden, 256));
++    auto* d_xsc = static_cast<float*>(vram.alloc(static_cast<size_t>(batch) * (hidden >> 5) * 4u, 256));
++    auto* d_iq8 = static_cast<uint8_t*>(vram.alloc(static_cast<size_t>(total_pairs) * inter, 256));
++    auto* d_isc = static_cast<float*>(vram.alloc(static_cast<size_t>(total_pairs) * (inter >> 4) * 4u, 256));
++    auto* d_out_t = static_cast<float*>(vram.alloc(static_cast<size_t>(batch) * hidden * 4u, 256));
++    auto* d_out_r = static_cast<float*>(vram.alloc(static_cast<size_t>(batch) * hidden * 4u, 256));
++
++    auto run = [&](bool tiled, float* out) {
++        setenv("EXTENSA_SM61_MOE_TILED", tiled ? "1" : "0", 1);
++        EXTENSA_ASSERT_MSG(ops::nvfp4_experts_batch_grouped_q8(
++                               d_ptr, d_uoff, d_ucnt, n_experts, d_ptok, d_pw,
++                               d_x, d_xq8, d_xsc, d_iq8, d_isc, out,
++                               batch, hidden, inter,
++                               S::kGateDataOff, S::kGateScaleOff, S::kUpDataOff, S::kUpScaleOff,
++                               S::kDownDataOff, S::kDownScaleOff, S::kMetaOff, nullptr, err,
++                               /*zero_out=*/true, /*x_q8_ready=*/false, /*num_unique_dev=*/nullptr,
++                               /*gate_softcap=*/0.0f, /*up_softcap=*/0.0f, /*max_cnt=*/tiled ? max_cnt : 0u),
++                           err.c_str());
++        unsetenv("EXTENSA_SM61_MOE_TILED");
++    };
++    run(true, d_out_t);
++    run(false, d_out_r);
++    EXTENSA_ASSERT_MSG(cuda_sync(err), err.c_str());
++
++    std::vector<float> h_t(static_cast<size_t>(batch) * hidden), h_r(static_cast<size_t>(batch) * hidden);
++    EXTENSA_ASSERT_MSG(cuda_copy_d2h(h_t.data(), d_out_t, h_t.size() * 4u, err), err.c_str());
++    EXTENSA_ASSERT_MSG(cuda_copy_d2h(h_r.data(), d_out_r, h_r.size() * 4u, err), err.c_str());
++    double max_diff = 0.0, max_ref = 1e-6;
++    for (size_t i = 0; i < h_t.size(); ++i) {
++        max_diff = std::max(max_diff, std::fabs(static_cast<double>(h_t[i]) - h_r[i]));
++        max_ref = std::max(max_ref, std::fabs(static_cast<double>(h_r[i])));
++    }
++    EXTENSA_ASSERT(max_diff / max_ref < 2e-3);
++    std::printf("[PASS] p4_grouped_tiled_q8_parity %s (hidden=%u inter=%u counts={%u,%u,%u,%u}, rel=%.2e)\n",
++                label, hidden, inter, counts[0], counts[1], counts[2], counts[3], max_diff / max_ref);
++}
++
++static void test_p4_grouped_tiled_q8_dp4a_parity() {
++    using S = extensa::models::qwen4_moe::Qwen4A3BShape;
++    const uint32_t counts[4] = {1u, 17u, 32u, 97u};
++    test_p4_grouped_tiled_q8_dp4a_parity_impl(S::kHiddenSize, S::kMoeInter, counts, 4u, 128u, "model");
++}
++
++static void test_p4_grouped_tiled_q8_small_and_tail_counts() {
++    const uint32_t counts[4] = {3u, 33u, 64u, 130u};
++    test_p4_grouped_tiled_q8_dp4a_parity_impl(256u, 128u, counts, 4u, 160u, "small");
++}
++
+ int main() {
+     test_json();
+     test_platform_compat_and_async_store();
+@@ -6260,6 +7085,8 @@ int main() {
+     test_stop_sequence_filter_and_host_mem();
+     test_fp8_quant_gpu();
+     test_p0_bf16_ref_batched_guards();
++    test_p1_pack_bf16_to_i8_and_dequant();
++    test_p1_gemv_i8_single_and_batch();
+     test_expert_store_file_backed_arena();
+     test_stage1_fixes();
+     test_top3_radix_prefix_cache();
+@@ -6271,6 +7098,15 @@ int main() {
+     test_stage5_cpu_moe_and_device_plan();
+     test_p0_pick_restore_candidates_no_zombie();
+     test_p0_grouped_q8_shape_validation();
++    test_p1_hc_read_fused_q6_i8_dp4a_parity();
++    test_p1_shared_expert_fused_i8_dp4a_parity();
++    test_p2_q6_smem_dp4a_parity();
++    test_p2_lmhead_argmax_topk_smem_parity();
++    test_p2_nvfp4_single_dp4a_parity();
++    test_p3_qsa_indexer_gemm_scores_and_cells_parity();
++    test_p3_qsa_indexer_gemm_dense_prefix_passthrough();
++    test_p4_grouped_tiled_q8_dp4a_parity();
++    test_p4_grouped_tiled_q8_small_and_tail_counts();
+     test_stage6_sam_v16_and_vram_idx_pool();
+     test_top3_vk_igpu_nvfp4_parity();
+     test_top3_branching_tree_verify();

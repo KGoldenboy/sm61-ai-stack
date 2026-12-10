@@ -19,15 +19,16 @@ LUKS_MOUNT="${LUKS_MOUNT:-/mnt/backup}"
 
 # Registry: profile|model_file|default_ctx|draft_file|spec_type|spec_n_max|mmproj_file|lora_file|extra_flags|description
 PROFILES=(
-  "spark|Spark-X2.6-4B-abliterated-Q4_K_M.gguf|65536|Spark-X2.6-4B-DSpark.gguf|draft-dspark|7|||--reasoning-effort low|4.1B spark2_5 Q4_K_M + DSpark drafter (1M native, tool calls)"
+  "spark|Spark-X2.6-4B-abliterated-Q4_K_M.gguf|65536|Spark-X2.6-4B-DSpark.gguf|draft-dspark|3|||--reasoning-effort low --spec-draft-p-min 0.75|4.1B spark2_5 Q4_K_M + DSpark drafter n-max3 p-min0.75 (1M native, tool calls)"
   "minicpm5|MiniCPM5-2B-heretic-abliterated-Q6_K.gguf|32768|MiniCPM5-2B-DSpark-Q8_0.gguf|draft-dspark|7||||2.5B llama Q6_K + DSpark Q8_0 drafter (~100+ tok/s, ultra-low latency)"
   "lfm25|lfm25-8b-abliterated-Q4_K_M.gguf|131072|||||||8.3B/1.5B-active LFM2 MoE Q4_K_M (128K VRAM-resident, EN/FR)"
+  "aurum|Aurum-2B-Q8_0.gguf|65536|||||||2B Qwen3.5 Q8_0 (2.2 GiB, 98+ tok/s, KV q8_0 at 64K/128K)"
   "nemotron-bolt|Nemotron-3.5-Bolt-E4B-Heretic-UD-Q4_K_XL.gguf|32768|Nemotron-3.5-Bolt-E4B-DFlash-Q8_0.gguf|draft-dflash|3|||--chat-template-kwargs {\"conversational_mode\":true}|Gemma 4 E4B Heretic UD-Q4_K_XL + DFlash Q8_0 (FR/EN, tools, brief)"
   "ministral3|Ministral-3-8B-Uncensored.i1-Q4_K_M.gguf|16384|||||||8B Ministral 3 Uncensored i1-Q4_K_M (idiomatic FR/EN, zero CoT)"
   "aion|Aion-1.0-Instruct-2.3B-Uncensored-AD-Q6_K.gguf|32768|||||||2.3B Aion Uncensored AD-Q6_K (zero-think fast EN/FR, LUKS symlink)"
   "ornith|Ornith-1.5-9B-uncensored.i1-IQ4_XS.gguf|16384|Ornith-1.5-9B-DFlash-Q4_K_M.gguf|draft-dflash|||||9B Qwen3.5 IQ4_XS + DFlash Q4_K_M drafter (coding, agents, reasoning)"
   "ornith-vl|Ornith-1.5-9B-uncensored.i1-IQ4_XS.gguf|16384|Ornith-1.5-9B-DFlash-Q4_K_M.gguf|draft-dflash|3|Ornith-1.5-9B-uncensored.mmproj-Q8_0.gguf||-ctkd q4_0 -ctvd q4_0|9B Qwen3.5 IQ4_XS + DFlash Q4_K_M + mmproj Q8_0 (multimodal vision)"
-  "twil|TwIL-8B-Q4_K_M-verbose-heretic.gguf|16384||||||-ctk q4_0 -ctv q4_0|8.8B Granite 4.2 Heretic Q4_K_M (cyber, RE, STEM reasoning)"
+  "twil|TwIL-8B-Q4_K_M-verbose-heretic.gguf|16384||||||--spec-type ngram-mod --spec-ngram-mod-n-match 12 --spec-ngram-mod-n-min 8 --spec-ngram-mod-n-max 16|8.8B Granite 4.2 Heretic Q4_K_M + ngram-mod (cyber, RE, STEM reasoning; KV q8_0 global)"
   "twil-hermes|TwIL-8B-Q4_K_M-verbose-heretic.gguf|16384|||||TwIL-8B-harbor-hermes-lora-F16.gguf|-ctk q4_0 -ctv q4_0|8.8B Granite 4.2 Heretic Q4_K_M + Harbor Hermes LoRA"
   "voltron-1.1|Voltron-1.1-Mini-Uncensored-AD-Q6_K.gguf|32768|||||||2.0B LFM3 Voltron 1.1 Uncensored AD-Q6_K (AtomicChat, LUKS symlink)"
   "lfm3-atomic|LFM3-1.7B-Uncensored-AD-Q6_K.gguf|32768|||||||1.7B LFM3 Uncensored AD-Q6_K (AtomicChat, LUKS symlink)"
