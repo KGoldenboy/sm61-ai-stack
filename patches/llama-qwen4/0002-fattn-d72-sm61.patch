@@ -1,0 +1,813 @@
+diff --git a/ggml/src/ggml-cuda/fattn.cu b/ggml/src/ggml-cuda/fattn.cu
+index f19ed62..52359f0 100644
+--- a/ggml/src/ggml-cuda/fattn.cu
++++ b/ggml/src/ggml-cuda/fattn.cu
+@@ -1,5 +1,6 @@
+ #include "common.cuh"
+ #include "fattn-common.cuh"
++#include "fattn-d72-sm61.cuh"
+ #include "fattn-mma-f16.cuh"
+ #include "fattn-tile.cuh"
+ #include "fattn-vec.cuh"
+@@ -921,6 +922,9 @@ size_t ggml_cuda_flash_attn_ext_get_alloc_size(int device, const ggml_tensor * d
+ 
+ void ggml_cuda_flash_attn_ext(ggml_backend_cuda_context & ctx, ggml_tensor * dst) {
+     ggml_cuda_set_device(ctx.device);
++    if (ggml_fa_d72_sm61::try_launch(ctx, dst)) {
++        return;
++    }
+     switch (ggml_cuda_get_best_fattn_kernel(ggml_cuda_get_device(), dst)) {
+         case BEST_FATTN_KERNEL_NONE:
+             GGML_ABORT("fatal error");
+diff --git a/ggml/src/ggml-cuda/ggml-cuda.cu b/ggml/src/ggml-cuda/ggml-cuda.cu
+index fbac41f..9dcb6ae 100644
+--- a/ggml/src/ggml-cuda/ggml-cuda.cu
++++ b/ggml/src/ggml-cuda/ggml-cuda.cu
+@@ -79,6 +79,9 @@
+ #include <array>
+ #include <atomic>
+ #include <charconv>
++#include <cstdlib>
++#include <string>
++#include <unordered_map>
+ #include <cinttypes>
+ #include <condition_variable>
+ #include <cstddef>
+@@ -3280,6 +3283,29 @@ static void ggml_cuda_graph_launch_chunk(ggml_backend_cuda_context * cuda_ctx, g
+ }
+ #endif // USE_CUDA_GRAPH
+ 
++// Profilage op-par-op minimal, actif seulement si GGML_CUDA_OP_PROFILE est defini.
++// A utiliser avec GGML_CUDA_DISABLE_GRAPHS=1 pour que les evenements mesurent le calcul.
++struct ggml_cuda_op_prof_entry { int calls = 0; double ms = 0.0; };
++static bool ggml_cuda_op_prof_enabled() {
++    static const bool on = std::getenv("GGML_CUDA_OP_PROFILE") != nullptr;
++    return on;
++}
++static void ggml_cuda_op_prof_dump(const std::unordered_map<std::string, ggml_cuda_op_prof_entry> & prof, int n_nodes) {
++    std::vector<std::pair<std::string, ggml_cuda_op_prof_entry>> vec(prof.begin(), prof.end());
++    double tot = 0.0;
++    for (auto & p : vec) tot += p.second.ms;
++    if (tot <= 0.0) return;
++    std::sort(vec.begin(), vec.end(), [](auto & a, auto & b){ return a.second.ms > b.second.ms; });
++    fprintf(stderr, "\n=== GGML_CUDA_OP_PROFILE (n_nodes=%d, total=%.1f ms) ===\n", n_nodes, tot);
++    const size_t n = std::min<size_t>(15, vec.size());
++    for (size_t k = 0; k < n; ++k) {
++        fprintf(stderr, "  %-34s calls=%4d  %8.1f ms (%5.1f%%)\n",
++                vec[k].first.c_str(), vec[k].second.calls, vec[k].second.ms,
++                100.0 * vec[k].second.ms / tot);
++    }
++    fflush(stderr);
++}
++
+ static void ggml_cuda_graph_evaluate_and_capture(ggml_backend_cuda_context * cuda_ctx, ggml_cgraph * cgraph, const bool use_cuda_graph, const bool cuda_graph_update_required, const void * graph_key) {
+     bool graph_evaluated_or_captured = false;
+ 
+@@ -3385,6 +3411,14 @@ static void ggml_cuda_graph_evaluate_and_capture(ggml_backend_cuda_context * cud
+                 stream_ctx.concurrent_events.clear();
+             }
+ 
++            const bool do_prof = ggml_cuda_op_prof_enabled();
++            std::unordered_map<std::string, ggml_cuda_op_prof_entry> op_prof;
++            static cudaEvent_t prof_ev0 = nullptr, prof_ev1 = nullptr;
++            if (do_prof && !prof_ev0) {
++                cudaEventCreateWithFlags(&prof_ev0, cudaEventDefault);
++                cudaEventCreateWithFlags(&prof_ev1, cudaEventDefault);
++            }
++
+             for (int i = 0; i < cgraph->n_nodes; i++) {
+                 ggml_tensor * node = cgraph->nodes[i];
+ #ifdef USE_CUDA_GRAPH
+@@ -3465,16 +3499,31 @@ static void ggml_cuda_graph_evaluate_and_capture(ggml_backend_cuda_context * cud
+                 GGML_UNUSED(integrated);
+ #endif  // NDEBUG
+ 
++                if (do_prof) { cudaEventRecord(prof_ev0, cuda_ctx->stream()); }
+                 bool ok = ggml_cuda_compute_forward(*cuda_ctx, node);
+                 if (!ok) {
+                     GGML_LOG_ERROR("%s: op not supported %s (%s)\n", __func__, node->name, ggml_op_name(node->op));
+                 }
+                 GGML_ASSERT(ok);
++                if (do_prof) {
++                    cudaEventRecord(prof_ev1, cuda_ctx->stream());
++                    cudaEventSynchronize(prof_ev1);
++                    float dt = 0.0f;
++                    cudaEventElapsedTime(&dt, prof_ev0, prof_ev1);
++                    std::string key = std::string(ggml_op_name(node->op)) + ":" +
++                        (node->src[0] ? ggml_type_name(node->src[0]->type) : "none");
++                    auto & e = op_prof[key];
++                    e.calls++;
++                    e.ms += dt;
++                }
+ 
+                 if (!is_concurrent_event_active) {
+                     try_launch_concurrent_event(node);
+                }
+             }
++            if (do_prof && op_prof.size() > 0) {
++                ggml_cuda_op_prof_dump(op_prof, cgraph->n_nodes);
++            }
+         }
+ 
+ #ifdef USE_CUDA_GRAPH
+diff --git a/ggml/src/ggml-cuda/fattn-d72-sm61.cuh b/ggml/src/ggml-cuda/fattn-d72-sm61.cuh
+new file mode 100644
+index 0000000..89401bd
+--- /dev/null
++++ b/ggml/src/ggml-cuda/fattn-d72-sm61.cuh
+@@ -0,0 +1,695 @@
++#pragma once
++
++#include "common.cuh"
++
++#include <cuda_fp16.h>
++#include <cmath>
++#include <cstdint>
++#include <cstdio>
++#include <cstdlib>
++#include <cstring>
++
++// ============================================================================
++// Dedicated Pascal (sm_61) FlashAttention kernel for DKQ = 72, DV = 72
++// Tailored for ViT bidirectional / masked attention (e.g., PaddleOCR-VL-1.8).
++//
++// Geometry:
++//   - BQ = 64 query rows per CTA, BK = 32 KV columns per tile, 128 threads (4 warps)
++//   - Mode USE_DP4A_KQ = true:
++//       * Q and K quantized on-the-fly in 2 sub-blocks of 36 elements (9 int8x4 each),
++//         with 1 FP32 scale per 36 elements (~Q8_0 granularity).
++//       * K*Q computed with 4x4 register tiling via __dp4a (18 dp4a / dot product).
++//       * Online softmax (exact expf) + P*V computed in pure FP32 with 4x9 register tiling.
++//       * Shared memory: 23,424 bytes -> 4 blocks/SM on sm_61 (0 register spill target).
++//   - Mode USE_DP4A_KQ = false:
++//       * Exact FP32 K*Q (4x4 register tiling) + exact FP32 online softmax + P*V (4x9).
++//       * Used both as a bit-accurate validation control and a 0-quant-loss fallback.
++// ============================================================================
++
++namespace ggml_fa_d72_sm61 {
++
++static constexpr int D         = 72;
++static constexpr int HALF_D    = 36;
++static constexpr int D_I4      = 18; // 72 / 4
++static constexpr int HALF_D_I4 = 9;  // 36 / 4
++static constexpr int BQ        = 64;
++static constexpr int BK        = 32;
++static constexpr int NTHREADS  = 128;
++
++static constexpr int STRIDE_I4 = 19; // odd -> bank-conflict-free for int32
++static constexpr int STRIDE_P  = 33; // odd -> bank-conflict-free for float
++static constexpr int STRIDE_V  = 73; // odd -> bank-conflict-free for float
++
++template <bool USE_DP4A_KQ>
++struct SmemLayout;
++
++template <>
++struct SmemLayout<true> {
++    int32_t Q_i4[BQ][STRIDE_I4];     // 4,864 B
++    float   Q_sc[BQ][2];             //   512 B (pre-multiplied by kq_scale)
++    float   P[BQ][STRIDE_P];         // 8,448 B
++    float   m[BQ];                   //   256 B
++    float   l[BQ];                   //   256 B
++    float   rescale[BQ];             //   256 B
++    union {
++        struct {
++            int32_t i4[BK][STRIDE_I4]; // 2,432 B
++            float   sc[BK][2];         //   256 B
++        } K;
++        float V_f32[BK][STRIDE_V];     // 9,344 B
++    } kv;
++}; // Total = 23,936 B (<= 24 KB -> 4 blocks/SM on 96 KB sm_61)
++
++template <>
++struct SmemLayout<false> {
++    float Q_f32[BQ][STRIDE_V];       // 18,688 B
++    float P[BQ][STRIDE_P];           //  8,448 B
++    float m[BQ];                     //    256 B
++    float l[BQ];                     //    256 B
++    float rescale[BQ];               //    256 B
++    union {
++        float K_f32[BK][STRIDE_V];   //  9,344 B
++        float V_f32[BK][STRIDE_V];   //  9,344 B
++    } kv;
++}; // Total = 37,248 B (<= 48 KB -> 2 blocks/SM on 96 KB sm_61)
++
++static __device__ __forceinline__ int dp4a_i8(int a, int b, int c) {
++#if defined(__CUDA_ARCH__) && __CUDA_ARCH__ >= 610
++    return __dp4a(a, b, c);
++#else
++    const int8_t * pa = reinterpret_cast<const int8_t *>(&a);
++    const int8_t * pb = reinterpret_cast<const int8_t *>(&b);
++    return c + int(pa[0]) * int(pb[0]) + int(pa[1]) * int(pb[1])
++             + int(pa[2]) * int(pb[2]) + int(pa[3]) * int(pb[3]);
++#endif
++}
++
++static __device__ __forceinline__ int quant_pack_i8x4(
++        float x0, float x1, float x2, float x3, float inv_s) {
++    const int q0 = __float2int_rn(fminf(fmaxf(x0 * inv_s, -127.0f), 127.0f));
++    const int q1 = __float2int_rn(fminf(fmaxf(x1 * inv_s, -127.0f), 127.0f));
++    const int q2 = __float2int_rn(fminf(fmaxf(x2 * inv_s, -127.0f), 127.0f));
++    const int q3 = __float2int_rn(fminf(fmaxf(x3 * inv_s, -127.0f), 127.0f));
++    return (q0 & 0xFF) | ((q1 & 0xFF) << 8) | ((q2 & 0xFF) << 16) | ((q3 & 0xFF) << 24);
++}
++
++// Phase 0 helpers: load Q [BQ x 72] into smem
++static __device__ __forceinline__ void load_q_dp4a(
++        SmemLayout<true> & smem,
++        const char * __restrict__ Q_head,
++        int64_t q_nb1, int N_q, int qb, float kq_scale, int tid) {
++    // 128 threads = 64 rows * 2 halves (each thread owns 1 full 36-element half)
++    const int qr      = tid >> 1; // 0..63
++    const int half_id = tid & 1;  // 0 or 1
++    const int q_glob  = qb * BQ + qr;
++
++    float buf[HALF_D];
++    float amax = 0.0f;
++
++    if (q_glob < N_q) {
++        const float * q_row = reinterpret_cast<const float *>(Q_head + int64_t(q_glob) * q_nb1)
++                            + half_id * HALF_D;
++        #pragma unroll
++        for (int i = 0; i < HALF_D; ++i) {
++            const float v = q_row[i];
++            buf[i] = v;
++            amax = fmaxf(amax, fabsf(v));
++        }
++    } else {
++        #pragma unroll
++        for (int i = 0; i < HALF_D; ++i) {
++            buf[i] = 0.0f;
++        }
++    }
++
++    const float inv_s = (amax > 0.0f) ? (127.0f / amax) : 0.0f;
++    smem.Q_sc[qr][half_id] = (amax * (1.0f / 127.0f)) * kq_scale;
++
++    const int k_base = half_id * HALF_D_I4;
++    #pragma unroll
++    for (int k = 0; k < HALF_D_I4; ++k) {
++        smem.Q_i4[qr][k_base + k] = quant_pack_i8x4(
++            buf[4 * k + 0], buf[4 * k + 1], buf[4 * k + 2], buf[4 * k + 3], inv_s);
++    }
++
++    if (half_id == 0) {
++        smem.m[qr] = -INFINITY;
++        smem.l[qr] = 0.0f;
++    }
++}
++
++static __device__ __forceinline__ void load_q_fp32(
++        SmemLayout<false> & smem,
++        const char * __restrict__ Q_head,
++        int64_t q_nb1, int N_q, int qb, int tid) {
++    // 64 * 72 = 4608 floats -> 36 floats per thread
++    for (int idx = tid; idx < BQ * D; idx += NTHREADS) {
++        const int qr     = idx / D;
++        const int d      = idx - qr * D;
++        const int q_glob = qb * BQ + qr;
++        float val = 0.0f;
++        if (q_glob < N_q) {
++            val = reinterpret_cast<const float *>(Q_head + int64_t(q_glob) * q_nb1)[d];
++        }
++        smem.Q_f32[qr][d] = val;
++    }
++    if (tid < BQ) {
++        smem.m[tid] = -INFINITY;
++        smem.l[tid] = 0.0f;
++    }
++}
++
++// Phase 1 helpers: load K [BK x 72] into smem
++static __device__ __forceinline__ void load_k_dp4a(
++        SmemLayout<true> & smem,
++        const char * __restrict__ K_head,
++        int64_t k_nb1, int N_kv, int kv_tile, int tid) {
++    // 128 threads = 32 rows * 2 halves * 2 threads/half
++    const int kr      = tid >> 2;      // 0..31
++    const int half_id = (tid >> 1) & 1; // 0 or 1
++    const int sub     = tid & 1;       // 0 handles k=0,2,4,6,8 ; 1 handles k=1,3,5,7
++    const int k_glob  = kv_tile + kr;
++
++    float vbuf[5][4];
++    float amax = 0.0f;
++    const int n_iters = (sub == 0) ? 5 : 4;
++
++    if (k_glob < N_kv) {
++        const half2 * k_h2 = reinterpret_cast<const half2 *>(K_head + int64_t(k_glob) * k_nb1)
++                           + half_id * (HALF_D / 2);
++        #pragma unroll
++        for (int it = 0; it < 5; ++it) {
++            if (it < n_iters) {
++                const int k  = sub + 2 * it; // in 0..8
++                const float2 f0 = __half22float2(k_h2[2 * k + 0]);
++                const float2 f1 = __half22float2(k_h2[2 * k + 1]);
++                vbuf[it][0] = f0.x;
++                vbuf[it][1] = f0.y;
++                vbuf[it][2] = f1.x;
++                vbuf[it][3] = f1.y;
++                amax = fmaxf(amax, fmaxf(fmaxf(fabsf(f0.x), fabsf(f0.y)),
++                                         fmaxf(fabsf(f1.x), fabsf(f1.y))));
++            }
++        }
++    } else {
++        #pragma unroll
++        for (int it = 0; it < 5; ++it) {
++            vbuf[it][0] = 0.0f;
++            vbuf[it][1] = 0.0f;
++            vbuf[it][2] = 0.0f;
++            vbuf[it][3] = 0.0f;
++        }
++    }
++
++    // Reduce absmax between the pair (sub=0, sub=1) in the same warp
++    amax = fmaxf(amax, __shfl_xor_sync(0xffffffff, amax, 1));
++
++    const float inv_s = (amax > 0.0f) ? (127.0f / amax) : 0.0f;
++    if (sub == 0) {
++        smem.kv.K.sc[kr][half_id] = amax * (1.0f / 127.0f);
++    }
++
++    const int k_base = half_id * HALF_D_I4;
++    #pragma unroll
++    for (int it = 0; it < 5; ++it) {
++        if (it < n_iters) {
++            const int k = sub + 2 * it;
++            smem.kv.K.i4[kr][k_base + k] = quant_pack_i8x4(
++                vbuf[it][0], vbuf[it][1], vbuf[it][2], vbuf[it][3], inv_s);
++        }
++    }
++}
++
++static __device__ __forceinline__ void load_kv_f32_tile(
++        float dst_f32[BK][STRIDE_V],
++        const char * __restrict__ src_head,
++        int64_t src_nb1, int N_kv, int kv_tile, int tid) {
++    // 32 * 36 = 1152 half2s -> exact 9 half2s per thread
++    #pragma unroll
++    for (int it = 0; it < 9; ++it) {
++        const int idx   = tid + it * NTHREADS; // 0..1151
++        const int row   = idx / 36;            // 0..31
++        const int colh2 = idx - row * 36;      // 0..35
++        const int glob  = kv_tile + row;
++        float2 f = make_float2(0.0f, 0.0f);
++        if (glob < N_kv) {
++            const half2 h = reinterpret_cast<const half2 *>(src_head + int64_t(glob) * src_nb1)[colh2];
++            f = __half22float2(h);
++        }
++        dst_f32[row][2 * colh2 + 0] = f.x;
++        dst_f32[row][2 * colh2 + 1] = f.y;
++    }
++}
++
++// Phase 2 helpers: compute S = K * Q [BQ x BK] into smem.P
++static __device__ __forceinline__ void compute_kq_dp4a(
++        SmemLayout<true> & smem,
++        const char * __restrict__ mask_head,
++        int64_t mask_nb1, int N_q, int N_kv, int qb, int kv_tile, int tid) {
++    // 16 x 8 thread grid: each thread computes a 4 (Q) x 4 (K) tile
++    // kc = tc, tc+8, tc+16, tc+24 -> stride 1 across lanes 0..7 (bank-conflict-free)
++    const int tr  = tid >> 3; // 0..15
++    const int tc  = tid & 7;  // 0..7
++    const int qr0 = tr * 4;
++
++    int acc0[4][4] = {{0}};
++    #pragma unroll
++    for (int k = 0; k < HALF_D_I4; ++k) {
++        const int q0 = smem.Q_i4[qr0 + 0][k];
++        const int q1 = smem.Q_i4[qr0 + 1][k];
++        const int q2 = smem.Q_i4[qr0 + 2][k];
++        const int q3 = smem.Q_i4[qr0 + 3][k];
++
++        const int k0 = smem.kv.K.i4[tc +  0][k];
++        const int k1 = smem.kv.K.i4[tc +  8][k];
++        const int k2 = smem.kv.K.i4[tc + 16][k];
++        const int k3 = smem.kv.K.i4[tc + 24][k];
++
++        acc0[0][0] = dp4a_i8(q0, k0, acc0[0][0]); acc0[0][1] = dp4a_i8(q0, k1, acc0[0][1]);
++        acc0[0][2] = dp4a_i8(q0, k2, acc0[0][2]); acc0[0][3] = dp4a_i8(q0, k3, acc0[0][3]);
++
++        acc0[1][0] = dp4a_i8(q1, k0, acc0[1][0]); acc0[1][1] = dp4a_i8(q1, k1, acc0[1][1]);
++        acc0[1][2] = dp4a_i8(q1, k2, acc0[1][2]); acc0[1][3] = dp4a_i8(q1, k3, acc0[1][3]);
++
++        acc0[2][0] = dp4a_i8(q2, k0, acc0[2][0]); acc0[2][1] = dp4a_i8(q2, k1, acc0[2][1]);
++        acc0[2][2] = dp4a_i8(q2, k2, acc0[2][2]); acc0[2][3] = dp4a_i8(q2, k3, acc0[2][3]);
++
++        acc0[3][0] = dp4a_i8(q3, k0, acc0[3][0]); acc0[3][1] = dp4a_i8(q3, k1, acc0[3][1]);
++        acc0[3][2] = dp4a_i8(q3, k2, acc0[3][2]); acc0[3][3] = dp4a_i8(q3, k3, acc0[3][3]);
++    }
++
++    int acc1[4][4] = {{0}};
++    #pragma unroll
++    for (int k = HALF_D_I4; k < D_I4; ++k) {
++        const int q0 = smem.Q_i4[qr0 + 0][k];
++        const int q1 = smem.Q_i4[qr0 + 1][k];
++        const int q2 = smem.Q_i4[qr0 + 2][k];
++        const int q3 = smem.Q_i4[qr0 + 3][k];
++
++        const int k0 = smem.kv.K.i4[tc +  0][k];
++        const int k1 = smem.kv.K.i4[tc +  8][k];
++        const int k2 = smem.kv.K.i4[tc + 16][k];
++        const int k3 = smem.kv.K.i4[tc + 24][k];
++
++        acc1[0][0] = dp4a_i8(q0, k0, acc1[0][0]); acc1[0][1] = dp4a_i8(q0, k1, acc1[0][1]);
++        acc1[0][2] = dp4a_i8(q0, k2, acc1[0][2]); acc1[0][3] = dp4a_i8(q0, k3, acc1[0][3]);
++
++        acc1[1][0] = dp4a_i8(q1, k0, acc1[1][0]); acc1[1][1] = dp4a_i8(q1, k1, acc1[1][1]);
++        acc1[1][2] = dp4a_i8(q1, k2, acc1[1][2]); acc1[1][3] = dp4a_i8(q1, k3, acc1[1][3]);
++
++        acc1[2][0] = dp4a_i8(q2, k0, acc1[2][0]); acc1[2][1] = dp4a_i8(q2, k1, acc1[2][1]);
++        acc1[2][2] = dp4a_i8(q2, k2, acc1[2][2]); acc1[2][3] = dp4a_i8(q2, k3, acc1[2][3]);
++
++        acc1[3][0] = dp4a_i8(q3, k0, acc1[3][0]); acc1[3][1] = dp4a_i8(q3, k1, acc1[3][1]);
++        acc1[3][2] = dp4a_i8(q3, k2, acc1[3][2]); acc1[3][3] = dp4a_i8(q3, k3, acc1[3][3]);
++    }
++
++    float ks0[4], ks1[4];
++    #pragma unroll
++    for (int c = 0; c < 4; ++c) {
++        const int kc = tc + c * 8;
++        ks0[c] = smem.kv.K.sc[kc][0];
++        ks1[c] = smem.kv.K.sc[kc][1];
++    }
++
++    #pragma unroll
++    for (int r = 0; r < 4; ++r) {
++        const int qr     = qr0 + r;
++        const int q_glob = qb * BQ + qr;
++        const float qs0  = smem.Q_sc[qr][0];
++        const float qs1  = smem.Q_sc[qr][1];
++        const half * mask_row = (mask_head != nullptr && q_glob < N_q)
++            ? reinterpret_cast<const half *>(mask_head + int64_t(q_glob) * mask_nb1)
++            : nullptr;
++
++        #pragma unroll
++        for (int c = 0; c < 4; ++c) {
++            const int kc     = tc + c * 8;
++            const int k_glob = kv_tile + kc;
++            float score = -INFINITY;
++            if (k_glob < N_kv) {
++                score = float(acc0[r][c]) * (qs0 * ks0[c])
++                      + float(acc1[r][c]) * (qs1 * ks1[c]);
++                if (mask_row != nullptr) {
++                    score += __half2float(mask_row[k_glob]);
++                }
++            }
++            smem.P[qr][kc] = score;
++        }
++    }
++}
++
++static __device__ __forceinline__ void compute_kq_fp32(
++        SmemLayout<false> & smem,
++        const char * __restrict__ mask_head,
++        int64_t mask_nb1, int N_q, int N_kv, int qb, int kv_tile, float kq_scale, int tid) {
++    const int tr  = tid >> 3; // 0..15
++    const int tc  = tid & 7;  // 0..7
++    const int qr0 = tr * 4;
++
++    float acc[4][4] = {{0.0f}};
++    #pragma unroll 4
++    for (int d = 0; d < D; ++d) {
++        const float q0 = smem.Q_f32[qr0 + 0][d];
++        const float q1 = smem.Q_f32[qr0 + 1][d];
++        const float q2 = smem.Q_f32[qr0 + 2][d];
++        const float q3 = smem.Q_f32[qr0 + 3][d];
++
++        const float k0 = smem.kv.K_f32[tc +  0][d];
++        const float k1 = smem.kv.K_f32[tc +  8][d];
++        const float k2 = smem.kv.K_f32[tc + 16][d];
++        const float k3 = smem.kv.K_f32[tc + 24][d];
++
++        acc[0][0] = fmaf(q0, k0, acc[0][0]); acc[0][1] = fmaf(q0, k1, acc[0][1]);
++        acc[0][2] = fmaf(q0, k2, acc[0][2]); acc[0][3] = fmaf(q0, k3, acc[0][3]);
++
++        acc[1][0] = fmaf(q1, k0, acc[1][0]); acc[1][1] = fmaf(q1, k1, acc[1][1]);
++        acc[1][2] = fmaf(q1, k2, acc[1][2]); acc[1][3] = fmaf(q1, k3, acc[1][3]);
++
++        acc[2][0] = fmaf(q2, k0, acc[2][0]); acc[2][1] = fmaf(q2, k1, acc[2][1]);
++        acc[2][2] = fmaf(q2, k2, acc[2][2]); acc[2][3] = fmaf(q2, k3, acc[2][3]);
++
++        acc[3][0] = fmaf(q3, k0, acc[3][0]); acc[3][1] = fmaf(q3, k1, acc[3][1]);
++        acc[3][2] = fmaf(q3, k2, acc[3][2]); acc[3][3] = fmaf(q3, k3, acc[3][3]);
++    }
++
++    #pragma unroll
++    for (int r = 0; r < 4; ++r) {
++        const int qr     = qr0 + r;
++        const int q_glob = qb * BQ + qr;
++        const half * mask_row = (mask_head != nullptr && q_glob < N_q)
++            ? reinterpret_cast<const half *>(mask_head + int64_t(q_glob) * mask_nb1)
++            : nullptr;
++
++        #pragma unroll
++        for (int c = 0; c < 4; ++c) {
++            const int kc     = tc + c * 8;
++            const int k_glob = kv_tile + kc;
++            float score = -INFINITY;
++            if (k_glob < N_kv) {
++                score = acc[r][c] * kq_scale;
++                if (mask_row != nullptr) {
++                    score += __half2float(mask_row[k_glob]);
++                }
++            }
++            smem.P[qr][kc] = score;
++        }
++    }
++}
++
++template <bool USE_DP4A_KQ>
++__launch_bounds__(NTHREADS, USE_DP4A_KQ ? 4 : 2)
++static __global__ void flash_attn_d72_sm61_kernel(
++        const char * __restrict__ Q,
++        const char * __restrict__ K,
++        const char * __restrict__ V,
++        const char * __restrict__ mask,
++        char       * __restrict__ dst,
++        int N_q, int N_kv, int gqa_ratio,
++        int64_t q_nb1,    int64_t q_nb2,    int64_t q_nb3,
++        int64_t k_nb1,    int64_t k_nb2,    int64_t k_nb3,
++        int64_t v_nb1,    int64_t v_nb2,    int64_t v_nb3,
++        int64_t mask_nb1, int64_t mask_nb2, int64_t mask_nb3,
++        int mask_ne2,     int mask_ne3,
++        int64_t dst_nb1,  int64_t dst_nb2,  int64_t dst_nb3,
++        float kq_scale) {
++
++    __shared__ SmemLayout<USE_DP4A_KQ> smem;
++
++    const int tid = threadIdx.x;
++    const int qb  = blockIdx.x;
++    const int hq  = blockIdx.y;
++    const int b   = blockIdx.z;
++    const int hkv = hq / gqa_ratio;
++
++    const char * Q_head = Q + int64_t(b) * q_nb3 + int64_t(hq)  * q_nb2;
++    const char * K_head = K + int64_t(b) * k_nb3 + int64_t(hkv) * k_nb2;
++    const char * V_head = V + int64_t(b) * v_nb3 + int64_t(hkv) * v_nb2;
++    const char * mask_head = (mask != nullptr)
++        ? (mask + int64_t(b % mask_ne3) * mask_nb3 + int64_t(hq % mask_ne2) * mask_nb2)
++        : nullptr;
++
++    // Output accumulator: 16 (Q-row groups of 4) x 8 (D-col lanes, 9 cols each) = 36 floats/thread
++    const int pr = tid >> 3; // 0..15
++    const int pd = tid & 7;  // 0..7
++    float O[4][9];
++    #pragma unroll
++    for (int r = 0; r < 4; ++r) {
++        #pragma unroll
++        for (int j = 0; j < 9; ++j) {
++            O[r][j] = 0.0f;
++        }
++    }
++
++    // Phase 0: Load (and quantize if dp4a) Q tile [64 x 72] once per CTA
++    if constexpr (USE_DP4A_KQ) {
++        load_q_dp4a(smem, Q_head, q_nb1, N_q, qb, kq_scale, tid);
++    } else {
++        load_q_fp32(smem, Q_head, q_nb1, N_q, qb, tid);
++    }
++    __syncthreads();
++
++    // Main loop over KV tiles of width BK = 32
++    for (int kv_tile = 0; kv_tile < N_kv; kv_tile += BK) {
++        // Phase 1: Load K tile into smem
++        if constexpr (USE_DP4A_KQ) {
++            load_k_dp4a(smem, K_head, k_nb1, N_kv, kv_tile, tid);
++        } else {
++            load_kv_f32_tile(smem.kv.K_f32, K_head, k_nb1, N_kv, kv_tile, tid);
++        }
++        __syncthreads();
++
++        // Phase 2: Compute S = K * Q [64 x 32] into smem.P
++        if constexpr (USE_DP4A_KQ) {
++            compute_kq_dp4a(smem, mask_head, mask_nb1, N_q, N_kv, qb, kv_tile, tid);
++        } else {
++            compute_kq_fp32(smem, mask_head, mask_nb1, N_q, N_kv, qb, kv_tile, kq_scale, tid);
++        }
++        __syncthreads();
++
++        // Phase 3a: Online softmax in-place on smem.P (2 threads per row, 16 cols each)
++        // Re-reads smem.P instead of holding 16 extra floats in registers -> keeps reg count <= 64
++        {
++            const int sr   = tid >> 1; // 0..63
++            const int st   = tid & 1;  // 0 or 1
++            const int c0   = st * 16;
++
++            float tmax = -INFINITY;
++            #pragma unroll
++            for (int c = 0; c < 16; ++c) {
++                tmax = fmaxf(tmax, smem.P[sr][c0 + c]);
++            }
++            tmax = fmaxf(tmax, __shfl_xor_sync(0xffffffff, tmax, 1));
++
++            const float m_old = smem.m[sr];
++            const float m_new = fmaxf(m_old, tmax);
++
++            float rescale = 1.0f;
++            float sum     = 0.0f;
++
++            if (m_new == -INFINITY) {
++                #pragma unroll
++                for (int c = 0; c < 16; ++c) {
++                    smem.P[sr][c0 + c] = 0.0f;
++                }
++            } else {
++                rescale = (m_old == -INFINITY) ? 0.0f : expf(m_old - m_new);
++                #pragma unroll
++                for (int c = 0; c < 16; ++c) {
++                    const float s = smem.P[sr][c0 + c];
++                    const float p = (s == -INFINITY) ? 0.0f : expf(s - m_new);
++                    smem.P[sr][c0 + c] = p;
++                    sum += p;
++                }
++            }
++            sum += __shfl_xor_sync(0xffffffff, sum, 1);
++
++            if (st == 0) {
++                smem.m[sr]       = m_new;
++                smem.l[sr]       = smem.l[sr] * rescale + sum;
++                smem.rescale[sr] = rescale;
++            }
++        }
++
++        // Phase 3b: Load V tile [32 x 72] into smem.kv.V_f32 (overlaps K union, safe after Phase 2 sync)
++        load_kv_f32_tile(smem.kv.V_f32, V_head, v_nb1, N_kv, kv_tile, tid);
++        __syncthreads();
++
++        // Phase 4: Rescale O and accumulate O += P * V in pure FP32 (4 x 9 register tile)
++        const int qr0 = pr * 4;
++        #pragma unroll
++        for (int r = 0; r < 4; ++r) {
++            const float rs = smem.rescale[qr0 + r];
++            #pragma unroll
++            for (int j = 0; j < 9; ++j) {
++                O[r][j] *= rs;
++            }
++        }
++
++        #pragma unroll 4
++        for (int k = 0; k < BK; ++k) {
++            const float p0 = smem.P[qr0 + 0][k];
++            const float p1 = smem.P[qr0 + 1][k];
++            const float p2 = smem.P[qr0 + 2][k];
++            const float p3 = smem.P[qr0 + 3][k];
++
++            #pragma unroll
++            for (int j = 0; j < 9; ++j) {
++                const float v = smem.kv.V_f32[k][pd + j * 8];
++                O[0][j] = fmaf(p0, v, O[0][j]);
++                O[1][j] = fmaf(p1, v, O[1][j]);
++                O[2][j] = fmaf(p2, v, O[2][j]);
++                O[3][j] = fmaf(p3, v, O[3][j]);
++            }
++        }
++        __syncthreads();
++    }
++
++    // Phase 5: Normalize and store to dst [DV=72, H_q, N_q, B]
++    char * dst_head = dst + int64_t(b) * dst_nb3 + int64_t(hq) * dst_nb1;
++    const int qr0   = pr * 4;
++
++    #pragma unroll
++    for (int r = 0; r < 4; ++r) {
++        const int qr     = qr0 + r;
++        const int q_glob = qb * BQ + qr;
++        if (q_glob < N_q) {
++            const float l_val = smem.l[qr];
++            const float inv_l = (l_val > 0.0f) ? (1.0f / l_val) : 0.0f;
++            float * dst_row   = reinterpret_cast<float *>(dst_head + int64_t(q_glob) * dst_nb2);
++            #pragma unroll
++            for (int j = 0; j < 9; ++j) {
++                dst_row[pd + j * 8] = O[r][j] * inv_l;
++            }
++        }
++    }
++}
++
++static inline int get_mode() {
++    static int mode = []() {
++        const char * env = std::getenv("GGML_FA_D72_SM61");
++        if (!env || env[0] == '\0') {
++            return 1; // default: dp4a int8 K*Q + FP32 P*V
++        }
++        return std::atoi(env); // 0 = stock, 1 = dp4a, 2 = pure FP32 BQ=64
++    }();
++    return mode;
++}
++
++static inline bool try_launch(ggml_backend_cuda_context & ctx, ggml_tensor * dst) {
++    const int mode = get_mode();
++    if (mode == 0) {
++        return false;
++    }
++
++    const int cc = ggml_cuda_info().devices[ctx.device].cc;
++    if (cc < 610 || cc >= 700) {
++        return false; // Pascal sm_61/sm_62 only (GTX 1080 / 1080 Ti)
++    }
++
++    // sm_61: 96 Ko de shared memory par SM pour tenir 4 blocs du kernel dp4a.
++    static const bool carveout_ready = []() {
++        cudaFuncSetCacheConfig((const void *) flash_attn_d72_sm61_kernel<true>,  cudaFuncCachePreferShared);
++        cudaFuncSetCacheConfig((const void *) flash_attn_d72_sm61_kernel<false>, cudaFuncCachePreferShared);
++        return true;
++    }();
++    (void) carveout_ready;
++
++    const ggml_tensor * Q     = dst->src[0];
++    const ggml_tensor * K     = dst->src[1];
++    const ggml_tensor * V     = dst->src[2];
++    const ggml_tensor * mask  = dst->src[3];
++    const ggml_tensor * sinks = dst->src[4];
++
++    if (!Q || !K || !V || sinks != nullptr) {
++        return false;
++    }
++    // Exclude sparse kv_rows / indexed bias if present in this ggml version
++    if (GGML_MAX_SRC > 5 && dst->src[5] != nullptr) return false;
++    if (GGML_MAX_SRC > 6 && dst->src[6] != nullptr) return false;
++
++    if (Q->ne[0] != D || K->ne[0] != D || V->ne[0] != D) return false;
++    if (Q->ne[1] < BQ)                                   return false;
++    if (Q->type != GGML_TYPE_F32 || dst->type != GGML_TYPE_F32) return false;
++    if (K->type != GGML_TYPE_F16 || V->type   != GGML_TYPE_F16) return false;
++    if (Q->nb[0] != sizeof(float) || dst->nb[0] != sizeof(float)) return false;
++    if (K->nb[0] != sizeof(half)  || V->nb[0]   != sizeof(half))  return false;
++    if (K->ne[1] != V->ne[1] || K->ne[2] != V->ne[2])             return false;
++    if (Q->ne[2] % K->ne[2] != 0)                                 return false;
++    if (K->ne[3] != Q->ne[3] || V->ne[3] != Q->ne[3])             return false;
++    if (dst->ne[0] != D || dst->ne[1] != Q->ne[2] ||
++        dst->ne[2] != Q->ne[1] || dst->ne[3] != Q->ne[3])         return false;
++
++    float kq_scale      = 1.0f;
++    float max_bias      = 0.0f;
++    float logit_softcap = 0.0f;
++    std::memcpy(&kq_scale,      (const float *) dst->op_params + 0, sizeof(float));
++    std::memcpy(&max_bias,      (const float *) dst->op_params + 1, sizeof(float));
++    std::memcpy(&logit_softcap, (const float *) dst->op_params + 2, sizeof(float));
++    if (max_bias != 0.0f || logit_softcap != 0.0f) {
++        return false;
++    }
++
++    if (mask != nullptr) {
++        if (mask->type != GGML_TYPE_F16 || mask->nb[0] != sizeof(half)) return false;
++        if (mask->ne[0] < K->ne[1] || mask->ne[1] < Q->ne[1])           return false;
++    }
++
++    const int N_q       = int(Q->ne[1]);
++    const int N_kv      = int(K->ne[1]);
++    const int H_q       = int(Q->ne[2]);
++    const int B         = int(Q->ne[3]);
++    const int gqa_ratio = int(Q->ne[2] / K->ne[2]);
++
++    const dim3 grid((N_q + BQ - 1) / BQ, H_q, B);
++    const dim3 block(NTHREADS, 1, 1);
++
++    const char * mask_ptr = mask ? static_cast<const char *>(mask->data) : nullptr;
++    const int64_t m_nb1   = mask ? int64_t(mask->nb[1]) : 0;
++    const int64_t m_nb2   = mask ? int64_t(mask->nb[2]) : 0;
++    const int64_t m_nb3   = mask ? int64_t(mask->nb[3]) : 0;
++    const int m_ne2       = mask ? int(mask->ne[2]) : 1;
++    const int m_ne3       = mask ? int(mask->ne[3]) : 1;
++
++    if (std::getenv("GGML_FA_D72_SM61_DEBUG")) {
++        static bool once = false;
++        if (!once) {
++            once = true;
++            fprintf(stderr, "[fa72] mode=%d N_q=%d N_kv=%d H=%d B=%d mask=%p\n",
++                    mode, N_q, N_kv, H_q, B, (const void *) mask_ptr);
++        }
++    }
++
++    if (mode == 2) {
++        flash_attn_d72_sm61_kernel<false><<<grid, block, 0, ctx.stream()>>>(
++            static_cast<const char *>(Q->data),
++            static_cast<const char *>(K->data),
++            static_cast<const char *>(V->data),
++            mask_ptr,
++            static_cast<char *>(dst->data),
++            N_q, N_kv, gqa_ratio,
++            int64_t(Q->nb[1]),   int64_t(Q->nb[2]),   int64_t(Q->nb[3]),
++            int64_t(K->nb[1]),   int64_t(K->nb[2]),   int64_t(K->nb[3]),
++            int64_t(V->nb[1]),   int64_t(V->nb[2]),   int64_t(V->nb[3]),
++            m_nb1, m_nb2, m_nb3, m_ne2, m_ne3,
++            int64_t(dst->nb[1]), int64_t(dst->nb[2]), int64_t(dst->nb[3]),
++            kq_scale);
++    } else {
++        flash_attn_d72_sm61_kernel<true><<<grid, block, 0, ctx.stream()>>>(
++            static_cast<const char *>(Q->data),
++            static_cast<const char *>(K->data),
++            static_cast<const char *>(V->data),
++            mask_ptr,
++            static_cast<char *>(dst->data),
++            N_q, N_kv, gqa_ratio,
++            int64_t(Q->nb[1]),   int64_t(Q->nb[2]),   int64_t(Q->nb[3]),
++            int64_t(K->nb[1]),   int64_t(K->nb[2]),   int64_t(K->nb[3]),
++            int64_t(V->nb[1]),   int64_t(V->nb[2]),   int64_t(V->nb[3]),
++            m_nb1, m_nb2, m_nb3, m_ne2, m_ne3,
++            int64_t(dst->nb[1]), int64_t(dst->nb[2]), int64_t(dst->nb[3]),
++            kq_scale);
++    }
++    return true;
++}
++
++} // namespace ggml_fa_d72_sm61

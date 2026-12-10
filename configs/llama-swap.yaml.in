@@ -1,0 +1,138 @@
+# Routeur unique :8000 — llama-swap v280.
+# Un seul moteur GPU lourd à la fois (comportement par défaut de llama-swap).
+# Les lanceurs existants restent la source de vérité ; ce fichier ne fait que les router.
+healthCheckTimeout: 500
+unloadTimeout: 15
+globalTTL: 300
+startPort: 10100
+maxRequestBodyMB: 1024
+sendLoadingState: true
+logLevel: info
+
+macros:
+  apps: "${env.HOME}/apps"
+  stack: "@STACK_DIR@"
+  guard: "${stack}/scripts/gpu-run.sh"
+  kobold: "${apps}/koboldcpp"
+  ocrllama: "${apps}/OCR/build-fa72/bin/llama-server"
+  sdserver: "${apps}/TTI/sd.cpp/build-cuda/bin/sd-server"
+
+models:
+  # ---- Qwen4 35B-A3B ------------------------------------------------------
+  qwen4:
+    name: "Qwen4 35B-A3B - Strata 32K"
+    cmd: ${guard} ${stack}/scripts/run_qwen4.sh strata-obliteratus --port ${PORT}
+  qwen4-128k:
+    name: "Qwen4 35B-A3B - PolyStrata 128K BasinKV"
+    cmd: ${guard} ${stack}/scripts/run_polystrata_qwen4.sh basinkv-dflash2 --port ${PORT}
+  extensa:
+    name: "Qwen4 35B-A3B - Extensa 128K NVFP4"
+    cmd: ${guard} ${apps}/extensa/run_extensa.sh --port ${PORT}
+    ttl: 0  # Extensa rend VRAM + RAM seul après 300 s d'inactivité
+
+  # ---- llama-server (profils de koboldcpp/run_llama.sh) -------------------
+  spark:
+    cmd: ${guard} ${stack}/scripts/run_llama.sh spark --port ${PORT}
+  minicpm5:
+    cmd: ${guard} ${stack}/scripts/run_llama.sh minicpm5 --port ${PORT}
+  lfm25:
+    cmd: ${guard} ${stack}/scripts/run_llama.sh lfm25 --port ${PORT}
+  aurum:
+    cmd: ${guard} ${stack}/scripts/run_llama.sh aurum --port ${PORT}
+  nemotron-bolt:
+    cmd: ${guard} ${stack}/scripts/run_llama.sh nemotron-bolt --port ${PORT}
+  ministral3:
+    cmd: ${guard} ${stack}/scripts/run_llama.sh ministral3 --port ${PORT}
+  aion:
+    cmd: ${guard} ${stack}/scripts/run_llama.sh aion --port ${PORT}
+  ornith:
+    cmd: ${guard} ${stack}/scripts/run_llama.sh ornith --port ${PORT}
+  ornith-vl:
+    cmd: ${guard} ${stack}/scripts/run_llama.sh ornith-vl --port ${PORT}
+  twil:
+    cmd: ${guard} ${stack}/scripts/run_llama.sh twil --port ${PORT}
+  twil-hermes:
+    cmd: ${guard} ${stack}/scripts/run_llama.sh twil-hermes --port ${PORT}
+  voltron-1.1:
+    cmd: ${guard} ${stack}/scripts/run_llama.sh voltron-1.1 --port ${PORT}
+  lfm3-atomic:
+    cmd: ${guard} ${stack}/scripts/run_llama.sh lfm3-atomic --port ${PORT}
+
+  # ---- OCR (llama-server + mmproj, KV f16) --------------------------------
+  ocr-paddle:
+    name: "OCR - PaddleOCR-VL 1.8"
+    cmd: ${guard} /usr/bin/env GGML_FA_D72_SM61=1 ${ocrllama} -m ${apps}/OCR/models-paddle-18/PaddleOCR-VL-1.8.Q8_0.gguf --mmproj ${apps}/OCR/models-paddle-18/PaddleOCR-VL-1.8.mmproj-q8_0-800k4320.gguf --host 127.0.0.1 --port ${PORT} --temp 0 -c 24576 -np 6
+  ocr-lighton:
+    name: "OCR - LightOnOCR 3 1B"
+    cmd: ${guard} /usr/bin/env GGML_FA_D72_SM61=1 ${ocrllama} -m ${apps}/OCR/models-lighton/LightOnOCR-3-1B.Q8_0.gguf --mmproj ${apps}/OCR/models-lighton/LightOnOCR-3-1B.mmproj-q8_0.gguf --host 127.0.0.1 --port ${PORT} --temp 0 -c 16384 -np 1
+
+  # ---- TTS (audio.cpp) ----------------------------------------------------
+  reverb:
+    name: "TTS - Reverb"
+    cmd: ${guard} ${apps}/TTS/newModels/tts/audio.cpp/build-cuda-sm61/bin/audiocpp_server --config ${stack}/tts/gguf_reverb/server.json
+    proxy: http://127.0.0.1:8095
+    checkEndpoint: /health
+
+  # ---- ASR (parakeet.cpp, WAV) --------------------------------------------
+  parakeet:
+    name: "ASR - Fluid Speech Pro Q8"
+    cmd: ${guard} /usr/bin/env LD_LIBRARY_PATH=${env.HOME}/cuda-12.8/lib64 ${apps}/ASR/parakeet.cpp/build/examples/server/parakeet-server --model ${apps}/ASR/models/fluid-speech-pro-q8_0.gguf --host 127.0.0.1 --port ${PORT}
+    checkEndpoint: /health
+
+  # ---- TTI (sd-server via run_tti.sh) -------------------------------------
+  tti-klein2:
+    name: "TTI - FLUX.2 Klein 4B (defaut)"
+    cmd: ${guard} ${stack}/scripts/run-tti.sh serve klein2 --listen-port ${PORT}
+    checkEndpoint: /v1/models
+    cmdStop: ${stack}/scripts/stop-tti.sh ${PID}
+  tti-z:
+    name: "TTI - Z-Image"
+    cmd: ${guard} ${stack}/scripts/run-tti.sh serve z --listen-port ${PORT}
+    checkEndpoint: /v1/models
+    cmdStop: ${stack}/scripts/stop-tti.sh ${PID}
+  tti-z-nsfw:
+    name: "TTI - Z-Image NSFW"
+    cmd: ${guard} ${stack}/scripts/run-tti.sh serve z-nsfw --listen-port ${PORT}
+    checkEndpoint: /v1/models
+    cmdStop: ${stack}/scripts/stop-tti.sh ${PID}
+  tti-z-ctrl:
+    name: "TTI - Z-Image ControlNet"
+    cmd: ${guard} ${stack}/scripts/run-tti.sh serve z-ctrl --listen-port ${PORT}
+    checkEndpoint: /v1/models
+    cmdStop: ${stack}/scripts/stop-tti.sh ${PID}
+  tti-turbo:
+    name: "TTI - Qwen-Image 2.1 Turbo"
+    cmd: ${guard} ${stack}/scripts/run-tti.sh serve turbo --listen-port ${PORT}
+    checkEndpoint: /v1/models
+    cmdStop: ${stack}/scripts/stop-tti.sh ${PID}
+  tti-edit:
+    name: "TTI - Qwen-Image Edit"
+    cmd: ${guard} ${stack}/scripts/run-tti.sh serve edit --listen-port ${PORT}
+    checkEndpoint: /v1/models
+    cmdStop: ${stack}/scripts/stop-tti.sh ${PID}
+  tti-klein:
+    name: "TTI - FLUX.3 Klein"
+    cmd: ${guard} ${stack}/scripts/run-tti.sh serve klein --listen-port ${PORT}
+    checkEndpoint: /v1/models
+    cmdStop: ${stack}/scripts/stop-tti.sh ${PID}
+  tti-anima:
+    name: "TTI - Anima Turbo"
+    cmd: ${guard} ${stack}/scripts/run-tti.sh serve anima --listen-port ${PORT}
+    checkEndpoint: /v1/models
+    cmdStop: ${stack}/scripts/stop-tti.sh ${PID}
+  tti-sdxl-nsfw:
+    name: "TTI - SDXL NSFW"
+    cmd: ${guard} ${stack}/scripts/run-tti.sh serve sdxl-nsfw --listen-port ${PORT}
+    checkEndpoint: /v1/models
+    cmdStop: ${stack}/scripts/stop-tti.sh ${PID}
+  tti-base:
+    name: "TTI - Base"
+    cmd: ${guard} ${stack}/scripts/run-tti.sh serve base --listen-port ${PORT}
+    checkEndpoint: /v1/models
+    cmdStop: ${stack}/scripts/stop-tti.sh ${PID}
+
+  # ---- TTV (sd-server natif, via /upstream/ttv/sdcpp/v1/vid_gen) ----------
+  ttv:
+    name: "TTV - Wan 2.2 TI2V 5B"
+    cmd: ${guard} ${sdserver} --diffusion-model ${apps}/TTI/models/diffusion/FastWan2.2-TI2V-5B-q6_k.gguf --t5xxl ${apps}/TTI/models/llm/nsfw_wan_umt5-xxl-Q4_K.gguf --vae ${apps}/TTI/models/vae/wan2.2_vae.safetensors --vae-tiling --temporal-tiling --extra-tiling-args temporal_decode_frames=1 --offload-to-cpu --flash-attn off,diffusion=on --mmap -t 4 --listen-ip 127.0.0.1 --listen-port ${PORT} --output-dir ${apps}/TTI/outputs
+    checkEndpoint: /v1/models

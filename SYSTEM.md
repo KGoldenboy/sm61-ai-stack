@@ -2,10 +2,12 @@
 
 ## Hardware
 
-- NVIDIA GTX 1080 8 GB, `sm_61` (Pascal), headless
+- NVIDIA GTX 1080 8 GB, `sm_61` (Pascal), headless, **130 W cap**
 - Intel i7-6700K 4C/4T (HT disabled)
-- 32 GB RAM, 16 GB swapfile, `vm.swappiness=10`
+- 31 GiB DDR4-2666, 16 GB swapfile, `vm.swappiness=10`
+- **PCIe Gen3 x16** after removing the second NVMe that forced x8 (Gen1 idle = ASPM)
 - NVMe for active models; optional LUKS/external disk for cold models
+- CUDA 12.8 + conda `sdbuild` GCC 14.4; see [`docs/HARDWARE.md`](docs/HARDWARE.md)
 
 The GPU is driven by the Intel iGPU for display, so the GTX 1080 should sit at
 **3 MiB** when idle. Check with:
@@ -16,8 +18,9 @@ nvidia-smi --query-gpu=memory.used,memory.free --format=csv,noheader
 
 ## One heavy engine at a time
 
-`Strata`, `PolyStrata`, `llama-server`, Kindi, KoboldCpp and TTI `sd.cpp`
-compete for the same 8 GB. All launchers source `scripts/check_gpu_free.sh`:
+`Strata`, `PolyStrata`, `Extensa`, `llama-server`, OCR, ASR, TTS, Kindi,
+KoboldCpp and TTI `sd.cpp` compete for the same 8 GB. All launchers source
+`scripts/check_gpu_free.sh`:
 
 - LLM threshold: 500 MiB free
 - TTI threshold: 6,500 MiB free
@@ -33,8 +36,9 @@ check_gpu_free 400
 
 | Engine | Context | Typical loaded/peak | Note |
 |---|---:|---:|---|
-| Strata | 32K | 7,849 MiB peak | `--vram-reserve-mib 256`; 24K prompt validated |
-| PolyStrata | 128K | 7,599 MiB | BasinKV `quest/int8`; keep margin |
+| Strata | 32K | 7,897 MiB peak | `--vram-reserve-mib 256`; 24K validated |
+| PolyStrata | 128K | 8,003–8,007 MiB | BasinKV; `--ram-experts-mib -1`; keep margin |
+| Extensa | 128K | 7.81 GiB | `--idle-sleep 300` returns to 3 MiB |
 | `llama-server` | 16K–128K | 2–8 GB | `ornith-vl` peaks at ~8.0 GiB |
 | Kindi `lightning` | 16K | 8,039 MiB peak | 32K possible, 8,063 MiB peak |
 | TTI `sd.cpp` | 1024² | fits under 8 GB | `sd-server` must be stopped before LLMs |

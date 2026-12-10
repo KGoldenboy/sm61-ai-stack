@@ -44,6 +44,8 @@ case "$MODE" in
   strata-obliteratus|strata-uncensored|strata)
     export STRATA_NO_ARENA_THP=1
     export STRATA_I8_PASCAL_GRID="${STRATA_I8_PASCAL_GRID:-0}"
+    # pcie-frac 0 is in the config; keep the old tail-skip off (the pair cancels).
+    export STRATA_ROUTE_TAIL_SKIP="${STRATA_ROUTE_TAIL_SKIP:-0}"
     export PYTHONPATH="$STRATA_DIR/terminal${PYTHONPATH:+:$PYTHONPATH}"
     [[ -f "$CONFIG" ]] || "$STACK_DIR/scripts/render-configs.sh"
     check_gpu_free || exit 1

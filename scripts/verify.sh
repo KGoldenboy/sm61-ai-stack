@@ -15,13 +15,24 @@ echo "[verify] binaries"
 for bin in \
   "$APPS_ROOT/llama-qwen4/build/bin/llama-server" \
   "$APPS_ROOT/strata-qwen4/build-q4lite/strata" \
-  "$APPS_ROOT/polystrata/build-sm61/strata-poly" \
+  "$APPS_ROOT/polystrata/build-sm61-mmq/strata-poly" \
+  "$APPS_ROOT/TTI/sd.cpp-sm61/build-sm61/bin/sd-cli" \
+  "$APPS_ROOT/TTI/sd.cpp-sm61/build-sm61/bin/sd-server" \
   "$APPS_ROOT/TTI/sd.cpp/build-cuda/bin/sd-cli" \
   "$APPS_ROOT/TTI/sd.cpp/build-cuda/bin/sd-server"; do
   [[ -x "$bin" ]] && ok "$bin" || bad "$bin"
 done
 if [[ -x "$APPS_ROOT/llama-qwen4/build/bin/llama-quantize" ]]; then ok "llama-quantize"; elif [[ -x "$APPS_ROOT/llama-qwen4/build-quant/bin/llama-quantize" ]]; then ok "llama-quantize (build-quant)"; else bad "llama-quantize"; fi
 [[ -x "$APPS_ROOT/kindi/.venv/bin/python" ]] && ok "Kindi venv" || warn "Kindi venv missing (optional)"
+[[ -x "$APPS_ROOT/ASR/parakeet.cpp/build/libparakeet.so" ]] && ok "parakeet" || warn "parakeet missing (optional)"
+if [[ -x "$APPS_ROOT/OCR/build-fa72/bin/llama-server" ]]; then
+  ok "OCR llama-server (build-fa72)"
+elif [[ -x "$APPS_ROOT/OCR/build-mmq/bin/llama-server" ]]; then
+  ok "OCR llama-server (build-mmq fallback)"
+else
+  warn "OCR build missing (optional)"
+fi
+[[ -x "$APPS_ROOT/TTS/newModels/tts/audio.cpp/build-cuda-sm61/bin/audiocpp_server" ]] && ok "audiocpp_server" || warn "audiocpp_server missing (optional)"
 
 echo "[verify] configs"
 for cfg in "$STACK_DIR"/configs/strata/*.json "$STACK_DIR"/configs/polystrata/*.json; do

@@ -16,10 +16,25 @@ set -euo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "$(readlink -f "$0")")" && pwd)"
 TTI_DIR="${TTI_DIR:-$HOME/apps/TTI}"
-BIN_DIR="$TTI_DIR/sd.cpp/build-cuda/bin"
+# TTV still uses the stock sd.cpp build (no sm_61 custom kernels yet).
+# Override with TTI_BIN_DIR=.../sd.cpp-sm61/build-sm61/bin after a video re-bench.
+BIN_DIR="${TTI_BIN_DIR:-$TTI_DIR/sd.cpp/build-cuda/bin}"
 SD_CLI="$BIN_DIR/sd-cli"
+
+# Fan ramp: raise the fan only while a generation runs, release it on exit.
+FAN_HELPER="${TTI_FAN_HELPER:-/usr/local/sbin/nvidia-fan-set}"
+fan_on()  { [[ -x "$FAN_HELPER" ]] && sudo -n "$FAN_HELPER" "${TTI_FAN_PCT:-75}" >/dev/null 2>&1 || true; }
+fan_off() { [[ -x "$FAN_HELPER" ]] && sudo -n "$FAN_HELPER" auto >/dev/null 2>&1 || true; }
 MODELS_DIR="$TTI_DIR/models"
 OUT_DIR="$TTI_DIR/outputs"
+LUKS_MOUNT="${LUKS_MOUNT:-/mnt/backup}/backups/models"
+
+check_luks_mount() {
+  if [[ ! -d "$LUKS_MOUNT" ]]; then
+    echo "Erreur: LUKS non monté ($LUKS_MOUNT). Les modèles TTI/TTV sont sur ce disque." >&2
+    exit 1
+  fi
+}
 
 GPU_CHECK_SCRIPT="$SCRIPT_DIR/check_gpu_free.sh"
 RELAYVSR_DGL="$SCRIPT_DIR/relayvsr_x2.dgl"
@@ -223,6 +238,9 @@ case "${1:-}" in
           ;;
       esac
     done
+    if [[ "$UP_DRY" -eq 0 ]]; then
+      check_luks_mount
+    fi
     [[ -n "$UP_IN" ]] || { echo "Erreur: './run_vid.sh upscale' requiert '-i <video_ou_dossier>'." >&2; exit 1; }
     if [[ "$UP_DRY" -eq 0 && ! -e "$UP_IN" ]]; then
       echo "Erreur: entrée introuvable: $UP_IN" >&2
@@ -498,6 +516,10 @@ case "$PROFILE" in
     ;;
 esac
 
+if [[ "$DRY_RUN" -eq 0 ]]; then
+  check_luks_mount
+fi
+
 W_VAL="$(get_arg_val "$DEFAULT_W" -W --width)"
 H_VAL="$(get_arg_val "$DEFAULT_H" -H --height)"
 F_VAL="$(get_arg_val "$DEFAULT_FRAMES" --video-frames)"
@@ -613,8 +635,12 @@ if [[ "$DRY_RUN" -eq 1 ]]; then
 fi
 
 mkdir -p "$OUT_DIR" "$(dirname "$OUT_PATH")"
+fan_on
+trap fan_off EXIT
+
 if [[ "$USE_UPSCALE" -eq 0 && "$USE_SMOOTH" -eq 0 ]] && { [[ "$USE_MP4" -eq 0 ]] || [[ "${OUT_PATH,,}" == *.mp4 ]]; }; then
-  exec "${CMD[@]}"
+  "${CMD[@]}"
+  exit $?
 fi
 
 "${CMD[@]}"

@@ -1,0 +1,14 @@
+{
+  "host": "127.0.0.1",
+  "port": 8095,
+  "backend": "cuda",
+  "models": [
+    {
+      "id": "reverb",
+      "family": "reverb",
+      "task": "tts",
+      "path": "@HOME@/apps/TTS/newModels/tts/gguf_reverb/models/reverb-tts-q8_0.gguf",
+      "voice_presets": {}
+    }
+  ]
+}

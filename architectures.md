@@ -1,7 +1,7 @@
 # Architectures — Best Model per Inference Engine
 
-Last updated: **2026-12-09**  
-Machine: **GTX 1080 8 GB (sm_61)**, i7-6700K 4C/4T, 32 GB RAM, NVMe.  
+Last updated: **2026-12-10**  
+Machine: **GTX 1080 8 GB (sm_61)**, i7-6700K 4C/4T, 31 GiB DDR4-2666, NVMe, PCIe **Gen3 x16**.  
 Detailed numbers: [`All_benchmarks.md`](All_benchmarks.md). Engine deep-dive: [`architecture.md`](architecture.md) and [`strata_poly_kindi_configs.md`](strata_poly_kindi_configs.md).
 
 > One heavy GPU engine at a time. All launchers use `tools/check_gpu_free.sh`; idle GPU is 3 MiB.
@@ -12,14 +12,17 @@ Detailed numbers: [`All_benchmarks.md`](All_benchmarks.md). Engine deep-dive: [`
 
 | Engine | Port | Role | Best current choice | Script |
 |---|---:|---|---|---|
-| **llama-server** | `8082` | Fast dense / MoE GGUF, vision, LoRA, FR/EN | `lfm25` 118.3 tok/s (128K) · `spark` 59.5 · `nemotron-bolt` 60.9 · `ornith-vl` 55.0 vision | `./scripts/run_llama.sh <profile>` |
-| **Kindi** | `8093` | Fast small models, ternary, long context | `voltron` 139 · `lfm3` 107 · `aurum` 98/105 · `lightning` 105 @16K · `bonsai` 28 @64K | `./scripts/run-kindi.sh <id>` |
-| **Strata** | `8080` | Qwen4 35B-A3B, 32K, NVMe experts | `strata` 354.6 prefill / 31.5–35.0 decode | `./scripts/run_qwen4.sh` |
-| **PolyStrata** | `8081` | Qwen4 35B-A3B, 128K BasinKV | `strata-poly` 20.9–23.1 tok/s | `./scripts/run_polystrata_qwen4.sh` |
-| **Extensa** | `8084` | Qwen4 35B-A3B NVFP4, 128K, dp4a MoE | **74.95 decode / 45.67 @16K** · 238 prefill | `PORT=8084 $HOME/apps/extensa/run_extensa.sh` |
+| **llama-server** | `8082` | Fast dense / MoE GGUF, vision, LoRA, FR/EN | `lfm25` 118.3 tok/s (128K) · `spark` 65.6 code / 39.0 NIAH · `nemotron-bolt` 60.9 · `ornith-vl` 55.0 vision | `./scripts/run_llama.sh <profile>` |
+| **Kindi** (optional) | `8093` | Fast small models, ternary, long context | `voltron` 139 · `lfm3` 107 · `lightning` 105 @16K (unverified since 2026-12-08) | `./scripts/run-kindi.sh <id>` |
+| **Strata** | `8080` | Qwen4 35B-A3B, 32K, NVMe experts | **613 prefill / 46.4–47.5 decode @4K** · 46.8 @24K | `./scripts/run_qwen4.sh` |
+| **PolyStrata** | `8081` | Qwen4 35B-A3B, 128K BasinKV | **702.4 / 35.0 @4K** · 414.5 / 35.3 @64K | `./scripts/run_polystrata_qwen4.sh` |
+| **Extensa** | `8084` | Qwen4 35B-A3B NVFP4, 128K, dp4a MoE | **74.95 decode / 45.67 @16K** · 238 prefill (pre-x16) | `PORT=8084 $HOME/apps/extensa/run_extensa.sh` |
+| **OCR** | CLI / `8000` | PaddleOCR-VL 1.8 + PP-OCRv6 wall | **98.03 % global · 216 s comparable / 42 pages** | `docs/OCR.md` |
+| **ASR** | CLI / `8000` | Fluid Speech Pro Q8_0 | **180× RT** (68 s) · **244× RT** (1,232 s, B=4) | `docs/ASR.md` |
+| **TTS** | `8095` / `8000` | Reverb TTS | **42.1× RT** C4 · 35.6× C2 · 46× batch | `docs/TTS.md` |
 | **KoboldCpp** | `5001` | Optional RP/story WebUI | `gemma` 23.1 · `aurum` 70.5 | `./scripts/run.sh gemma` / `./scripts/run.sh aurum` |
-| **TTI (`sd.cpp`)** | CLI / `1234` | Text-to-image | `fast --tae --i8` 28.05 s · `klein2` 34.9 s · `anima` 40.1 s | `./scripts/run-tti.sh <profile> "prompt"` |
-| **TTV / I2V (`sd.cpp`)** | CLI | Text/image-to-video | `fast-tae` 16.17 s · `fast` 137.78 s | `./scripts/run-vid.sh <profile> "prompt"` |
+| **TTI (`sd.cpp`)** | CLI / `1234` | Text-to-image | `klein2 --tae` 34.9 s · `klein2 --i8` 4.61 s @512² · `z --i8` 7.50 s @512² · `anima --i8` 4.43 s @512² | `./scripts/run-tti.sh <profile> "prompt"` |
+| **TTV / I2V (`sd.cpp`)** | CLI | Text/image-to-video | `fast-tae` 16.17 s · `fast` 137.78 s (stock build) | `./scripts/run-vid.sh <profile> "prompt"` |
 
 ---
 
@@ -39,10 +42,14 @@ Detailed numbers: [`All_benchmarks.md`](All_benchmarks.md). Engine deep-dive: [`
 | 12B quality on 8 GB | Kindi | `gemma-quasar` | **26 tok/s** | Fits 7.5 GiB; KoboldCpp is 23.1 |
 | Long reasoning, 64K | Kindi | `bonsai` | **28 tok/s** | 27B ternary, 64K |
 | 30B MoE, 16K | Kindi | `lightning` | **105 tok/s** | 16K default; 32K possible but tighter |
-| Qwen4 32K | Strata | `strata` | **354.6 / 31.5–35.0** | 2,315 experts, 7.85 GiB peak |
-| Qwen4 128K | PolyStrata | `strata-poly` | **20.9–23.1 tok/s** | BasinKV `quest/int8` + DFlash2 |
+| Qwen4 32K | Strata | `strata` | **613 / 46.4–47.5** | 2,315 experts, 7,897 MiB peak, `--pcie-frac 0` |
+| Qwen4 128K | PolyStrata | `strata-poly` | **702.4 / 35.0 @4K** | `main` + MMQ + `--no-draft`/stage, 8,003 MiB peak |
+| OCR (42 pages) | OCR | PaddleOCR-VL 1.8 + wall | **98.03 %** | 216 s comparable; 3,085 MiB peak |
+| ASR (long file) | parakeet.cpp | Fluid Speech Pro Q8_0 | **244× RT** | B=4, 1,232 s in 5.05 s |
+| TTS (batch) | reverb_sm61 | Reverb W8A8 | **42.1× RT** C4 | fast cache 500 ms |
 | **Best 35B quality / native 128K** | **Extensa** | `qwen4` NVFP4 | **74.95 decode / 45.67 @16K · 238 prefill** | `__dp4a` end-to-end, DFlash2 accept 68.5 %, 63/63 tests; ×2.3 Strata decode |
-| Image, fastest | TTI | `fast --tae --i8` | **28.05 s** | 3 steps, dp4a |
+| Image, fastest (512² A/B) | TTI | `klein2 --i8` | **4.61 s** | 4 steps, sm_61 INT8 GEMM (raw 6.04 s) |
+| Image, quality/time | TTI | `klein2 --tae` | **34.9 s** | 4 steps, 1024² (pre-x16) |
 | Image, quality/time | TTI | `klein2 --tae` | **34.90 s** | FLUX.2 Klein 4B, 4 steps |
 | Image, anime/NSFW | TTI | `anima --tae` | **40.14 s** | Anima Turbo v1.2b |
 | Image, text fidelity | TTI | `turbo` | **117.98 s** | Qwen-Image-2.1-Turbo |

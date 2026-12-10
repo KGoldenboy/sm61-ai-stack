@@ -1,0 +1,101 @@
+# Rejected by data — do not repeat
+
+Every entry was measured on this machine. “Rejected” means the change was
+slower, unstable, or not reproducible; it is not a guess.
+
+## LLM — Strata / PolyStrata
+
+| Tweak | Measured | Why rejected |
+|---|---|---|
+| `gu=Q3_K` expert repack | 47.6 → **20.0 tok/s** @4K; 46.8 → 19.7 @24K | Q3_K CPU `vec_dot` 5.2 GB/s vs 15.0 on IQ4_XS; +334 slots cannot pay for 3× miss cost |
+| `STRATA_ROUTE_TAIL_SKIP=7` + `--pcie-frac 0` | 36.3 @4K / 39.2 @24K | the two cancel; `pcie-frac 0` alone is the winner |
+| `STRATA_I8_PASCAL_GRID=1` | 44.9 (−5.7 %) | cancels the tail-skip gain |
+| `--kv q4_0` (Strata) | 44.7 / 46.9 combined | not cumulative with tail-skip; quality risk |
+| `--spec 3` / `--spec 4` | 46.9 / not run | acceptance drops 80.6 → 74.0 %; verification cost eats the token |
+| `STRATA_HC_SPLIT=0` | 32.2 (−32 %) | staged split is the correct sm_61 path |
+| `STRATA_DENSE_F32=1` | no-op | `--compat-bf16` already routes through FP32 `cublasSgemm` |
+| `--lookup-chain 2` | 28.8 vs 34.9 code | slower on both code and prose |
+| new MTP Qwen draft (7 Dec) | 39.0 / acc 78.6 % | drafter trained on base, not the abliterated target |
+| Poly `--vram-pool` | 25.9 TG / 402.6 PP | −11.6 % TG, −20.8 % PP |
+| Poly `--pin-workers auto --lock-experts` | 27.0 / 454.3 | −7.8 % TG |
+| Poly `--cold-lut` | 16.9 / 265.9 | −42 % TG |
+| Poly `--cold-q2-lut` alone | 33.3 / 505.4 but load 110 s, RSS 20.1 GiB | unstable in composition |
+| Poly `STRATA_POLY_DF2_QUANT=q8_0` | 31.8 / 509.1 | dominated by q4_0 |
+| Poly `--defer-rank 0` | 30.5 / 509.0 | does not compose |
+| Poly `CPU_IQ8` / `MOE_FUSED` / `GR_FUSED` | 29.4 / 24.6 / 21.4 | neutral or slower |
+| `--prefill auto` (Strata) | 569.2 @24K | ±3.3 % run-to-run noise; gain not demonstrated |
+| `STRATA_PREFILL_CPU_SHARE=auto` | 556.7 @4K | −4.0 % |
+
+## LLM — llama.cpp
+
+| Tweak | Measured | Why rejected |
+|---|---|---|
+| `ministral3` n-gram | 0 % over 3 modes | no repetition to exploit |
+| `twil` KV `q4_0` | NIAH 0/4 | loops on 5.6K raw NIAH; `q8_0` is 4/4 at same speed |
+| `llama-export-lora` `twil-hermes` | 16 GB F16 for 280 tensors | `output is forced to f16`; unusable on 8 GB without a separate quantize |
+| `spark` without draft | 43.7 NIAH / 47.9 code | slower than n-max 3 + p-min 0.75 (39.0 NIAH / 65.6 code) |
+
+## Extensa
+
+| Tweak | Measured | Why rejected |
+|---|---|---|
+| P5A single-token GQA `q8` attention | bit-exact but slower | opt-in only; documented as a negative result |
+| spec-window shrink | −27 % | fewer accepted tokens |
+| `EXTENSA_DRAFT_VOCAB=32768` | acceptance 68.5 → 46.9 % | −18 % |
+| non-resident prefetch at B≥256 | reverted | no gain, extra PCIe |
+| THP pin | no effect | kept off |
+| uncensored NVFP4 variant | acceptance 69 → 47–64 % | drafter is base-model trained |
+
+## ASR — parakeet.cpp / audio.cpp
+
+| Tweak | Measured | Why rejected |
+|---|---|---|
+| `GGML_CUDA_FORCE_MMQ=ON` | 0.78–0.79 vs 0.77–0.80 s (68 s) | no gain; Q8_0 MMQ already saturated |
+| `GGML_NATIVE=ON` | flat | host `joint` is BW-bound, `pred` sync-bound |
+| subsampling tile sweep (250→0) | 486–497 ms flat | subsampling is ~4 % of encoder |
+| `QUIET_RMS` ×32768 | WER 24.64 → 29.93 % | chasing quiet dips destroys words |
+| overlapping chunks / sub-Q8 quants | WER 4.9–5.2 % vs 4.46 % | 120–250 MiB saved is not worth the errors |
+| `__launch_bounds__(256,4)` | ~6 % faster but 32 B stack + spills | fails the 0/0 gate |
+| W3.4b XOR-swizzled attention | 82.5 → 73.9 ms, but WER 6.22 → 7.25 % | opt-in only |
+| `perf_mode=flash_attention` on s16L6 | 13.38 s vs 13.1 s | no win on sm_61 |
+
+## TTS — Reverb
+
+| Tweak | Measured | Why rejected |
+|---|---|---|
+| `GGML_CUDA_FORCE_MMQ=1` | ~640 vs ~490 ms | 1.3× slower for these shapes |
+| `reverb.weight_type=f32` | 629 vs 571 ms | 3.5× weight traffic |
+| `codec_weight_type=f32` | 722.4 vs 722.7 ms | no-op |
+| `F`-bucketing in audio.cpp | build_target 3 ms | padded mask-free attention corrupts; rebuild is negligible |
+| 3-graph `target_polish` split | saves 1.2 ms, costs 4 ms | net-negative per sentence |
+| AVX2 `log_softmax` | ~3 % gain | breaks seed-42 byte parity |
+| global `REVERB_SM61_GEMM_ALGO=1` | CUDA error | one handle serves int8 and sgemm; per-shape ALGO1 only ~4 % |
+| GPU bitonic sampler | ~40–60 ms/batch | syncs are only ~6–9 % of batch time |
+| `cudnn.benchmark=True` | 9.5 s first-run stall | fixed by `False` |
+
+## TTI / sd.cpp
+
+| Tweak | Measured | Why rejected |
+|---|---|---|
+| flat block ordering | 2× slower | `GROUP_M=8` serpentine is already optimal |
+| rotating K start per block | +15 % @K=12288, −7 % @3072 | net loss |
+| `sage_attention_sm61.cu` draft | 1.66× slower than ggml fattn-tile | experimental; not an optimization PR |
+| Pascal CUDA graphs | 4.58 vs 4.54/4.58 s | no measurable win; opt-in |
+| 1024² wall time as A/B | 57–90 s for the same run | thermal noise; use 512² |
+
+### Deferred / not built
+
+| Item | Status | Why |
+|---|---|---|
+| `GGML_CUDA_FORCE_MMQ=ON` for TTI | `build-mmq` not completed (~600 CUDA objects on 4 cores) | **not a negative benchmark**; no evidence for TTI, default stays `OFF`. PolyStrata MMQ is a different result (`+1.9×` prefill) and is adopted there. |
+
+## OCR
+
+| Tweak | Measured | Why rejected |
+|---|---|---|
+| 6.29 Mpx mmproj everywhere | cgv 44.3 s / 97.4 %; photo 65.2 s | too slow; 2 Mpx is the sweet spot |
+| `GGML_CUDA_FORCE_MMQ=ON` for vision | 19.7 → 19.3 s (cgv), 11.5 → 10.8 s (photo) | ~5–15 %, attention-bound; kept only because the binary is healthy |
+| `ngram-mod` on Paddle | 27.6 vs 26.5 s, acceptance 7.5 % | slower |
+| KV `q8_0` for damaged pages | recall 76 → 49 % | keep f16 |
+| `-np 6` / >3 parallel | no gain | 3 slots is the plateau |
+| LightOn raw on the text wall | 0 % in 4.1 s | empty output; PP-OCRv6 bands are the fallback |

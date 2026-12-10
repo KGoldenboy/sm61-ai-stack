@@ -1,0 +1,330 @@
+diff --git a/tests/CMakeLists.txt b/tests/CMakeLists.txt
+index d18ff7f..ef59bd8 100644
+--- a/tests/CMakeLists.txt
++++ b/tests/CMakeLists.txt
+@@ -63,6 +63,15 @@ target_include_directories(dump_encoder PRIVATE ${CMAKE_SOURCE_DIR}/src ${CMAKE_
+ add_executable(bench_batch_decode bench_batch_decode.cpp)
+ target_link_libraries(bench_batch_decode PRIVATE parakeet)
+ target_include_directories(bench_batch_decode PRIVATE ${CMAKE_SOURCE_DIR}/src ${CMAKE_SOURCE_DIR}/third_party)
++add_executable(bench_encoder_blocks bench_encoder_blocks.cpp)
++target_link_libraries(bench_encoder_blocks PRIVATE parakeet)
++target_include_directories(bench_encoder_blocks PRIVATE ${CMAKE_SOURCE_DIR}/src ${CMAKE_SOURCE_DIR}/third_party)
++add_executable(bench_mmq_q8 bench_mmq_q8.cpp)
++target_link_libraries(bench_mmq_q8 PRIVATE parakeet)
++target_include_directories(bench_mmq_q8 PRIVATE ${CMAKE_SOURCE_DIR}/src ${CMAKE_SOURCE_DIR}/third_party)
++add_executable(bench_attn_parity bench_attn_parity.cpp)
++target_link_libraries(bench_attn_parity PRIVATE parakeet)
++target_include_directories(bench_attn_parity PRIVATE ${CMAKE_SOURCE_DIR}/src ${CMAKE_SOURCE_DIR}/third_party)
+ pk_add_test(test_transducer_core)
+ pk_add_test(test_tdt_greedy)
+ pk_add_test(test_tdt_beam)
+diff --git a/tests/bench_attn_parity.cpp b/tests/bench_attn_parity.cpp
+new file mode 100644
+index 0000000..b734b65
+--- /dev/null
++++ b/tests/bench_attn_parity.cpp
+@@ -0,0 +1,76 @@
++// Developer tool: run ONLY the fused rel-pos attention custom op on synthetic
++// inputs so it can be compared against a numpy reference of the unfused chain.
++//
++//   bench_attn_parity <q.f32> <k.f32> <v.f32> <p.f32> <bu.f32> <bv.f32> \
++//                      <T> <H> <DK> <out.f32>
++//
++// Files are little-endian float32:
++//   q/k/v : [DK, H, T] (DK fastest, then head, then time)
++//   p     : [DK, H, 2T-1]
++//   bu/bv : [DK, H]
++//   out   : [DK, H, T]
++#include "backend.hpp"
++#include "ggml.h"
++#include "ggml_graph.hpp"
++
++#include <cmath>
++#include <cstdio>
++#include <vector>
++
++static std::vector<float> read_f32(const char* path) {
++    FILE* f = std::fopen(path, "rb");
++    if (!f) { std::fprintf(stderr, "cannot read %s\n", path); std::exit(1); }
++    std::fseek(f, 0, SEEK_END);
++    const long n = std::ftell(f);
++    std::fseek(f, 0, SEEK_SET);
++    std::vector<float> v((size_t)n / sizeof(float));
++    if (std::fread(v.data(), sizeof(float), v.size(), f) != v.size()) std::exit(1);
++    std::fclose(f);
++    return v;
++}
++
++static void write_f32(const char* path, const std::vector<float>& v) {
++    FILE* f = std::fopen(path, "wb");
++    std::fwrite(v.data(), sizeof(float), v.size(), f);
++    std::fclose(f);
++}
++
++int main(int argc, char** argv) {
++    if (argc != 11) {
++        std::fprintf(stderr, "usage: bench_attn_parity q k v p bu bv T H DK out\n");
++        return 2;
++    }
++    auto q = read_f32(argv[1]), k = read_f32(argv[2]), v = read_f32(argv[3]);
++    auto p = read_f32(argv[4]), bu = read_f32(argv[5]), bv = read_f32(argv[6]);
++    const int T = std::atoi(argv[7]), H = std::atoi(argv[8]), DK = std::atoi(argv[9]);
++    const int D = H * DK;
++
++    std::vector<float> out;
++    const bool ok = pk::run_graph(0, 0, [&](ggml_context* ctx) -> ggml_tensor* {
++        int64_t ne3[2] = {D, T};
++        ggml_tensor* qt = pk::graph_input_tensor(ctx, GGML_TYPE_F32, 2, ne3, q.data(), q.size() * 4);
++        ggml_tensor* kt = pk::graph_input_tensor(ctx, GGML_TYPE_F32, 2, ne3, k.data(), k.size() * 4);
++        ggml_tensor* vt = pk::graph_input_tensor(ctx, GGML_TYPE_F32, 2, ne3, v.data(), v.size() * 4);
++        int64_t ne_p[2] = {D, 2 * T - 1};
++        ggml_tensor* pt = pk::graph_input_tensor(ctx, GGML_TYPE_F32, 2, ne_p, p.data(), p.size() * 4);
++        int64_t ne_b[2] = {DK, H};
++        ggml_tensor* but = pk::graph_input_tensor(ctx, GGML_TYPE_F32, 2, ne_b, bu.data(), bu.size() * 4);
++        ggml_tensor* bvt = pk::graph_input_tensor(ctx, GGML_TYPE_F32, 2, ne_b, bv.data(), bv.size() * 4);
++        std::vector<int32_t>& vl = *(new std::vector<int32_t>{T});  // valid_len = T
++        int64_t vl_ne[1] = {1};
++        ggml_tensor* vlt = pk::graph_input_tensor(ctx, GGML_TYPE_I32, 1, vl_ne, vl.data(), vl.size() * 4);
++        ggml_tensor* fargs[7] = {qt, kt, vt, pt, but, bvt, vlt};
++        if (std::getenv("PK_DUMP_ONLY")) {
++            return ggml_cont(ctx, vt);   // debug: does the graph input copy work at all?
++        }
++        ggml_tensor* y = ggml_custom_4d(ctx, GGML_TYPE_F32, D, T, 1, 1, fargs, 7,
++                                       [](ggml_tensor*, int, int, void*) {}, 1, nullptr);
++        ggml_set_name(y, "pk_relpos_attn_f32");
++        return y;
++    }, out);
++    if (!ok) { std::fprintf(stderr, "graph failed\n"); return 1; }
++    write_f32(argv[10], out);
++    std::printf("out [DK=%d, H=%d, T=%d] -> %s (D=%d)\n", DK, H, T, argv[10], D);
++    pk::shutdown_backend();
++    return 0;
++}
+diff --git a/tests/bench_encoder_blocks.cpp b/tests/bench_encoder_blocks.cpp
+new file mode 100644
+index 0000000..bcaeb5b
+--- /dev/null
++++ b/tests/bench_encoder_blocks.cpp
+@@ -0,0 +1,116 @@
++// Developer tool: time the encoder blocks in isolation on the process-global
++// backend, at the shapes of a real clip, with the real weights:
++//
++//   bench_encoder_blocks <model.gguf> <a.wav>
++//
++// Prints ms for: subsampling, one conformer layer, standalone rel-pos
++// attention, standalone conv module (per-layer and x n_layers totals), plus
++// the full Encoder::forward as the reference the split must reconcile with.
++// Timings are the best of 3 after one warmup; values of the input only need
++// the right shapes, so layer input = the subsampled features and the conv
++// input reuses it.
++#include "audio_io.hpp"
++#include "backend.hpp"
++#include "conformer.hpp"
++#include "encoder.hpp"
++#include "ggml_graph.hpp"
++#include "mel_gpu.hpp"
++#include "model_loader.hpp"
++#include "pos_enc.hpp"
++#include "relpos_attention.hpp"
++#include "subsampling.hpp"
++#include <chrono>
++#include <cstdio>
++#include <string>
++#include <vector>
++
++namespace {
++template <typename F>
++double best_ms(F&& fn, int reps = 3) {
++    fn();  // warmup
++    double best = 1e9;
++    for (int i = 0; i < reps; ++i) {
++        const auto t0 = std::chrono::steady_clock::now();
++        fn();
++        const double ms = std::chrono::duration<double, std::milli>(
++                              std::chrono::steady_clock::now() - t0)
++                              .count();
++        if (ms < best) best = ms;
++    }
++    return best;
++}
++}  // namespace
++
++int main(int argc, char** argv) {
++    if (argc < 3) {
++        std::fprintf(stderr, "usage: bench_encoder_blocks <model.gguf> <a.wav> [attn_dump.f32]\n");
++        return 2;
++    }
++    pk::ModelLoader ml;
++    if (!ml.load(argv[1])) return 1;
++    pk::ensure_weights_realized(ml);  // tensors need their backend buffers before any graph
++    std::fprintf(stderr, "[step] model loaded\n");
++    pk::Audio a;
++    if (!pk::load_audio_16k_mono(argv[2], a)) {
++        std::fprintf(stderr, "bench_encoder_blocks: cannot read %s\n", argv[2]);
++        return 1;
++    }
++    std::fprintf(stderr, "[step] audio loaded (%zu samples)\n", a.samples.size());
++    pk::GpuMel mel(ml);  // the CUDA-path mel, as in encode_16k; MelFrontend aborts
++                         // on a non-CPU backend (host filterbank fetch).
++    std::vector<float> feats;
++    int n_mels = 0, T = 0;
++    mel.compute(a.samples, feats, n_mels, T);
++    std::fprintf(stderr, "[step] mel computed: %d mels x %d frames\n", n_mels, T);
++
++    // Subsample once for a real [T', d_model] layer input (row-major).
++    pk::Subsampling sub(ml);
++    std::vector<float> x;
++    int Tp = 0, d_model = 0, valid_len = 0;
++    sub.forward(feats, n_mels, T, x, Tp, d_model, valid_len);
++    std::fprintf(stderr, "[step] subsampled: T'=%d d=%d valid=%d\n", Tp, d_model, valid_len);
++    std::vector<float> pe;
++    pk::rel_pos_encoding(Tp, d_model, pe);
++    std::fprintf(stderr, "[step] pe built (%zu)\n", pe.size());
++    const int pos_len = 2 * Tp - 1;
++
++    pk::RelPosAttention attn(ml, 0);
++    pk::ConformerLayer layer(ml, 0);
++    pk::Encoder enc(ml);
++
++    std::vector<float> out, conv_out;
++    const double sub_ms = best_ms([&] { sub.forward(feats, n_mels, T, x, Tp, d_model, valid_len); });
++    const double layer_ms = best_ms([&] { layer.forward(x, Tp, pe, pos_len, valid_len, out); });
++    const double attn_ms = best_ms([&] { attn.forward(x, Tp, pe, pos_len, valid_len, out); });
++    const double conv_ms = best_ms([&] { layer.conv_module_forward(x, Tp, valid_len, conv_out); });
++    const double enc_ms = best_ms([&] { enc.forward(feats, n_mels, T, out, d_model, Tp); });
++
++    if (argc > 3) {
++        // Attention output dump for fused-vs-unfused parity localization.
++        attn.forward(x, Tp, pe, pos_len, valid_len, out);
++        FILE* f = std::fopen(argv[3], "wb");
++        if (!f) return 1;
++        std::fwrite(out.data(), sizeof(float), out.size(), f);
++        std::fclose(f);
++        std::fprintf(stderr, "[dump] attention out [T'=%d, D=%d] -> %s\n", Tp, d_model, argv[3]);
++    }
++
++    const int n_layers = (int)ml.config().n_layers;
++    const double ffn_ms = layer_ms - attn_ms - conv_ms;
++    std::printf("T_mel=%d  T'=%d (valid %d)  d_model=%d  layers=%d\n",
++                T, Tp, valid_len, d_model, n_layers);
++    std::printf("full encoder            : %7.1f ms  (reference)\n", enc_ms);
++    std::printf("subsampling             : %7.1f ms\n", sub_ms);
++    std::printf("one conformer layer      : %7.1f ms  (x%d = %.0f ms)\n",
++                layer_ms, n_layers, layer_ms * n_layers);
++    std::printf("  rel-pos attention     : %7.1f ms  (x%d = %.0f ms)\n",
++                attn_ms, n_layers, attn_ms * n_layers);
++    std::printf("  conv module           : %7.1f ms  (x%d = %.0f ms)\n",
++                conv_ms, n_layers, conv_ms * n_layers);
++    std::printf("  FFN1+FFN2+norms (res) : %7.1f ms  (x%d = %.0f ms)\n",
++                ffn_ms, n_layers, ffn_ms * n_layers);
++    std::printf("sum(sub + %d*layer)     : %7.1f ms  vs full %.1f ms\n",
++                n_layers, sub_ms + layer_ms * n_layers, enc_ms);
++    pk::shutdown_backend();  // model objects are gone: release before the driver
++    return 0;
++}
+diff --git a/tests/bench_mmq_q8.cpp b/tests/bench_mmq_q8.cpp
+new file mode 100644
+index 0000000..400a866
+--- /dev/null
++++ b/tests/bench_mmq_q8.cpp
+@@ -0,0 +1,100 @@
++// Developer tool: Check 0 for the kernel session. Times, on the same persistent
++// backend the encoder uses:
++//   96x FFN1 GEMM  [4096,1024] x [1024,850]   Q8_0 vs F32 (cuBLAS)
++//   96x FFN2 GEMM  [1024,4096] x [4096,850]   Q8_0 vs F32
++//   96x (norm + SiLU + add) elementwise       (the non-GEMM middle cost)
++// and prints ms and effective TOPS per arm. Weights are random and quantized on
++// the host with ggml_quantize_chunk, so the MMQ kernel sees real Q8_0 blocks.
++#include "backend.hpp"
++#include "ggml.h"
++#include "ggml_graph.hpp"
++#include "graph_builder.hpp"
++
++#include <chrono>
++#include <cstdio>
++#include <random>
++#include <vector>
++
++namespace {
++using Clock = std::chrono::steady_clock;
++
++double best_ms(const std::function<void()>& fn, int reps = 3) {
++    fn();  // warmup
++    double best = 1e9;
++    for (int i = 0; i < reps; ++i) {
++        const auto t0 = Clock::now();
++        fn();
++        const double ms =
++            std::chrono::duration<double, std::milli>(Clock::now() - t0).count();
++        if (ms < best) best = ms;
++    }
++    return best;
++}
++
++void gemm_arm(const char* label, int K, int N, int T, int ops, ggml_type wtype) {
++    std::mt19937 rng(42);
++    std::uniform_real_distribution<float> dist(-1.f, 1.f);
++    std::vector<float> wf((size_t)K * N), act((size_t)K * T);
++    for (auto& v : wf) v = dist(rng);
++    for (auto& v : act) v = dist(rng);
++    std::vector<uint8_t> wq;
++    if (wtype == GGML_TYPE_Q8_0) {
++        wq.resize(ggml_row_size(GGML_TYPE_Q8_0, K) * N);
++        ggml_quantize_chunk(GGML_TYPE_Q8_0, wf.data(), wq.data(), 0, N, K, nullptr);
++    }
++    std::vector<float> out;
++    const double ms = best_ms([&] {
++        pk::run_graph(0, 0, [&](ggml_context* ctx) -> ggml_tensor* {
++            int64_t ne_w[2] = {K, N};
++            ggml_tensor* w =
++                wtype == GGML_TYPE_Q8_0
++                    ? pk::graph_input_tensor(ctx, GGML_TYPE_Q8_0, 2, ne_w, wq.data(), wq.size())
++                    : pk::graph_input_tensor(ctx, GGML_TYPE_F32, 2, ne_w, wf.data(),
++                                             wf.size() * sizeof(float));
++            int64_t ne_a[2] = {K, T};
++            ggml_tensor* a = pk::graph_input_tensor(ctx, GGML_TYPE_F32, 2, ne_a, act.data(),
++                                                   act.size() * sizeof(float));
++            ggml_tensor* acc = nullptr;
++            for (int i = 0; i < ops; ++i) {
++                ggml_tensor* y = ggml_mul_mat(ctx, w, a);
++                acc = acc ? ggml_add(ctx, acc, y) : y;
++            }
++            return acc;
++        }, out);
++    });
++    const double flops = (double)ops * 2.0 * K * N * T;
++    std::printf("%-28s %4dx  %8.1f ms   %5.1f TOPS\n", label, ops, ms, flops / (ms / 1000.0) / 1e12);
++}
++
++void elementwise_arm(int ops, int D, int T) {
++    std::mt19937 rng(7);
++    std::uniform_real_distribution<float> dist(-1.f, 1.f);
++    std::vector<float> in((size_t)D * T);
++    for (auto& v : in) v = dist(rng);
++    std::vector<float> out;
++    const double ms = best_ms([&] {
++        pk::run_graph(0, 0, [&](ggml_context* ctx) -> ggml_tensor* {
++            int64_t ne[2] = {D, T};
++            ggml_tensor* x = pk::graph_input_tensor(ctx, GGML_TYPE_F32, 2, ne, in.data(),
++                                                   in.size() * sizeof(float));
++            for (int i = 0; i < ops; ++i) {
++                ggml_tensor* y = ggml_silu(ctx, ggml_norm(ctx, x, 1e-5f));
++                x = ggml_add(ctx, x, y);
++            }
++            return x;
++        }, out);
++    });
++    std::printf("%-28s %4dx  %8.1f ms\n", "norm+SiLU+add [1024,850]", ops, ms);
++}
++}  // namespace
++
++int main() {
++    std::printf("device: %s\n", pk::global_backend().device_name());
++    gemm_arm("FFN1 Q8_0 MMQ", 1024, 4096, 850, 96, GGML_TYPE_Q8_0);
++    gemm_arm("FFN1 F32 cuBLAS", 1024, 4096, 850, 96, GGML_TYPE_F32);
++    gemm_arm("FFN2 Q8_0 MMQ", 4096, 1024, 850, 96, GGML_TYPE_Q8_0);
++    gemm_arm("FFN2 F32 cuBLAS", 4096, 1024, 850, 96, GGML_TYPE_F32);
++    elementwise_arm(96, 1024, 850);
++    pk::shutdown_backend();
++    return 0;
++}

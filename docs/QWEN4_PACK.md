@@ -72,9 +72,21 @@ artifact (~11 GB). Keep it outside Git and verify its source in `MODELS.md`.
 ## Verify
 
 ```bash
-./scripts/run-strata.sh --help
+./scripts/run_qwen4.sh --help
+./scripts/run_polystrata_qwen4.sh --help
 nvidia-smi --query-gpu=memory.used,memory.free --format=csv,noheader
 ```
 
 The 24K validation used 23,861 prompt tokens, KV grown to 24,576 cells, 2,315
 expert slots, 354.6 tok/s prefill and 31.5 tok/s decode at 7,849 MiB peak.
+
+## Expert type repack (Q3_K postmortem)
+
+`tools/repack_experts_type.py` requantizes routed gate/up experts **in place**
+to a shorter block type (Q3_K 110 B inside IQ4_XS 136 B), patching only the
+tensor type. Regenerate the pack with `iq_pack.py --compat-bf16` afterwards.
+
+Q3_K was **rejected by measurement**: decode 47.6 → 20.0 tok/s @4K because the
+generic CPU `vec_dot` runs at 5.2 GB/s vs 15.0 on the IQ4_XS path. The tool is
+still valid for a future **IQ3_XXS/IQ3_S** repack, which uses the fast
+`iq256/iq512` kernels (requires the llama.cpp quantize toolchain + imatrix).

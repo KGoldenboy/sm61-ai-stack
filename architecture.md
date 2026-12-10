@@ -15,7 +15,7 @@ flowchart LR
     Client -->|":8081"| Poly["PolyStrata (strata-poly)<br/>Qwen4 35B-A3B 128K BasinKV"]
     Client -->|":8084"| Ext["Extensa (dp4a)<br/>Qwen4 35B-A3B NVFP4 128K<br/>75 tok/s · 46 @16K"]
     Client -->|":8082"| LlamaSrv["llama-server b12974 sm_61<br/>12 profils (Spark, MiniCPM5, LFM2.5, Bolt, Ministral, Aion, Ornith, TwIL)"]
-    Client -->|":8093"| Kindi["Kindi 0.9<br/>Bonsai 64K / Zero-Cool 12K / etc."]
+    Client -->|":8093"| Kindi["Kindi 0.9 (optional)<br/>Bonsai 64K / Zero-Cool 12K / etc."]
     Client -->|":5001"| Kobold["KoboldCpp<br/>Gemma 4 / Aurum / Vision"]
     Client -->|":1234 / CLI"| TTI["TTI (sd.cpp f036d77)<br/>TwinFlow / Z-Image / Qwen-2.1-Turbo / FLUX.3 Klein"]
     Client -->|"CLI"| Tools["Outils dédiés<br/>parakeet.cpp / trellis.cpp / llama-qwen4"]
@@ -24,7 +24,7 @@ flowchart LR
     Poly --> NVMeQwen
     Ext --> NVMeQwen
     LlamaSrv --> NVMeModels["NVMe: koboldcpp/models (60 Go)"]
-    Kindi --> NVMeKindi["NVMe: ~/.kindi (27 Go) + models/"]
+    Kindi --> NVMeKindi["Optional: ~/.kindi removed 2026-12-09"]
     Kobold --> NVMeModels
     Kobold -.->|"symlinks optionnels"| LUKS["LUKS externe: backups/models (129 Go)"]
     TTI --> NVMeTTI["NVMe: $HOME/apps/TTI (44 Go)"]
@@ -45,11 +45,11 @@ flowchart LR
   - Draft MTP : `$HOME/apps/qwen4-nvme/mtp-rt-q4` (`497 Mo`)
 - **Paramètres clés** : `--max-context 32768`, `--kv int8`, `--kv-grow`, `--ple-io direct`, `--vram-reserve-mib 256`, `--spec 2 --spec-min-p 0.35`, `STRATA_NO_ARENA_THP=1`
 - **Cache / profil** : `--expert-profile` + `--expert-profile-save` sur `obliteratus/expert-profile.bin`, `--prompt-cache 3`, `--conversation-cache-slots 1`, `--conversation-cache-mib 1024`
-- **Performances mesurées** : `--vram-reserve-mib 256`, 354,6 tok/s prefill @ 23 861 tok, 31,5–35,0 tok/s decode, 2 315 slots (`3,67 GiB`), 7 849 MiB peak, hit rate 78,1–80,7 % (100 % NVMe).
+- **Performances mesurées (x16, engine 0.1.77)** : 613 tok/s prefill @4K, 46,4–47,5 decode ; 584–590 prefill / 46,8 decode @24K ; 2 315 slots, 7 897 MiB peak, `--pcie-frac 0`.
 
 ### 2. PolyStrata — Port `8081`
-- **Binaire** : `$HOME/apps/polystrata/build-sm61/strata-poly` via `$HOME/apps/polystrata/terminal/serve/server.py`
-- **Version / tag** : `v0.2.20-poly.10` ; branche + tag `qwen4-sm61-poly10`, commit `1cc0767`.
+- **Binaire** : `$HOME/apps/polystrata/build-sm61-mmq/strata-poly` via `$HOME/apps/polystrata/terminal/serve/server.py`
+- **Version / tag** : upstream `main` `3649b66fa` + `-DSTRATA_POLY_MMQ=ON` ; `--ple-gguf` natif (PR #496).
 - **Patch local** : `polystrata/patches/polystrata-ple-gguf.patch` (`--ple-gguf` + shard PLE Qwen4).
 - **Dépendance** : `libcublas.so.12` via `LD_LIBRARY_PATH=$HOME/cuda-12.8/lib64` (le binaire n'a pas de `--version`).
 - **Lanceur** : [run_polystrata_qwen4.sh](scripts/run_polystrata_qwen4.sh)
@@ -90,7 +90,7 @@ flowchart LR
   - `voltron-1.1` (`32K`) : symlink LUKS `Voltron-1.1-Mini-Uncensored-AD-Q6_K.gguf` (`1 967 MiB`, `80,1 tok/s`).
   - `lfm3-atomic` (`32K`) : symlink LUKS `LFM3-1.7B-Uncensored-AD-Q6_K.gguf` (`1 967 MiB`, `95,1 tok/s`).
 
-### 3. Kindi 0.9 — Port `8093`
+### 3. Kindi 0.9 — Port `8093` (optionnel, non re-testé depuis le 2026-12-08)
 - **Code & venv** : `$HOME/apps/kindi/` (`.venv/bin/python -m kindi`)
 - **Lanceur** : [run_kindi.sh](scripts/run-kindi.sh)
 - **Configuration globale** : `$HOME/.kindi/kindi.conf` (`ctx = 65536`, `repeat_stop = 1`, `head = exact`, `reasoning_effort = medium`)
@@ -126,7 +126,7 @@ flowchart LR
 | --- | --- | --- | --- |
 | `$HOME/apps/qwen4-nvme` | NVMe | Modèle Qwen4 Obliteratus trunk40 (`UD-IQ4_XS`), PLE, profils experts, drafts (`mtp-rt-q4`, `dflash2-qwen4`) | 32 Go |
 | `$HOME/apps/koboldcpp/models` | NVMe | GGUF locaux actifs + symlinks vers le disque LUKS externe | ~60 Go |
-| `$HOME/.kindi` | NVMe | Packs Kindi (`pack/`, `packs/`), modèle `lightning`, état | ~27 Go |
+| `$HOME/.kindi` | NVMe | Packs Kindi (`pack/`, `packs/`), modèle `lightning`, état | **supprimé le 2026-12-09** pour libérer le NVMe |
 | `$HOME/apps/TTI` | NVMe | `sd.cpp` (`f036d77`, `sm_61`) + quatuor TTI (`models/{diffusion,llm,vae,lora,upscale,prompts}`) + base Qwen 2.1 | ~44 Go |
 | `$LUKS_MOUNT/backups/models` | Disque LUKS | Archive froide + modèles ponctuels (`Unlimited-SVG`, `Qwen3VL`, `morgana`, `models/image/*`) | ~129 Go |
 
@@ -135,7 +135,7 @@ flowchart LR
 ## Contraintes matérielles et pièges connus
 
 1. **Pascal `sm_61` (GTX 1080, 8 Go VRAM)** :
-   - Strata `--vram-reserve-mib 256` validé à 24K (23 861 tokens) : 2 315 slots (+118 vs 448), 338–426 MiB libres, préfill 354–362 tok/s, décodage 31,5–35,0 tok/s, sans OOM. `192` passe aussi mais ne gagne que ~40 slots avec 272 MiB libres : garder `256`.
+   - Strata `--vram-reserve-mib 256` validé à 24K (23 861 tokens) : 2 315 slots, 7 897 MiB peak, préfill 584–590 tok/s, décodage 46,8 tok/s, sans OOM. `--pcie-frac 0` est le levier x16 (+32,6 % @24K).
    - Sur `trellis.cpp`, `--no-fa` est requis (pas de FlashAttention hardware Pascal pour ce pipeline).
    - Un seul serveur GPU lourd actif à la fois ; les lanceurs appellent `tools/check_gpu_free.sh` (seuil **500 MiB** pour LLM, **6 500 MiB** pour `run_tti.sh`) et bloquent si `sd-server` tourne (`run_tti.sh stop`).
 2. **Mémoire hôte (31 GiB RAM) & swap** :

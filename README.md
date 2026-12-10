@@ -1,9 +1,10 @@
 # sm61-ai-stack
 
 A reproducible local AI stack for a **GTX 1080 8 GB (Pascal `sm_61`)**:
-LLM serving, long-context Qwen4, Kindi, KoboldCpp, text-to-image and
-text/image-to-video. The repository contains the **recipes, configs,
-launchers, patches and benchmark data** — not the model weights.
+LLM serving, long-context Qwen4, OCR, ASR, TTS, text-to-image and
+text/image-to-video, behind one OpenAI-compatible router. The repository
+contains the **recipes, configs, launchers, patches and benchmark data** — not
+the model weights.
 
 Tested on:
 
@@ -21,18 +22,25 @@ Tested on:
 | Engine | Port | Role | Best current choice |
 |---|---:|---|---|
 | `llama-server` | `8082` | Fast dense/MoE GGUF, vision, LoRA | `lfm25` 118 tok/s · `nemotron-bolt` 60.9 · `ornith-vl` 55.0 vision |
-| Kindi | `8093` | Small/ternary/long-context | `voltron` 139 · `lfm3` 107 · `lightning` 105 @16K · `bonsai` 28 @64K |
-| Strata | `8080` | Qwen4 35B-A3B, 32K, NVMe experts | 354.6 prefill / 31.5–35.0 decode |
-| PolyStrata | `8081` | Qwen4 35B-A3B, 128K BasinKV | 20.9–23.1 tok/s |
-| Extensa | `8084` | Qwen4 35B-A3B NVFP4, 128K, `dp4a` MoE + DFlash2 | 74.95 decode / 45.67 @16K · 238.4 prefill |
+| Kindi | `8093` | Small/ternary/long-context (optional) | `voltron` 139 · `lfm3` 107 · `lightning` 105 @16K (unverified since 2026-12-08) |
+| Strata | `8080` | Qwen4 35B-A3B, 32K, NVMe experts | **613 prefill / 46.4–47.5 decode @4K** · 46.8 @24K |
+| PolyStrata | `8081` | Qwen4 35B-A3B, 128K BasinKV | **702.4 / 35.0 @4K** · 414.5 / 35.3 @64K |
+| Extensa | `8084` | Qwen4 35B-A3B NVFP4, 128K, `dp4a` MoE + DFlash2 | 74.95 decode / 45.67 @16K · 238.4 prefill (pre-x16) |
+| OCR | CLI / `8000` | PaddleOCR-VL 1.8 + PP-OCRv6 wall | **98.03 % global · 216 s comparable / 42 pages** |
+| ASR | CLI / `8000` | Fluid Speech Pro Q8_0 | **180× RT** (68 s) · **244× RT** (1,232 s, B=4) |
+| TTS | `8095` / `8000` | Reverb TTS (server + `reverb_sm61`) | **42.1× RT** C4 · 35.6× C2 · 46× batch |
 | KoboldCpp | `5001` | Optional RP/story WebUI | `gemma` 23.1 · `aurum` 70.5 |
-| TTI (`sd.cpp`) | CLI / `1234` | Text-to-image | `fast --tae --i8` 28.05 s · `klein2` 34.9 s |
-| TTV/I2V (`sd.cpp`) | CLI | Text/image-to-video | `fast-tae` 16.17 s · `fast` 137.78 s |
+| TTI (`sd.cpp`) | CLI / `1234` | Text-to-image | `klein2 --tae` 34.9 s · `klein2 --i8` 4.61 s @512² |
+| TTV/I2V (`sd.cpp`) | CLI | Text/image-to-video | `fast-tae` 16.17 s · `fast` 137.78 s (stock build) |
+| Router (`llama-swap`) | `8000` | One OpenAI API for every engine, on-demand swap | `./scripts/run-router.sh` |
 
 Full tables: [`All_benchmarks.md`](All_benchmarks.md) · model/engine map:
 [`architectures.md`](architectures.md) · Strata/PolyStrata/Kindi details:
-[`strata_poly_kindi_configs.md`](strata_poly_kindi_configs.md) · Extensa
-details: [`extensa/README.md`](extensa/README.md).
+[`strata_poly_kindi_configs.md`](strata_poly_kindi_configs.md) · Extensa:
+[`extensa/README.md`](extensa/README.md) · hardware/toolchain:
+[`docs/HARDWARE.md`](docs/HARDWARE.md) · rejected ledger:
+[`docs/REJECTED.md`](docs/REJECTED.md) · method:
+[`docs/BENCH_METHOD.md`](docs/BENCH_METHOD.md).
 
 ## Quick start
 
@@ -64,7 +72,11 @@ Then:
 ./scripts/run_llama.sh lfm25
 ./scripts/run_qwen4.sh
 ./scripts/run_polystrata_qwen4.sh
-./scripts/run-kindi.sh list
+./scripts/run-kindi.sh list          # optional; local engine removed 2026-12-09
+
+# OCR / ASR / TTS: see docs/OCR.md, docs/ASR.md, docs/TTS.md
+# One OpenAI endpoint for every engine (on-demand swap, 300 s TTL)
+./scripts/run-router.sh   # http://127.0.0.1:8000/v1 — TTV: /upstream/ttv/sdcpp/v1/vid_gen
 ```
 
 ## Repository layout
@@ -79,17 +91,23 @@ models.lock                    machine-readable download manifest
 BUILD.md                       pinned commits, CUDA/toolchain, build flags
 SYSTEM.md                      hardware, headless, swap, GPU rules
 configs/                       templates; rendered by scripts/render-configs.sh
-scripts/                       bootstrap, build, download, run, verify
+scripts/                       bootstrap, build, download, run, verify, router
 patches/                       local patches for upstream engines
+  historical/                  obsolete Strata/PolyStrata patches (rollback only)
 bench/                         harness + sanitized metrics JSONL
-docs/                          pack generation, TTI/TTV, troubleshooting
+docs/                          hardware, method, rejected ledger, router, ASR/TTS/OCR/TTI
+asr/                           parakeet.cpp patches, stt_client, build recipe
+tts/                           reverb_sm61 engine, gguf_reverb tools, tts_batch
+ocr/                           OCR runners, final results, build recipe (no page images)
 extensa/                       Extensa engine: README, sm61 dp4a report, bench prompt + sweep
+tools/                         repack_experts_type.py and small utilities
 ```
 
 ## What is intentionally not included
 
-- model weights (`.gguf`, `.safetensors`, `.bin`, `.pth`)
-- generated images/videos and TTI/TTV outputs
+- model weights (`.gguf`, `.safetensors`, `.bin`, `.pth`, `.nemo`)
+- generated images/videos/audio and TTI/TTV/TTS outputs
+- personal voice references, transcripts, or OCR page images
 - HF cache, Kindi packs/caches, `.venv`, build directories
 - chat logs, benchmark raw text, private prompts
 - personal paths, SSH keys, API tokens, LUKS UUIDs
@@ -98,14 +116,16 @@ The model manifest links to upstream Hugging Face repositories; for custom
 quants, `MODELS.md` gives the base model + conversion/derivation command.
 
 `extensa/` holds the docs and bench harness for the Extensa engine itself
-(README, full sm_61 dp4a report, fixed benchmark prompt, sweep script);
-the engine runs from the external `KGoldenboy/extensa` fork — see
-[`extensa/README.md`](extensa/README.md).
+(README, full sm_61 dp4a report, fixed benchmark prompt, sweep script). The
+Pascal backend is now upstream (`dialectmaterial/extensa` main ≥ `f69677e`); the
+old `KGoldenboy/extensa` tag `sm61-dp4a-v1` is kept for reproduction.
 
 ## Hardware rules
 
 - One heavy GPU engine at a time: `Strata`, `PolyStrata`, `Extensa`,
-  `llama-server`, Kindi, KoboldCpp or TTI `sd.cpp`.
+  `llama-server`, OCR, ASR, TTS, Kindi, KoboldCpp or TTI `sd.cpp`.
+- PCIe is **Gen3 x16** only after removing the second NVMe that forced x8; see
+  [`docs/HARDWARE.md`](docs/HARDWARE.md). Idle Gen1 is ASPM.
 - `scripts/check_gpu_free.sh` refuses to start under 500 MiB free (LLMs) or
   6,500 MiB (TTI), and blocks if `sd-server` is running.
 - `run-llama.sh` uses `-np 1`; override with `-np 4` only if you need
@@ -116,9 +136,10 @@ the engine runs from the external `KGoldenboy/extensa` fork — see
 ## Upstream projects
 
 `llama.cpp`, `Strata`, `PolyStrata`, `Kindi`, `stable-diffusion.cpp`,
-`KoboldCpp`. Extensa runs from the `KGoldenboy/extensa` fork (tag
-`sm61-dp4a-v1`). See [`NOTICE`](NOTICE) and [`BUILD.md`](BUILD.md); model
-licenses remain with their authors.
+`KoboldCpp`, `parakeet.cpp`, `audio.cpp`, `llama-swap`. Extensa is upstream at
+`dialectmaterial/extensa` (the old fork tag is historical). See
+[`NOTICE`](NOTICE) and [`BUILD.md`](BUILD.md); model licenses remain with their
+authors.
 
 ## License
 
