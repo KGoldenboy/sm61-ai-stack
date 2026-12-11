@@ -17,6 +17,7 @@
 | parakeet.cpp | `2eac2e7` + W3/Wave-2 patches | 4 patches in `patches/parakeet/` | `$HOME/apps/ASR/parakeet.cpp` |
 | audio.cpp | `d96163e` (local) | Wave-2 patch in `patches/audio.cpp/` | `$HOME/apps/TTS/newModels/tts/audio.cpp` |
 | OCR | no upstream pin | PaddleOCR-VL 1.8 Q8_0 + `800k4320`, llama.cpp `bce709a` + `fattn-d72-sm61`, `build-fa72` | `$HOME/apps/OCR` |
+| DUNNO proxy (add-on) | upstream `main` | pin `dab1208` (Apache-2.0), vendorisé localement, non redistribué | `addons/dunno-proxy/` |
 
 ## Qwen4 — artefacts (`benthecarman/Qwen4-35B-A3B-uncensored-GGUF` → trunk40)
 
@@ -73,6 +74,8 @@
 | 8084 | Extensa Qwen4 128K |
 | 8093 | Kindi (optionnel) |
 | 8095 | Reverb TTS `audiocpp_server` |
+| 18891 | DUNNO proxy minimal (optionnel, devant `llama-server`/`llama-swap`) |
+| 18892 | DUNNO proxy consensus (optionnel, 1 slot série) |
 | 5001 | KoboldCpp |
 | 1234 | TTI `sd-server` (optionnel) |
 
@@ -83,6 +86,7 @@
 - **PolyStrata :** binaire `build-sm61-mmq/strata-poly` (`main 3649b66fa` + MMQ), dépend de `libcublas.so.12` via `LD_LIBRARY_PATH=$HOME/cuda-12.8/lib64`.
 - **Kindi :** optionnel/non vérifié ; moteur local supprimé le 2026-12-09 pour libérer le NVMe, patchs/config conservés.
 - **Garde-fou GPU :** `scripts/check_gpu_free.sh`, seuil paramétrable (`500 MiB` par défaut pour les LLM, `6500 MiB` pour `run-tti.sh`) + blocage si `sd-server` tourne en arrière-plan, appelé par `run.sh`, `run_qwen4.sh`, `run_polystrata_qwen4.sh`, `run_llama.sh`, `run-kindi.sh`, `run-tti.sh`.
+- **DUNNO proxy (optionnel) :** CPU uniquement, aucun VRAM ; clone upstream épinglé dans `addons/dunno-proxy/vendor/` (ignoré), ne modifie aucun moteur. Défaut minimal `:18891` ; consensus `:18892` ; loop guard minimal patché seulement si `SM61_LOOP_GUARD=1`.
 - **Nouveaux GGUF (`koboldcpp/models/`, 5 décembre 2026) :** `Spark-X2.6-4B-abliterated-Q4_K_M.gguf` + `Spark-X2.6-4B-DSpark.gguf`, `MiniCPM5-2B-heretic-abliterated-Q6_K.gguf` + `MiniCPM5-2B-DSpark-Q8_0.gguf`, `lfm25-8b-abliterated-Q4_K_M.gguf`, `Nemotron-3.5-Bolt-E4B-Heretic-UD-Q4_K_XL.gguf` + `Nemotron-3.5-Bolt-E4B-DFlash-Q8_0.gguf`, `Ministral-3-8B-Uncensored.i1-Q4_K_M.gguf`, `Ornith-1.5-9B-uncensored.i1-IQ4_XS.gguf` (+ `DFlash-Q4_K_M` + `mmproj-Q8_0`), `TwIL-8B-Q4_K_M-verbose-heretic.gguf` (+ `harbor-hermes-lora-F16`), plus symlinks LUKS `LFM3-1.7B-Uncensored-AD-Q6_K.gguf` et `Aion-1.0-Instruct-2.3B-Uncensored-AD-Q6_K.gguf`.
 - **Nettoyage :** `ringloop-llamacpp` supprimé et références retirées de `bench/bench.py` ; `qwen4-nvme/uncensored/`, `qwen4-nvme/obliteratus-src/` et anciens profils/configs `uncensored` supprimés (bascule sur `benthecarman/Qwen4-35B-A3B-uncensored-GGUF`) ; Ornith purgé (réinstallé en version `Ornith-1.5-9B-uncensored` + DFlash/mmproj).
 

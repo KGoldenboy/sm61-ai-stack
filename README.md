@@ -46,6 +46,16 @@ Full tables: [`All_benchmarks.md`](All_benchmarks.md) · model/engine map:
 [`docs/REJECTED.md`](docs/REJECTED.md) · method:
 [`docs/BENCH_METHOD.md`](docs/BENCH_METHOD.md).
 
+## Optional add-on: DUNNO proxy
+
+[`addons/dunno-proxy/`](addons/dunno-proxy/README.md) runs the upstream
+DUNNO minimal proxy in front of one OpenAI-compatible backend: KV-prefix-safe
+context compaction, deterministic tool JSON repair and `<think>` splitting,
+with no GPU memory. It is opt-in and does not change the existing engines.
+Start with `./scripts/run_llama.sh ornith --port 18080 --ctx 16384`, then see
+the add-on README. The SSE loop guard is a patched minimal-mode option, not
+the upstream default.
+
 ## Quick start
 
 ```bash

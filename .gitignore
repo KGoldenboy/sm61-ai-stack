@@ -74,3 +74,7 @@ ocr/server-*.log
 ocr/bench/
 scripts/download-isvalorum-qwen4.sh
 scripts/prepare-isvalorum-single-shard.sh
+
+# DUNNO proxy add-on runtime (upstream clone + patched copy)
+addons/dunno-proxy/vendor/
+addons/dunno-proxy/.runtime/

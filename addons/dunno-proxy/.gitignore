@@ -1,0 +1,5 @@
+vendor/
+.runtime/
+.env
+.env.*
+!.env.example
