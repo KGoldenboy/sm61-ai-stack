@@ -8,8 +8,8 @@ set -euo pipefail
 
 HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 # shellcheck disable=SC1091
-source "$HERE/env.example"
 if [[ -f "$HERE/.env" ]]; then source "$HERE/.env"; fi
+source "$HERE/env.example"
 
 PIN="dab1208b3d517b212a08603a6dc5857da0615461"
 MODE="${SM61_MODE:-minimal}"
@@ -26,8 +26,8 @@ for arg in "$@"; do
 done
 
 case "$MODE" in
-  minimal)   PORT="${SM61_PROXY_PORT_MINIMAL:-18891}" ;;
-  consensus) PORT="${SM61_PROXY_PORT_CONSENSUS:-18892}" ;;
+  minimal)   PORT="${PROXY_PORT:-${SM61_PROXY_PORT_MINIMAL:-18891}}" ;;
+  consensus) PORT="${PROXY_PORT:-${SM61_PROXY_PORT_CONSENSUS:-18892}}" ;;
   *) echo "SM61_MODE must be minimal or consensus, got: $MODE" >&2; exit 2 ;;
 esac
 
@@ -109,7 +109,7 @@ fi
 CMD=(
   python3 -u "$SRC"
   --profile mac-metal
-  --model-profile generic
+  --model-profile "${SM61_MODEL_PROFILE:-generic}"
   --engine-has-0079 0
   --bind "${PROXY_HOST:-127.0.0.1}"
   --port "$PORT"

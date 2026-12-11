@@ -87,7 +87,10 @@ Copy `env.example` to `.env` and edit only what you need:
 |---|---|---|
 | `MODEL_PROFILE` | `ornith` | `run_llama.sh` profile to start manually |
 | `MODEL_NAME` | `ornith` | label sent to the proxy |
+| `SM61_MODEL_PROFILE` | `generic` | `generic`, `qwen4_moe`, or `inkling2` |
 | `BACKEND_PORT` | `18080` | direct `llama-server` port |
+| `PROXY_HOST` | `127.0.0.1` | proxy bind address |
+| `PROXY_PORT` | empty | optional alias overriding the selected mode's port |
 | `SM61_PROXY_PORT_MINIMAL` | `18891` | minimal proxy port |
 | `SM61_PROXY_PORT_CONSENSUS` | `18892` | consensus proxy port |
 | `SM61_CTX` | `16384` | must match the backend `-c` |
@@ -114,6 +117,35 @@ Live-tested on 2026-12-11: proxy on `:18894` in front of `llama-swap` on
 `:8000`, with `--backend-name ornith` and `SM61_BACKEND_MODEL` empty. A request
 with `model: minicpm5` made the router load `minicpm5`, proving that the
 client's model field is forwarded rather than pinned to the proxy label.
+
+Note: `GET /v1/models` on the proxy returns its own synthetic list (the
+`--backend-name` label), not the router's full model list. Clients that
+auto-discover models should read `:8000/v1/models` directly or set model IDs
+manually.
+
+## Stage 2 benchmark
+
+The speculative-decoding comparison is opt-in and sequential (one GPU engine at
+a time):
+
+```bash
+cd addons/dunno-proxy
+./bench/run_stage2.sh
+```
+
+It runs `ornith` in the symmetric order `dflash -> ngram -> nodraft -> nodraft
+-> ngram -> dflash`, then a 32K `ngram` VRAM probe. Results are sanitized JSON
+under `.runtime/stage2_*` (gitignored): no prompts, generated text, local
+paths, or PIDs. The thermal gate is `<= 50 C` at start and `nvidia-fan-set 75`
+when available; `scripts/check_gpu_free.sh` still enforces one heavy engine.
+
+For a Qwen4 smoke, start one engine (Strata `:8080` or Extensa `:8084`) and:
+
+```bash
+SM61_MODEL_PROFILE=qwen4_moe MODEL_NAME=Qwen4-35B-A3B-uncensored-IQ4_XS \
+BACKEND_PORT=8080 SM61_CTX=4096 SM61_COMPACT_LIMIT=2200 PROXY_PORT=18893 ./run.sh
+PROXY_URL=http://127.0.0.1:18893 MODEL_NAME=Qwen4-35B-A3B-uncensored-IQ4_XS python3 smoke.py
+```
 
 ## What this add-on does not do
 
@@ -146,6 +178,44 @@ The 2.3K floor is expected: the proxy deliberately keeps the system/task
 messages and the last 8 messages verbatim, so this is not a hard 2200-token
 cap. The watermark is stable across turns, which is the property the KV cache
 needs.
+
+## Stage 2 results (2026-12-11, one-run provisional)
+
+Thermal A/B/C/C/B/A on `ornith`, 16K, `temperature=0`, `top_k=1`, `seed=42`,
+`enable_thinking=false`, starts <= 50 C, fan 75 %. Values are medians of the
+two symmetric runs; no raw prompts or generated text are stored.
+
+| Arm | `code_refactor` decode | `fresh_prose` decode | Draft accept | Peak VRAM |
+|---|---:|---:|---:|---:|
+| `dflash` (default, 731 MiB drafter) | **72.29 tok/s** | **37.16 tok/s** | 0.979 | 7,253 MiB |
+| `ngram-mod` (no drafter) | **85.69 tok/s** | 35.98 tok/s | 0.749 | 5,045 MiB |
+| `nodraft` (floor) | 35.42 tok/s | 36.19 tok/s | - | 5,045 MiB |
+| `ngram-mod`, 32K probe | **86.67 tok/s** | - | 0.749 | **5,397 MiB** |
+
+Reading:
+
+- `ngram-mod` is **+18.5 %** on the copy-heavy code edit and **2.42x** the
+  no-draft floor, with **0 MiB** of drafter.
+- It is **-3.2 %** on fresh prose. That is small but not a free win, so
+  `ornith` keeps DFlash as the default; `ornith-32k` is now an opt-in profile.
+- The 32K probe stays at **5,397 MiB**, so dropping the 731 MiB drafter does
+  unlock 32K on the 8 GB card. This is the main actionable result.
+- SHA-256 of the emitted text matched across `dflash`, `ngram` and `nodraft`
+  for `code_refactor` (`0e1f10c6bb72`), and `ngram`/`nodraft` matched for
+  `fresh_prose` (`9c75695a0398`). `dflash` differed on prose
+  (`efcb0d5c2003`), which is expected from floating-point reordering in the
+  batched verify path.
+
+### Stage 2B — Qwen4 Strata smoke
+
+`SM61_MODEL_PROFILE=qwen4_moe` in front of Strata `:8080`
+(`Qwen4-35B-A3B-uncensored-IQ4_XS`), 4K/2200:
+
+| Check | Result |
+|---|---|
+| Compaction turns | prompt **2,255 -> 2,276** tokens, `compacted=true` both |
+| KV reuse | `cached_tokens=2,251`; wall **5.48 s -> 1.48 s** |
+| Smoke | all checks pass (profile assertion accepts `qwen4_moe`) |
 
 ## Verification
 

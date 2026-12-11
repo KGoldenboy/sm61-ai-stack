@@ -37,6 +37,7 @@ Detailed numbers: [`All_benchmarks.md`](All_benchmarks.md). Engine deep-dive: [`
 | Best FR/EN balance | llama-server | `nemotron-bolt` | **60.9 tok/s** | DFlash Q8_0, tools, brief |
 | Best FR style / zero-CoT | llama-server | `ministral3` | **29.2 tok/s** | Dense 8B, idiomatic French |
 | Coding / agents | llama-server | `ornith` | **55.4–69.7 tok/s** | 9B Qwen3.5 + DFlash |
+| Coding / agents, 32K | llama-server | `ornith-32k` | **86.7 code @32K** | 9B Qwen3.5 + ngram-mod, no drafter, 5.4 GiB (Stage 2A, one-run) |
 | Vision | llama-server | `ornith-vl` | **55.0 tok/s** | 16K + DFlash + mmproj; peak 8.0 GiB |
 | Cyber / RE / STEM | llama-server | `twil` | **28.4 tok/s** | Granite 4.2 Heretic; `twil-hermes` for LoRA |
 | 12B quality on 8 GB | Kindi | `gemma-quasar` | **26 tok/s** | Fits 7.5 GiB; KoboldCpp is 23.1 |
