@@ -28,6 +28,7 @@ PROFILES=(
   "ministral3|Ministral-3-8B-Uncensored.i1-Q4_K_M.gguf|16384|||||||8B Ministral 3 Uncensored i1-Q4_K_M (idiomatic FR/EN, zero CoT)"
   "aion|Aion-1.0-Instruct-2.3B-Uncensored-AD-Q6_K.gguf|32768|||||||2.3B Aion Uncensored AD-Q6_K (zero-think fast EN/FR, LUKS symlink)"
   "ornith|Ornith-1.5-9B-uncensored.i1-IQ4_XS.gguf|16384|Ornith-1.5-9B-DFlash-Q4_K_M.gguf|draft-dflash|||||9B Qwen3.5 IQ4_XS + DFlash Q4_K_M drafter (coding, agents, reasoning)"
+  "ornith-32k|Ornith-1.5-9B-uncensored.i1-IQ4_XS.gguf|32768||||||--spec-type ngram-mod --spec-ngram-mod-n-match 12 --spec-ngram-mod-n-min 8 --spec-ngram-mod-n-max 16|9B Qwen3.5 IQ4_XS + ngram-mod, 32K, 0 MiB drafter (Stage 2A: 86.7 tok/s code, 5,397 MiB)"
   "ornith-vl|Ornith-1.5-9B-uncensored.i1-IQ4_XS.gguf|16384|Ornith-1.5-9B-DFlash-Q4_K_M.gguf|draft-dflash|3|Ornith-1.5-9B-uncensored.mmproj-Q8_0.gguf||-ctkd q4_0 -ctvd q4_0|9B Qwen3.5 IQ4_XS + DFlash Q4_K_M + mmproj Q8_0 (multimodal vision)"
   "twil|TwIL-8B-Q4_K_M-verbose-heretic.gguf|16384||||||--spec-type ngram-mod --spec-ngram-mod-n-match 12 --spec-ngram-mod-n-min 8 --spec-ngram-mod-n-max 16|8.8B Granite 4.2 Heretic Q4_K_M + ngram-mod (cyber, RE, STEM reasoning; KV q8_0 global)"
   "twil-hermes|TwIL-8B-Q4_K_M-verbose-heretic.gguf|16384|||||TwIL-8B-harbor-hermes-lora-F16.gguf|-ctk q4_0 -ctv q4_0|8.8B Granite 4.2 Heretic Q4_K_M + Harbor Hermes LoRA"

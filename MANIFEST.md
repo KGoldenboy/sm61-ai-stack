@@ -70,7 +70,7 @@
 | 8000 | Router `llama-swap` (OpenAI) |
 | 8080 | Strata Qwen4 32K |
 | 8081 | PolyStrata Qwen4 128K |
-| 8082 | `llama-server` `sm_61` (`run_llama.sh`, 12 profils ; `llama-qwen4` `feat/spark-dspark-aion` `bce709a`) |
+| 8082 | `llama-server` `sm_61` (`run_llama.sh`, 15 profils ; `llama-qwen4` `feat/spark-dspark-aion` `bce709a`) |
 | 8084 | Extensa Qwen4 128K |
 | 8093 | Kindi (optionnel) |
 | 8095 | Reverb TTS `audiocpp_server` |

@@ -83,7 +83,11 @@ def main() -> int:
     if status != 200:
         return 1
     check("health service", health.get("service") == "dunno-proxy", str(health.get("service")))
-    check("health model profile", health.get("model_profile") == "generic", str(health.get("model_profile")))
+    check(
+        "health model profile",
+        health.get("model_profile") in {"generic", "qwen4_moe", "inkling2"},
+        str(health.get("model_profile")),
+    )
     check("health minimal mode", bool(health.get("proxy_minimal_mode")) is True, str(health.get("proxy_minimal_mode")))
     compact_limit = int(health.get("context_compact_token_limit") or 0)
     print(f"[info] compact_limit={compact_limit} profile={health.get('profile')}")

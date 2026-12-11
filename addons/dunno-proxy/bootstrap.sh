@@ -5,8 +5,8 @@ set -euo pipefail
 
 HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 # shellcheck disable=SC1091
-source "$HERE/env.example"
 if [[ -f "$HERE/.env" ]]; then source "$HERE/.env"; fi
+source "$HERE/env.example"
 
 PIN="dab1208b3d517b212a08603a6dc5857da0615461"
 DRY_RUN=0
