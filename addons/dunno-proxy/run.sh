@@ -8,7 +8,8 @@ set -euo pipefail
 
 HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 # shellcheck disable=SC1091
-if [[ -f "$HERE/.env" ]]; then source "$HERE/.env"; else source "$HERE/env.example"; fi
+source "$HERE/env.example"
+if [[ -f "$HERE/.env" ]]; then source "$HERE/.env"; fi
 
 PIN="dab1208b3d517b212a08603a6dc5857da0615461"
 MODE="${SM61_MODE:-minimal}"
