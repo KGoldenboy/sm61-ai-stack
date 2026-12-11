@@ -79,6 +79,29 @@ Then use `http://127.0.0.1:18891/v1` as the OpenAI base URL.
 proxy from opening multiple concurrent streams, which is what an 8 GB card
 needs. It is not a statement about the host hardware.
 
+## Presets
+
+`SM61_PRESET` selects the safe context window and port without editing
+`.env`:
+
+| Preset | Port | `SM61_CTX` | `SM61_COMPACT_LIMIT` | Use |
+|---|---:|---:|---:|---|
+| `router16k` | 18891 | 16384 | 12000 | router with `ornith`/`twil`/`nanbeige` |
+| `router32k` | 18891 | 32768 | 26000 | router with only >=32K models |
+| `long64k` | 18895 | 65536 | 54000 | `ornith-64k` + Extensa 64K |
+| `long128k` | 18895 | 131072 | 108000 | `ornith-128k` / Extensa 128K |
+
+```bash
+SM61_PRESET=router32k ./run.sh
+SM61_PRESET=long64k MODEL_NAME=ornith-64k BACKEND_PORT=18080 ./run.sh
+SM61_PRESET=long128k SM61_MODEL_PROFILE=qwen4_moe \
+  MODEL_NAME=qwen4-35b-a3b BACKEND_PORT=8084 ./run.sh
+```
+
+A preset overrides `.env`/`env.example` for context, port and loop guard. It
+does **not** set `SM61_MODEL_PROFILE`; choose `generic` for Ornith and
+`qwen4_moe` for Strata/Extensa.
+
 ## Configuration
 
 Copy `env.example` to `.env` and edit only what you need:
@@ -232,16 +255,19 @@ probe with `bench/probe_ornith_longctx.sh`.
 | KV reuse | `cached_tokens=2,251`; wall **5.48 s -> 1.48 s** |
 | Smoke | all checks pass (profile assertion accepts `qwen4_moe`) |
 
-### Stage 2C — Extensa smoke
+### Stage 2C — Extensa smoke (32K and 128K)
 
-`SM61_MODEL_PROFILE=qwen4_moe` in front of Extensa `:8084` (model
-`qwen4-35b-a3b`, backend 32K for the smoke), proxy 4K/2200:
+`SM61_MODEL_PROFILE=qwen4_moe` in front of Extensa `:8084`, model
+`qwen4-35b-a3b`, proxy 4K/2200. Validated at backend **32K** and at backend
+**128K** (`CTX=131072`); the 128K run is a context/startup smoke, not a full
+108K compaction run.
 
-| Check | Result |
-|---|---|
-| Compaction turns | prompt **2,255 -> 2,276** tokens, `compacted=true` both |
-| KV reuse | `cached_tokens=2,255`; wall **12.33 s -> 2.05 s** |
-| Smoke | all checks pass |
+| Backend ctx | Compaction turns | KV reuse | Wall |
+|---:|---|---|---|
+| 32K | **2,255 -> 2,276** | `cached_tokens=2,255` | **12.33 s -> 2.05 s** |
+| 128K | **2,255 -> 2,276** | `cached_tokens=2,255` | **12.10 s -> 1.79 s** |
+
+All smoke checks pass in both cases.
 
 ## Verification
 
