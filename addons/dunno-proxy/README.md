@@ -110,6 +110,11 @@ For a direct Strata/Extensa endpoint, set `BACKEND_PORT` accordingly and use
 `--model-profile qwen4_moe` (not exposed by `run.sh` yet; add it only after
 the direct `llama-server` path is measured).
 
+Live-tested on 2026-12-11: proxy on `:18894` in front of `llama-swap` on
+`:8000`, with `--backend-name ornith` and `SM61_BACKEND_MODEL` empty. A request
+with `model: minicpm5` made the router load `minicpm5`, proving that the
+client's model field is forwarded rather than pinned to the proxy label.
+
 ## What this add-on does not do
 
 - It does not modify `scripts/run_llama.sh`, `configs/llama-swap.yaml.in`, or
@@ -135,6 +140,7 @@ GTX 1080 8 GB, driver 580, `ornith` (Qwen3.5 9B IQ4_XS + DFlash), 16K
 | KV prefix reuse | `cached_tokens=2,288`; wall **3.69 s -> 0.76 s** |
 | Upstream unit tests (4 selected) | **4/4 pass** in 0.12 s |
 | Patched loop guard | proxy starts, full smoke passes; loop-abort stress not run |
+| `llama-swap` forwarding | `model: minicpm5` loaded `minicpm5` while proxy label stayed `ornith` |
 
 The 2.3K floor is expected: the proxy deliberately keeps the system/task
 messages and the last 8 messages verbatim, so this is not a hard 2200-token
