@@ -1,0 +1,199 @@
+diff --git a/src/core/cuda/i8_gemm_sm61.cu b/src/core/cuda/i8_gemm_sm61.cu
+index 2cb72d5..82ad877 100644
+--- a/src/core/cuda/i8_gemm_sm61.cu
++++ b/src/core/cuda/i8_gemm_sm61.cu
+@@ -8,20 +8,21 @@
+ #if !defined(SD_CUDA_VENDOR_HIP) && !defined(SD_CUDA_VENDOR_MUSA)
+ 
+ #include <algorithm>
++#include <cstdlib>
+ 
+ #include "i8_gemm_sm61.h"
+ 
+ namespace SD_CUDA_NAMESPACE {
+     namespace {
+-        constexpr int BM = 128, BN = 64, BK = 32;
++        constexpr int BM = 128, BN = 64, BK = 64;
+ 
+         __global__ __launch_bounds__(256, 2) void sm61_i8_gemm_kernel(
+             const int8_t* __restrict__ X, const int8_t* __restrict__ W,
+             const float* __restrict__ xs, const float* __restrict__ ws,
+             const float* __restrict__ bias, float* __restrict__ Y,
+             int M, int N, int K, int out_stride) {
+-            __shared__ alignas(16) int32_t sA[2][8][BM + 4];
+-            __shared__ alignas(16) int32_t sB[2][8][BN + 4];
++            __shared__ alignas(16) int32_t sA[16][BM + 4];
++            __shared__ alignas(16) int32_t sB[16][BN + 4];
+ 
+             const int tid    = threadIdx.x;
+             const int warp   = tid >> 5;
+@@ -48,26 +49,37 @@ namespace SD_CUDA_NAMESPACE {
+ 
+             const int row0   = block_m * BM;
+             const int col0   = block_n * BN;
+-            const int load_m = tid >> 1;
+-            const int k16    = tid & 1;
+-
+-            auto load_tile = [&](int buf, int k0) {
+-                int4 ra = make_int4(0, 0, 0, 0);
+-                if (row0 + load_m < M)
+-                    ra = *reinterpret_cast<const int4*>(X + size_t(row0 + load_m) * K + k0 + k16 * 16);
+-                sA[buf][4 * k16 + 0][load_m] = ra.x;
+-                sA[buf][4 * k16 + 1][load_m] = ra.y;
+-                sA[buf][4 * k16 + 2][load_m] = ra.z;
+-                sA[buf][4 * k16 + 3][load_m] = ra.w;
+-                if (tid < 128) {
+-                    int4 rb = make_int4(0, 0, 0, 0);
+-                    if (col0 + load_m < N)
+-                        rb = *reinterpret_cast<const int4*>(W + size_t(col0 + load_m) * K + k0 + k16 * 16);
+-                    sB[buf][4 * k16 + 0][load_m] = rb.x;
+-                    sB[buf][4 * k16 + 1][load_m] = rb.y;
+-                    sB[buf][4 * k16 + 2][load_m] = rb.z;
+-                    sB[buf][4 * k16 + 3][load_m] = rb.w;
++            const int load_m = tid >> 1;  // 0..127
++            const int k16    = tid & 1;   // which 32 B half of the 64 B tile row
++            const int brow   = tid >> 2;  // 0..63
++            const int bk16   = tid & 3;
++
++            // One BK=64 tile row is 64 B, so 2 threads/row fetch 2 int4 each: 64 B
++            // contiguous per row (vs 32 B at BK=32). That halves the distinct DRAM
++            // rows touched per warp-load, which is what costs us on K >= 9216.
++            int4 ra0 = make_int4(0, 0, 0, 0), ra1 = ra0, rb = ra0;
++            auto fetch = [&](int k0) {
++                if (row0 + load_m < M) {
++                    const int8_t* q = X + size_t(row0 + load_m) * K + k0 + k16 * 32;
++                    ra0             = *reinterpret_cast<const int4*>(q);
++                    ra1             = *reinterpret_cast<const int4*>(q + 16);
+                 }
++                if (col0 + brow < N)
++                    rb = *reinterpret_cast<const int4*>(W + size_t(col0 + brow) * K + k0 + bk16 * 16);
++            };
++            auto store_tile = [&]() {
++                sA[8 * k16 + 0][load_m] = ra0.x;
++                sA[8 * k16 + 1][load_m] = ra0.y;
++                sA[8 * k16 + 2][load_m] = ra0.z;
++                sA[8 * k16 + 3][load_m] = ra0.w;
++                sA[8 * k16 + 4][load_m] = ra1.x;
++                sA[8 * k16 + 5][load_m] = ra1.y;
++                sA[8 * k16 + 6][load_m] = ra1.z;
++                sA[8 * k16 + 7][load_m] = ra1.w;
++                sB[4 * bk16 + 0][brow] = rb.x;
++                sB[4 * bk16 + 1][brow] = rb.y;
++                sB[4 * bk16 + 2][brow] = rb.z;
++                sB[4 * bk16 + 3][brow] = rb.w;
+             };
+ 
+             int acc[8][4];
+@@ -77,31 +89,23 @@ namespace SD_CUDA_NAMESPACE {
+                 for (int c = 0; c < 4; ++c)
+                     acc[r][c] = 0;
+ 
+-            load_tile(0, 0);
+-            __syncthreads();
+-
+-            const int n_steps = (K + BK - 1) / BK;
++            const int n_steps = K / BK;
++            fetch(0);
+             for (int step = 0; step < n_steps; ++step) {
+-                const int buf = step & 1;
+-                const int k0  = step * BK;
+-
+-                int4 ra = make_int4(0, 0, 0, 0), rb = make_int4(0, 0, 0, 0);
+                 const bool has_next = step + 1 < n_steps;
+-                if (has_next) {
+-                    const int kn = k0 + BK;
+-                    if (row0 + load_m < M)
+-                        ra = *reinterpret_cast<const int4*>(X + size_t(row0 + load_m) * K + kn + k16 * 16);
+-                    if (tid < 128 && col0 + load_m < N)
+-                        rb = *reinterpret_cast<const int4*>(W + size_t(col0 + load_m) * K + kn + k16 * 16);
+-                }
++                __syncthreads();  // previous step's smem reads are done
++                store_tile();
++                __syncthreads();
++                if (has_next)
++                    fetch((step + 1) * BK);  // overlaps with the dp4a below
+ 
+                 const int m0 = warp_m * 32 + lane_m * 4;
+                 const int n0 = warp_n * 32 + lane_n * 4;
+ #pragma unroll
+-                for (int k4 = 0; k4 < 8; ++k4) {
+-                    const int4 a0 = *reinterpret_cast<const int4*>(&sA[buf][k4][m0]);
+-                    const int4 a1 = *reinterpret_cast<const int4*>(&sA[buf][k4][m0 + 16]);
+-                    const int4 b0 = *reinterpret_cast<const int4*>(&sB[buf][k4][n0]);
++                for (int k4 = 0; k4 < 16; ++k4) {
++                    const int4 a0 = *reinterpret_cast<const int4*>(&sA[k4][m0]);
++                    const int4 a1 = *reinterpret_cast<const int4*>(&sA[k4][m0 + 16]);
++                    const int4 b0 = *reinterpret_cast<const int4*>(&sB[k4][n0]);
+ #define DP4(AA, BB, R, C) acc[R][C] = __dp4a(AA, BB, acc[R][C])
+ #define DP4_ROW(AA, R) \
+     DP4(AA, b0.x, R, 0); DP4(AA, b0.y, R, 1); DP4(AA, b0.z, R, 2); DP4(AA, b0.w, R, 3)
+@@ -110,22 +114,6 @@ namespace SD_CUDA_NAMESPACE {
+ #undef DP4_ROW
+ #undef DP4
+                 }
+-
+-                if (has_next) {
+-                    __syncthreads();
+-                    const int nbuf = buf ^ 1;
+-                    sA[nbuf][4 * k16 + 0][load_m] = ra.x;
+-                    sA[nbuf][4 * k16 + 1][load_m] = ra.y;
+-                    sA[nbuf][4 * k16 + 2][load_m] = ra.z;
+-                    sA[nbuf][4 * k16 + 3][load_m] = ra.w;
+-                    if (tid < 128) {
+-                        sB[nbuf][4 * k16 + 0][load_m] = rb.x;
+-                        sB[nbuf][4 * k16 + 1][load_m] = rb.y;
+-                        sB[nbuf][4 * k16 + 2][load_m] = rb.z;
+-                        sB[nbuf][4 * k16 + 3][load_m] = rb.w;
+-                    }
+-                    __syncthreads();
+-                }
+             }
+ 
+             const int col = col0 + warp_n * 32 + lane_n * 4;
+@@ -158,6 +146,9 @@ namespace SD_CUDA_NAMESPACE {
+         if (device < 0 || k % BK != 0 || n % 4 != 0 || rows < 1 || rows > INT32_MAX || n > INT32_MAX ||
+             k > INT32_MAX || rows > INT32_MAX)
+             return false;
++        // cuBLAS SASS pulls ~21.5 TOPS on square K=4096 tiles, we get ~19.5, so keep those there.
++        if (k == 4096 && n <= 4096 && !getenv("SD_SM61_SQUARE"))
++            return false;
+         static int cached_device = -1;
+         static bool cached_ok    = false;
+         if (cached_device != device) {
+diff --git a/src/core/cuda/int8.cu b/src/core/cuda/int8.cu
+index 453a08b..65f3b3e 100644
+--- a/src/core/cuda/int8.cu
++++ b/src/core/cuda/int8.cu
+@@ -1216,7 +1216,7 @@ namespace SD_CUDA_NAMESPACE {
+                 auto* gemm_output       = reinterpret_cast<float*>(static_cast<char*>(output) + prefix);
+                 auto* accum             = reinterpret_cast<int32_t*>(scratch_at(p.accum));
+                 const bool intermediate = p.kind == SWIGLU_QUANTIZE || (p.kind == GATED && !p.fused_activation);
+-                op_prof::Scope prof_gemm("gemm_i8", stream);
++                op_prof::Scope prof_gemm(op_prof::label("gemm_i8", p.n, p.k, p.rows), stream);
+ #ifdef SD_CUDA_I8_SM61
+                 if (p.use_sm61) {
+                     if (sm61_i8_gemm_execute(quant, weight, scales, ws, bias,
+diff --git a/src/core/cuda/op_prof.h b/src/core/cuda/op_prof.h
+index 572f8cc..9d2466e 100644
+--- a/src/core/cuda/op_prof.h
++++ b/src/core/cuda/op_prof.h
+@@ -76,6 +76,19 @@ namespace SD_CUDA_NAMESPACE::op_prof {
+         return value;
+     }
+ 
++    // Per-shape bucket names, e.g. "gemm_i8 3072x12288". Returns `phase` untouched
++    // when profiling is off. One live label per thread (Scope copies it on stop).
++    inline const char* label(const char* phase, long long a, long long b, long long c = 0) {
++        static thread_local char buf[96];
++        if (!enabled())
++            return phase;
++        if (c)
++            snprintf(buf, sizeof(buf), "%s %lldx%lld r%lld", phase, a, b, c);
++        else
++            snprintf(buf, sizeof(buf), "%s %lldx%lld", phase, a, b);
++        return buf;
++    }
++
+     struct Scope {
+         const char* name      = nullptr;
+         cudaEvent_t begin     = nullptr;

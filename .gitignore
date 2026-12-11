@@ -28,7 +28,8 @@ tts/gguf_reverb/server.json
 # Builds / Python
 build/
 build-*/
-sd.cpp/
+/sd.cpp/
+!patches/sd.cpp/
 .venv/
 __pycache__/
 *.pyc
@@ -51,9 +52,25 @@ ocr/results-*/
 # Secrets and local state
 .env
 .env.*
+!.env.example
 auth.json
 .cache/
 *_history
 .DS_Store
 ocr/certif*/
 ocr/server-*.log
+
+# Security / local-only artifacts
+*.pem
+*.key
+*.p12
+*.pfx
+*.pkl
+*.pickle
+*.joblib
+*.onnx
+*.sqlite
+*.db
+ocr/bench/
+scripts/download-isvalorum-qwen4.sh
+scripts/prepare-isvalorum-single-shard.sh

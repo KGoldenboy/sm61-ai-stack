@@ -55,7 +55,7 @@ Knobs pertinents (défauts mesurés optimum sur cette machine) :
 | `EXTENSA_SPEC_CUM_CUT` / `_PR_CUT` | `0.015` / `0.14` | 0,08/0,25 mesuré −27 % ; knobs laissés dispo |
 | `--idle-sleep` | `300` | libère tout le VRAM au repos (cycle veille/réveil vérifié) |
 
-## Artefacts modèle (`$HOME/apps/qwen4-nvme/extensa/`)
+## Artefacts modèle (`$QWEN4_ROOT/extensa/`)
 
 | Dossier | Taille | Contenu |
 |---|---:|---|

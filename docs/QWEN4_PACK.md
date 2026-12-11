@@ -3,10 +3,14 @@
 Strata and PolyStrata consume the Qwen4 GGUF plus derived artifacts. The large
 artifacts are not in Git; regenerate them from the model.
 
+The production model is now `benthecarman/Qwen4-35B-A3B-uncensored-GGUF`
+(`IQ4_XS`). The directory name `obliteratus/` is kept only for path stability;
+it no longer contains the old Obliteratus release.
+
 ## Layout
 
 ```text
-$HOME/apps/qwen4-nvme/
+$QWEN4_ROOT/
 ├── qwen4-engram-ple-iq4.gguf
 ├── mtp-rt-q4/
 ├── dflash2-qwen4/
@@ -17,57 +21,85 @@ $HOME/apps/qwen4-nvme/
     └── poly-expert-profile.bin
 ```
 
+## Source and trunk
+
+```bash
+hf download benthecarman/Qwen4-35B-A3B-uncensored-GGUF \
+  Qwen4-35B-A3B-uncensored-IQ4_XS.gguf --local-dir $HOME/qwen4-staging
+cd $HOME/qwen4-staging
+python3 "$HOME/apps/strata-qwen4-0177/terminal/tools/qwen4_split_gguf.py" \
+  --gguf Qwen4-35B-A3B-uncensored-IQ4_XS.gguf \
+  --out  qwen4-obliteratus-trunk40.gguf
+```
+
+The full GGUF is 32,556,794,656 bytes (`30.31 GiB`). The trunk view is
+20,537,335,648 bytes (`19.13 GiB`), `block_count=40`, without `blk.40.*` and
+without `per_layer_token_embd.weight`.
+
 ## Pack
 
 ```bash
-cd "$HOME/apps/strata-qwen4"
+cd "$HOME/apps/strata-qwen4-0177"
 python3 terminal/tools/iq_pack.py \
-  --gguf "$HOME/apps/qwen4-nvme/obliteratus/qwen4-obliteratus-trunk40.gguf" \
-  --out  "$HOME/apps/qwen4-nvme/obliteratus/pack-trunk40" \
+  --gguf "$QWEN4_ROOT/obliteratus/qwen4-obliteratus-trunk40.gguf" \
+  --out  "$QWEN4_ROOT/obliteratus/pack-trunk40" \
   --compat-bf16
 ```
 
-The current pack contains `compat-bf16.json`, `index.txt`, `native_experts.txt`
-and the expert blobs. If the GGUF already has native experts, `--compat-bf16`
-is only needed for ordinary Qwen4Exp projections.
+The current pack contains `compat-bf16.json`, `index.txt`, `native_experts.txt`,
+`tokenizer/` and the expert blobs (~750 MB). If the GGUF already has native
+experts, `--compat-bf16` is only needed for ordinary Qwen4Exp projections.
 
 ## Expert profiles
 
+The previous 40x256 profiles are copied as a warm start and the engine rewrites
+them on exit (`--expert-profile-save` for Strata; PolyStrata writes its own).
+
+To build a fresh neutral profile instead:
+
 ```bash
-cd "$HOME/apps/strata-qwen4"
-python3 terminal/tools/make_profile.py \
-  --n-layer 40 \
-  --out "$HOME/apps/qwen4-nvme/obliteratus/expert-profile.bin"
+cd "$HOME/apps/strata-qwen4-0177"
+python3 terminal/tools/make_profile.py --no-base \
+  --n-layer 40 --n-expert 256 \
+  --out "$QWEN4_ROOT/obliteratus/expert-profile.bin"
 ```
 
-The 24K run rewrites the profile on clean exit because the config uses
-`--expert-profile-save`. The PolyStrata profile (`poly-expert-profile.bin`) is
-produced by its own run.
+The PolyStrata profile (`poly-expert-profile.bin`) is produced by its own run.
 
 ## MTP
 
+The existing `mtp-rt-q4` is compatible (the MTP head is not modified by the
+de-censure). The optional 2026-12-07 MTP sidecar:
+
 ```bash
-cd "$HOME/apps/strata-qwen4"
-python3 terminal/tools/mtp_pack.py \
-  --src "$HOME/apps/qwen4-nvme/mtp-bf16" \
+cd "$HOME/apps/strata-qwen4-0177"
+python3 terminal/tools/mtp_qwen4_rt.py \
+  --gguf "$QWEN4_ROOT/mtp-Qwen4-35B-A3B-uncensored-Q4_0.gguf" \
   --experts q4_0 \
-  --out "$HOME/apps/qwen4-nvme/mtp-rt-q4"
+  --out "$QWEN4_ROOT/mtp-rt-q4-benthecarman"
 ```
+
+A/B it against `mtp-rt-q4` before switching the config.
 
 ## DFlash2
 
+The current drafter is the RadixArk/Qwen4 checkpoint; it is unchanged by the
+de-censure and remains compatible:
+
 ```bash
-cd "$HOME/apps/strata-qwen4"
+cd "$HOME/apps/strata-qwen4-0177"
 python3 terminal/tools/dflash2_pack.py \
-  "$HOME/apps/qwen4-nvme/dflash2/model.safetensors" \
-  "$HOME/apps/qwen4-nvme/dflash2/config.json" \
-  "$HOME/apps/qwen4-nvme/dflash2-qwen4" --q4_0
+  "$QWEN4_ROOT/extensa/qwen4-35b-a3b-dflash2/model.safetensors" \
+  "$QWEN4_ROOT/extensa/qwen4-35b-a3b-dflash2/config.json" \
+  "$QWEN4_ROOT/dflash2-qwen4" --q4_0
 ```
 
 ## PLE
 
-`qwen4-engram-ple-iq4.gguf` is passed as `--ple-gguf`; it is a separate large
-artifact (~11 GB). Keep it outside Git and verify its source in `MODELS.md`.
+`qwen4-engram-ple-iq4.gguf` is passed as `--ple-gguf`; it is a separate
+one-tensor GGUF (`10.73 GiB`, `IQ4_NL`). The existing file was verified
+byte-identical to the benthecarman IQ4_XS PLE on sampled windows, so it is
+reused unchanged. Keep it outside Git and verify its source in `MODELS.md`.
 
 ## Verify
 
@@ -77,8 +109,10 @@ artifact (~11 GB). Keep it outside Git and verify its source in `MODELS.md`.
 nvidia-smi --query-gpu=memory.used,memory.free --format=csv,noheader
 ```
 
-The 24K validation used 23,861 prompt tokens, KV grown to 24,576 cells, 2,315
-expert slots, 354.6 tok/s prefill and 31.5 tok/s decode at 7,849 MiB peak.
+The historical 24K validation numbers (23,861 prompt tokens, 2,315 expert
+slots, 354.6 tok/s prefill, 31.5 tok/s decode, 7,849 MiB peak) were measured on
+the old Obliteratus trunk. Re-measure on the benthecarman trunk before updating
+the tables.
 
 ## Expert type repack (Q3_K postmortem)
 

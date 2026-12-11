@@ -21,6 +21,7 @@ LUKS_MOUNT="${LUKS_MOUNT:-/mnt/backup}"
 PROFILES=(
   "spark|Spark-X2.6-4B-abliterated-Q4_K_M.gguf|65536|Spark-X2.6-4B-DSpark.gguf|draft-dspark|3|||--reasoning-effort low --spec-draft-p-min 0.75|4.1B spark2_5 Q4_K_M + DSpark drafter n-max3 p-min0.75 (1M native, tool calls)"
   "minicpm5|MiniCPM5-2B-heretic-abliterated-Q6_K.gguf|32768|MiniCPM5-2B-DSpark-Q8_0.gguf|draft-dspark|7||||2.5B llama Q6_K + DSpark Q8_0 drafter (~100+ tok/s, ultra-low latency)"
+  "nanbeige|nanbeige4.3-3b/Nanbeige4.3-3B-Q4_K_M.gguf|16384|||||||Nanbeige 3B looped Q4_K_M (code/agents, 16K KV q8_0)"
   "lfm25|lfm25-8b-abliterated-Q4_K_M.gguf|131072|||||||8.3B/1.5B-active LFM2 MoE Q4_K_M (128K VRAM-resident, EN/FR)"
   "aurum|Aurum-2B-Q8_0.gguf|65536|||||||2B Qwen3.5 Q8_0 (2.2 GiB, 98+ tok/s, KV q8_0 at 64K/128K)"
   "nemotron-bolt|Nemotron-3.5-Bolt-E4B-Heretic-UD-Q4_K_XL.gguf|32768|Nemotron-3.5-Bolt-E4B-DFlash-Q8_0.gguf|draft-dflash|3|||--chat-template-kwargs {\"conversational_mode\":true}|Gemma 4 E4B Heretic UD-Q4_K_XL + DFlash Q8_0 (FR/EN, tools, brief)"

@@ -1,6 +1,6 @@
 # All benchmarks — current models
 
-Last updated: **2026-12-10**  
+Last updated: **2026-12-11**  
 Hardware: **GTX 1080 8 GB (sm_61)**, i7-6700K 4C/4T, 31 GiB DDR4-2666, NVMe,
 **PCIe Gen3 x16** (post-fix; idle Gen1 = ASPM).  
 Method: [`docs/BENCH_METHOD.md`](docs/BENCH_METHOD.md). Rejected tweaks:
@@ -58,6 +58,11 @@ Run: `./scripts/run-kindi.sh <id>` (requires a fresh upstream clone; see
 
 ### 1.3 Strata / PolyStrata — **x16**
 
+> These rows were measured on the ex-Obliteratus `UD-IQ4_XS` trunk. The
+> production trunk is now `benthecarman` `IQ4_XS`; the 32K MTP/DFlash2 A/B
+> below (1.3a) is the current short-context measurement. The 4K/24K/64K rows
+> remain ex-Obliteratus until re-measured.
+
 | Engine | Model | Context | Prefill | Decode | VRAM | Notes |
 |---|---|---|---:|---:|---:|---|
 | `strata` (`:8080`) | Qwen4-35B-A3B-OBLITERATED `UD-IQ4_XS` | 32K | **613 @4K** · 584–590 @24K | **46.4–47.5 @4K** · 46.8 @24K | 7,897 MiB peak | v0.2.29, `--prefill 4096`, `--adapt-async 1`, **`--pcie-frac 0`**; NIAH 4/4 |
@@ -66,21 +71,72 @@ Run: `./scripts/run-kindi.sh <id>` (requires a fresh upstream clone; see
 **x8 → x16:** Strata 4K prefill 579.7 → 613.0 (+5.7 %); Poly 4K prefill
 517.4 → 702.4 (+35.8 %); H2D probe 6.3 → 12.6 GB/s.
 
+### 1.3a MTP / DFlash2 A/B on benthecarman — 2026-12-10
+
+Protocol: GTX 1080 8 GB, one engine at a time, **32K context**, **256 generated tokens**, `temperature=0`, **thinking off**. Two prompts: **count** (1→200, one per line) and **technical** (~250-word MoE explanation). Strata rows average **2 runs**; PolyStrata rows are **1 run**. The "no MTP" baseline keeps `--spec 2` with lookup only (a native pack requires `--spec >= 2`), so the delta is MTP on top of lookup.
+
+| Engine / config | Prompt | Decode | Drafts | Acceptance | VRAM peak |
+|---|---|---:|---:|---:|---:|
+| Strata + `mtp-rt-q4` (4 Dec, production) | count | **52.3 tok/s** | 127/128 | **99.2%** | 7,767 MiB |
+| Strata + `mtp-rt-q4` | technical | **39.5 tok/s** | 98/134 | **73.1%** | 7,767 MiB |
+| Strata, no MTP (lookup only) | count | 37.6 tok/s | 0/8 | 0% | 7,765 MiB |
+| Strata, no MTP | technical | 32.8 tok/s | 1/2 | 50% | 7,765 MiB |
+| Strata + new 7 Dec MTP (Q4_0) | count | **55.0 tok/s** | 127/128 | **99.2%** | 8,002 MiB |
+| Strata + new 7 Dec MTP | technical | **42.5 tok/s** | 105/147 | **71.4%** | 7,998 MiB |
+| PolyStrata 32K + DFlash2 | count | **52.4 tok/s** | 188/228 | **82.5%** | 7,695 MiB |
+| PolyStrata 32K + DFlash2 | technical | 26.1 tok/s | 95/203 | 46.8% | 7,717 MiB |
+| PolyStrata 32K, `--no-draft` | count | 33.5 tok/s | 0/8 | 0% | 7,659 MiB |
+| PolyStrata 32K, `--no-draft` | technical | 27.0 tok/s | 1/2 | 50% | 7,659 MiB |
+
+**Verdict:** keep the old 4 Dec `mtp-rt-q4` in production. The new 7 Dec MTP is only **+5–8%** and costs **+235 MiB VRAM** (8,002 MiB at short context), too tight for 24K–32K on 8 GB. Keep `--no-draft` on PolyStrata 128K; DFlash2 helps structured/counting output (**+56%**) but is neutral/slower on technical prose (46.8% acceptance). The 32K DFlash2 config remains useful for counting/structured tasks only. **Production configs unchanged.**
+
+> **2026-12-11 update:** this verdict is about Strata's MTP pack. On PolyStrata
+> `v0.2.20-poly.13`, the **MTP sidecar + `--draft-screen` + `sphere/wht_int4`**
+> is much faster (44.3 tok/s chat @32K, 41.9 @128K; NIAH 128K depth 50 found).
+> DMTP q8 is rejected on 8 GB + DDR4-2666. See **1.3c**.
+
 ### 1.3b Extensa — Qwen4-35B-A3B NVFP4 (`dp4a`) — **x16**
 
 | Engine | Model | Context | Prefill | Decode | VRAM | Notes |
 |---|---|---|---:|---:|---:|---|
 | `extensa` (`:8084`) | Qwen4-35B-A3B **NVFP4** + DFlash2 | 128K | **332.2–337.7 @418 tok** (x16) · 472 @16K (pre-x16) | **77.28–81.00** (x16) · 45.67 @16K (pre-x16) | 7.56 GiB planned | upstream `main ≥ f69677e`; `__dp4a`; accept 65.5–69.3 %; idle GPU |
 | `extensa-uncensored` | uncensored NVFP4 | 128K | same kernels | ~same, −10–25 % e2e | same | DFlash2 acceptance 47–64 % |
+| `extensa` + RadixArk DFlash2, 16K/32K | Qwen4-35B-A3B NVFP4 + DFlash2 | 16K / 32K | **475.9 / 463.2** | **40.94 / 37.19 @16K** · **46.08 @32K** | 3,420 / 2,930 slots | post-x16, mixed prompts; 16K cold/warm; provisional |
+| `extensa` + Inco DFlash2, 16K/32K | Qwen4-35B-A3B NVFP4 + Inco long-context drafter | 16K / 32K | **470.5 / 461.4** | **46.66 @16K** · **49.03 @32K** | same | acceptance 42.2 / 43.7 %; **candidate** |
+| `extensa ec6aa0a` | upstream Phase 8C/9C/9D | 16K / 32K | 492.8 / 488.5 · 473.7 | **42.76** pcie4 / **40.13** pcie0 @16K · **48.40** int8 / **46.54** int4 @32K | 3,414–3,417 slots | **unit test FAILED** (`run_prefill_misses` vs `run_grouped_misses`); not adoptable |
 
 **x16 gain:** prefill 236.7–238.4 → **332.2–337.7** (+40 %), decode 68.98–74.95 → **77.28–81.00**
-(+5–10 %). The 16K/32K rows still predate x16.
+(+5–10 %). The 16K/32K post-x16 rows were measured on 2026-12-11 with mixed
+prompts (provisional). The Inco long-context DFlash2 beats RadixArk on both
+16K and 32K. The `ec6aa0a` branch is not adoptable on sm_61 until its unit-suite
+parity failure is fixed; its decode numbers are recorded for reference only.
 
 **Upstream baseline `ec6aa0a`** (clean, x16, idle, separate worktree):
 **358.8–394.4 prefill / 43.24–47.73 decode @418**, and **411.5 tok/s @16K**
 (15,862 tok / 38.55 s). Local `sm61-opt-v2` trades some prefill for a much
 higher decode (77–81); do not port P0–P5A without checking that prefill
 regression.
+
+### 1.3c PolyStrata poly.13 — sphere/wht, MTP sidecar, DMTP — 2026-12-11
+
+Engine `v0.2.20-poly.13` (`7c055a7`), `strata_bench.py --runs 1`, GTX 1080,
+32K unless noted, GPU 55–73 °C, `tumblerd` paused. Chat = 3 short prompts;
+4K/16K prompt rows generate 24 tokens. **Provisional: one run per config.**
+
+| Config | Chat | 4K | 16K | Experts | Notes |
+|---|---:|---:|---:|---:|---|
+| `sphere/wht_int4`, no-draft, 32K | **32.7** | **33.9** | **33.5** | 2817 | KV GPU 50 MiB / pinned 181 MiB |
+| `quest/int8`, no-draft, 32K | 31.0 | 32.8 | 32.8 | 2808 | baseline; ~1.5 GiB pinned |
+| **MTP sidecar + `--draft-screen`, 32K** | **44.3** | 35.9 | **43.4** | 2469 | **+35 % chat vs no-draft** |
+| **MTP sidecar + `--draft-screen`, 128K** | **41.9** | 38.8 | **44.7** | 2458 | NIAH 128K depth 50: **FOUND** (107,805 tok, 384 s) |
+| DMTP q8, no screen, 32K | 31.6 | 22.1 | 20.3 | 2055 | **rejected: −29 % vs MTP** |
+
+**Verdict:** candidate production config for PolyStrata is
+`--basinkv --basinkv-index sphere --basinkv-kv-quant wht_int4`
++ `--draft-model mtp-Qwen4-35B-A3B-uncensored-Q4_0.gguf` + `--draft-screen`.
+`sphere/wht_int4` beats `quest/int8` by ~5 % chat and saves ~87 MiB GPU /
+~1.3 GiB pinned KV at 32K. DMTP's 530 MiB drafter costs too many expert slots on
+8 GB and is slower than MTP. See `docs/REJECTED.md` for the rejection.
 
 ### 1.4 OCR — PaddleOCR-VL 1.8 / PP-OCRv6
 
@@ -166,24 +222,53 @@ ASR numbers are pre-x16/unspecified until the post-x16 run is tagged.
 | `turbo` | 8 | 117.98 s | Qwen-Image-2.1-Turbo |
 | `klein --tae` | 16 | 86.28 s | easycache, 5/16 skipped |
 | `anima --tae` | 10 | 40.14 s | |
+| `ideogram` | 12 | **122 s** spectrum / 174 s exact | 5,933 MiB |
 
-## 3. TTV / I2V — stock `sd.cpp` (no sm_61 kernels)
+## 3. TTV / I2V — `sd.cpp` (video)
 
-| Profile | Mode | Frames / size | Total |
-|---|---|---|---:|
-| `fast-tae` | I2V | 33f, 640×384 | **16.17 s** |
-| `fast` | T2V | 33f, 640×384 | 137.78 s |
-| `fast-tae --smooth` | T2V | 33f→63f | 28.41 s |
-| `vace-fast` | T2V | 49f | 162.41 s |
-| `upscale --mp4` | RelayVSR x2 | 640×384→1280×768 | 57.21 s |
+Binary: `sd.cpp-sm61/build-sm61/bin/sd-cli` (défaut depuis 2026-12-10 ; rollback `TTV_BIN_DIR=$HOME/apps/TTI/sd.cpp/build-cuda/bin`). GPU idle, fan 75 %, seed 42. Le sampling de `fast` a varié de 11 à 23 s : le run à 23 s avait un step 1 à 16,3 s/it (page faults `--mmap` après éviction du page cache par RelayVSR/VACE), pas un throttling — le VAE juste après était à 71,4 s.
 
-TTV still uses `sd.cpp/build-cuda`; do not compare to TTI `--i8`.
+| Profile | Mode | Frames / size | Steps | Total | Breakdown | Output |
+|---|---|---|---|---:|---:|---|---|
+| `fast` | T2V | 33f, 640×384, 16 fps | 3 | **53 s** (Winograd) ; 84–97 s avant | sampling 11,0 s, VAE 38,7 s (Winograd) ; avant VAE 70,8–72,1 s | — |
+| `i2v` | I2V | 33f, 640×384, 16 fps | 3 | **~55 s estimé** | même VAE Winograd que `fast` ; non re-mesuré | — |
+| `fast-tae` | I2V | 33f, 640×384, 16 fps | 3 | **14–15 s** raw / **12 s** `--i8` | sampling 11.1 s raw / 8.0 s i8 ; TAE ~0.8 s | — |
+| `fast-tae --smooth` | T2V | 33f → 63f, 640×384, 32 fps | 3 | **28.41 s** (ancienne mesure) | chaîne RIFE/ffmpeg validée sur 17f ; `-j 2:2:4`, JPEG intermédiaire | `bench_fast_tae_32fps.mp4` |
+| `hd` (probe 17f) | T2V | 17f, 832×480 | 1 (VAE) | **36,7 s** tuile 448×256/0.25 + Winograd ; 63 s avant | VAE 30,3 s vs 56,4 s | — |
+| `vace` (probe 17f) | T2V | 17f, 640×384 | 20 | **205 s** raw / **178 s** `--i8` | sampling 197.0 s / 167.4 s | — |
+| `vace-fast` (probe 17f) | T2V | 17f, 640×384 | 4 | **30 s** | sampling 21.9 s ; `lcm` + sigmas Self-Forcing ; clip≥250 0.39 % | — |
+| `upscale` | RelayVSR x2 | 33f, 640×384 → 1280×768 | — | **27 s** sm61/w17 | 2 fenêtres, 0 PNG extrait ; avant : 57.21 s base/w16 (3 fenêtres) | — |
+
+Notes (2026-12-10) :
+- **VAE Wan 2.2** : `--vae-tile-size 384x384 --vae-tile-overlap 0.25` à 640×384, `448x256/0.25` à 832×480. Le VAE 33f passe de 123.1 s à 72.1 s (**1.71×**). `--conv-direct auto,vae=off` testé : **plus lent** (96.7 s vs 61.1 s à 17f) — la conv 3D directe reste active.
+- **Winograd Conv3D (sm61)** : `F(2×2,3×3)` + `cublasSgemmStridedBatched` FP32 + pointwise `1×1×1` cuBLAS, gate `KW=KH=3`, stride/dilation 1, `IC/OC≥64`, `OW/OH≥4`, `!use_mma`. Wan 2.2 17f : VAE **35,9 → 19,6 s** (1,83×), `conv3d` **24,4 → 8,2 s** (2,97×), wall **40,9 → 24,5 s**, PSNR **62,09 dB** / SSIM **0,99943**. 33f : VAE **70,8 → 38,7 s** (1,83×), `conv3d` **48,3 → 16,1 s** (3,00×), wall **84 → 53 s**, PSNR **56,17 dB** / SSIM **0,99950**. 832×480 17f : VAE **56,4 → 30,3 s** (1,86×), `conv3d` **39,2 → 13,2 s** (2,98×), wall **62,7 → 36,7 s**, PSNR **64,47 dB** / SSIM **0,99964**. Wan 2.1 9f : VAE **21,0 → 13,4 s** (1,57×), `conv3d` **30,1 → 13,8 s** (2,19×), wall **49,3 → 32,8 s** (1,50×), PSNR **45,9 dB** / SSIM **0,9851** vs l’ancien F16. Les 45,9 dB ne sont pas un défaut du décode : le VACE encode **2 passes de 8 étapes** avant le sampling 1-step (encode ~22 → 13 s) et l’écart se concentre sur Y (44,3 dB / SSIM 0,978) ; U/V restent à **62,6–63,2 dB / SSIM 0,9996–0,9997**. Défaut gate `IC/OC≥64` ; `SD_SM61_WINOGRAD_MIN_CH=512` désactive le Winograd 3×3 sur Wan 2.1 (le pointwise 1×1×1 reste FP32 ; rollback total via `SD_DISABLE_SM61_WINOGRAD=1`). Le kernel SIMT précédent (11 %) est abandonné.
+- **Winograd Conv2D (sm61)** : `F(2×2,3×3)` + `cublasSgemmStridedBatched` FP32 + pointwise `1×1` cuBLAS + fallback `conv2d_implicit_gemm_f16<false>` (SIMT), gate `KW=KH=3`, stride/dilation 1, `IC/OC≥64`, `OW/OH≥4`, `!use_mma` ; direct 2D activé sur `sm_61` uniquement pour ces couches (les petites convs `IC=3` restent en `im2col+mul_mat`). TTI `turbo` 1024², 1 step, tuiles 512² : VAE **22,63 → 10,42 s (×2,17)**, wall **32,7 → 20,4 s**, PSNR **66,22 dB** / SSIM **0,99985** vs im2col. Wan 2.2 17f : VAE **17,72 → 15,30 s** (A/B avec `SD_DISABLE_SM61_WINOGRAD2D=1`), wall **22,8 → 20,3 s**, PSNR **65,53 dB** / SSIM **0,99974** ; cumulé au Winograd 3D, le VAE 17f passe de 35,9 s (origine) à **15,3 s**. Rollback : `SD_DISABLE_SM61_WINOGRAD2D=1` (le chemin `im2col+mul_mat` revient) ; seuil `SD_SM61_WINOGRAD2D_MIN_CH` défaut 64. `vace-fast --i8` 49f : profil par défaut désormais exécutable (Pack 0) ; wall **101,5 → 83,8 s**, VAE **13,9 → 4,4 s** ; PSNR **29,1 dB** / SSIM **0,956** vs l’ancien chemin 2D, mais comparatif visuel côte à côte **équivalent** (micro-textures papier/eau, aucune dégradation). L’écart vient du TAE 2D + sampling 1-step, pas du Winograd seul (`SD_DISABLE_SM61_WINOGRAD2D=1` donne 28,7 dB).
+- **FA2 Pascal INT8 `__dp4a` (2026-12-11)** : **retenu**. Kernel `fattn-sm61-i8.cuh`, Bq=32/Bk=64, QK INT8 `__dp4a` avec K-mean smoothing (SageAttention), P quantifié 7 bits par tuile de 64 clés, V INT8 par tuile 64 × canal `d`, accumulation FP32. D=128 : **121 regs / 0 spill** (2 CTAs/SM) ; D=64 : 80 regs. `vace-fast --i8` 49f : `flash_attn` **53,06 → 25,32 s (×2,10, −52 %)**, wall **89,8 → 63,5 s (−29 %)** ; 33f `fast-tae --i8` : `flash_attn` **2222 → 888 ms (×2,50)** ; TTI `turbo` 1024² 1-step : **47,37 dB / SSIM 0,9967** vs l’ancien kernel, `flash_attn` 2,72→2,17 s (×1,25). Les PSNR de 16–29 dB sur 33f/49f 4-step LCM ne mesurent **pas** le kernel : le kernel exact FP32 donnait aussi 16,4 dB (RMS 3e-7 sur l’appel #1), et les comparatifs visuels 0/16/32 et 0/24/48 sont propres — le sampler 3–4 steps amplifie toute différence. **Activation** : opt-in `SD_SM61_FA2=1`, déjà exporté par `run_vid.sh` (TTV). `run_tti.sh` laisse le kernel stock : sur `turbo` 8 steps l’INT8 donne 29,7 dB / 0,967 et fait disparaître deux petits insectes du ciel (accumulation sur 8 steps), alors qu’en 1 step il donne 47,4 dB / 0,9967. Rollback : `SD_DISABLE_SM61_FA2=1` ; debug : `SD_SM61_FA2_DEBUG=1`.
+- **`vace-fast` 49f** : `run_vid.sh` ajoute désormais `--vae-tiling --temporal-tiling` par défaut pour tout Wan 2.1 avec TAE (le profil 49f demandait 8,1 Go et OOM dans l’encode). Opt-out : `--no-vae-tiling`.
+- **`fast`/`fast-tae` + i8** : gain ~20 % wall (14–15 s → 12 s), mais SSIM 0.66 vs raw, rendu plus sombre ; **opt-in** (`--i8`), pas défaut.
+- **`vace` + i8** : gain ~13–15 % wall, SSIM 0.80, luma identique ; **défaut ON** (`--no-i8` pour revenir).
+- **`vace-fast`** : surexposition réduite par `lcm` + `--sigmas 1.0,0.9375,0.8333,0.625,0.0` (clip≥250 : 1.10 % → 0.39 % à 17f ; 0.76 % → 0.005 % à 9f).
+- **RelayVSR** : `window_size=17` (33f : 3→2 fenêtres ; 49f : 4→3), sm61 + `conv_direct_mode="off"` sur le DiT et le VAE. 33f : **27 s** vs 57.21 s (base/w16) ; probe 17f à chaud : **14,69–14,75 s**. `flash` en `auto` testé : aucun gain (17f 14,96 s vs 14,69–14,75 s `off`, sortie identique ; 33f 27,1 s) → `off` conservé.
+- **RIFE** : `-g 0` pointait sur l’iGPU Intel HD 530 ; `-g 1` (GTX 1080) passe 17 frames 1280×768 de **10,06 s à 2,56 s** (SSIM 0,998 / PSNR 55,8 dB). `detect_rife_gpu()` + `TTV_RIFE_GPU` ajoutés ; entrée JPG `-q:v 1`.
+- **`.mp4` direct RelayVSR** : corrigé dans `sd.cpp-sm61` (`-vsync` → `-fps_mode cfr`, compatible FFmpeg n9.1). `upscale -i test9f.mp4` : **12 s**, 9→9 frames 1280×768, luma 102,6, **plus d’extraction PNG**. `*.mp4|*.mkv|*.mov` ajoutés au case direct.
+- **Wan 2.1 VAE** (`vace`/`wan13b-i2v`) : `384x384/0.25` fait **20,38 s → 11,81 s** (1,73×) à 9f/1 step, 0 OOM, mais SSIM 0,982 (1 step) et 0,885 (4 steps) vs base 256/0.5 ; **non adopté** (seuil SSIM ≥ 0,99). À 5f, le décodage sans tuilage OOM et retombe sur 320×192 ; `tile384` 6,67 s vs base256 11,56 s, mais pas de référence non tuilée propre.
+- **Cache 20 steps** (`vace`, 9f, i8, TAE) : `easycache` 79,5 s → **40,8 s** (×1,95), `spectrum` 45,3 s, mais SSIM 0,85/0,86 et PSNR 25,6/27,2 dB. Réglages plus doux : `easycache threshold=0.10` 46,4 s (×1,71), SSIM 0,877 ; `spectrum warmup=6,stop=0.85` 55,0 s (×1,44), SSIM 0,906. Toujours sous SSIM 0,92 → **non activé par défaut**. Comparatifs : `vace_cache_compare_9f.mp4`, `vace_cache_soft_9f.mp4`.
+- **`--no-mmap`** : 33f `fast-tae` à froid simulé : **21,74 s vs 18,33 s** avec `--mmap` (chargement 3,3 s mais step 1 à 8,02 s/it vs 6,30) → `--mmap` conservé, pas d’option wrapper.
+- **Profil `conv3d`** : bucket `SD_PROFILE_OPS` désormais séparé (`SD_PROFILE_CONV3D=1` pour les shapes). Wan 2.2 17f/1 step : **24,95 s / 36,75 s de VAE (68 %)**. Kernel `conv3d_simt_sm61` (smem float, `float4`, zéro F2F) testé A/B-B-A : exact (PSNR inf) mais VAE 36,1 → **32,1 s (11 %)** → abandonné au profit de Winograd.
+- Non mesuré : `fast-tae-hd`, `hd` 33f, `vace` 49f, `wan13b-i2v`, `--smooth` 33f complet.
+
+Run: `$HOME/apps/TTI/run_vid.sh <profile> "prompt"`  
 
 ---
 
 ## 4. Known gaps
 
-- Extensa 16K/32K post-x16 re-bench pending.
+- Extensa 16K/32K post-x16 measured 2026-12-11 (provisional). Inco DFlash2 is
+  the candidate drafter; `ec6aa0a` is not adoptable until its
+  `run_prefill_misses` vs `run_grouped_misses` parity failure is fixed.
+- Poly13 MTP sidecar + `--draft-screen` + `sphere/wht_int4` is the candidate;
+  DMTP q8 is rejected. 128K NIAH is 1/1 at depth 50, not a full 4/4 sweep.
+- IsValorum 3-bit and Strata 3-bit trunks not downloaded/tested yet.
 - TTI `FORCE_MMQ` A/B dropped (600 CUDA objects; no evidence); default stays `OFF`.
 - ASR WER on the 1,506 s post-x16 run not yet scored; speed is 243.8×.
 - OCR final 42-page run with the recommended config pending.

@@ -92,10 +92,9 @@ fi
 # --- stable-diffusion.cpp + sm_61 patch series (TTI) ---
 SD_DIR="$APPS_ROOT/TTI/sd.cpp-sm61"
 clone_at https://github.com/leejet/stable-diffusion.cpp "$SD_DIR" "${SD_REF:-f036d77}"
-apply_patch "$SD_DIR" "$PATCH_DIR/sd.cpp/0001-sm61-int8-dp4a-gemm.patch"
-apply_patch "$SD_DIR" "$PATCH_DIR/sd.cpp/0002-bk64-loader.patch"
 git -C "$SD_DIR" submodule update --init ggml
-apply_patch "$SD_DIR/ggml" "$PATCH_DIR/sd.cpp/0004-ggml-pascal-graphs.patch"
+apply_patch "$SD_DIR" "$PATCH_DIR/sd.cpp/ttv-cumulative.patch"
+apply_patch "$SD_DIR/ggml" "$PATCH_DIR/sd.cpp/ttv-ggml-cumulative.patch"
 "$CMAKE" -S "$SD_DIR" -B "$SD_DIR/build-sm61" \
   -DCMAKE_BUILD_TYPE=Release \
   -DSD_CUDA=ON -DGGML_CUDA=ON \

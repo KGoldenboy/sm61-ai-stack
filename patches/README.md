@@ -9,7 +9,7 @@ directory has a `BASE_COMMIT.txt` where relevant. No author names or emails.
 | Extensa | `dialectmaterial/extensa` | `4fd5ecf` (P0), then `5828bbc` (P1–P4) | `0001-p0-hardening.patch`, `0002-p1-p4-perf.patch`, `0003-p5a-negative.patch` |
 | parakeet.cpp | `mudler/parakeet.cpp` | `2eac2e7` | `0000-ggml-cuda-dispatch-profile.patch` (inside `third_party/ggml`), `0001-fused-conformer.patch`, `0002-coop-tdt-batch.patch`, `0003-bench-tests.patch` |
 | audio.cpp | `0xShug0/audio.cpp` | `5b1cd7d` | `0001-reverb-wave2.patch` |
-| sd.cpp | `leejet/stable-diffusion.cpp` | `f036d77` | `0001-sm61-int8-dp4a-gemm.patch`, `0002-bk64-loader.patch`, `0004-ggml-pascal-graphs.patch` (inside `ggml`); `0003-pascal-cuda-graphs.patch` is a reference submodule bump, not needed on a fresh `f036d77` clone |
+| sd.cpp | `leejet/stable-diffusion.cpp` | `f036d77` | `ttv-cumulative.patch` + `ttv-ggml-cumulative.patch` (TTI + TTV: sm_61 int8 GEMM, Winograd 3D/2D, FA2 INT8). `0001..0004` are the earlier granular TTI-only series, kept for reference; `0003` is a reference submodule bump. |
 | Kindi (optional) | `ahtx/kindi` | `patches/kindi/BASE_COMMIT.txt` | `pascal-v0.9.patch` + `0001-run-kindi-16k.patch` |
 
 ## Historical / rollback only
@@ -35,9 +35,9 @@ git -C ~/apps/ASR/parakeet.cpp apply patches/parakeet/0002-*.patch
 git -C ~/apps/ASR/parakeet.cpp apply patches/parakeet/0003-*.patch
 
 # sd.cpp
-git -C ~/apps/TTI/sd.cpp-sm61 apply patches/sd.cpp/0001-*.patch
-git -C ~/apps/TTI/sd.cpp-sm61 apply patches/sd.cpp/0002-*.patch
-git -C ~/apps/TTI/sd.cpp-sm61/ggml apply patches/sd.cpp/0004-*.patch
+git -C ~/apps/TTI/sd.cpp-sm61 submodule update --init ggml
+git -C ~/apps/TTI/sd.cpp-sm61 apply patches/sd.cpp/ttv-cumulative.patch
+git -C ~/apps/TTI/sd.cpp-sm61/ggml apply patches/sd.cpp/ttv-ggml-cumulative.patch
 ```
 
 If a patch no longer applies, the upstream tree moved; rebase it manually and

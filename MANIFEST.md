@@ -18,17 +18,17 @@
 | audio.cpp | `d96163e` (local) | Wave-2 patch in `patches/audio.cpp/` | `$HOME/apps/TTS/newModels/tts/audio.cpp` |
 | OCR | no upstream pin | PaddleOCR-VL 1.8 Q8_0 + `800k4320`, llama.cpp `bce709a` + `fattn-d72-sm61`, `build-fa72` | `$HOME/apps/OCR` |
 
-## Qwen4 — artefacts (`PersonneAdmin/Qwen4-35B-A3B-OBLITERATED-UD-IQ4_XS`)
+## Qwen4 — artefacts (`benthecarman/Qwen4-35B-A3B-uncensored-GGUF` → trunk40)
 
 | Fichier | Taille |
 |---|---:|
-| `qwen4-nvme/obliteratus/qwen4-obliteratus-trunk40.gguf` | 19 Go (`19 000 MiB`) |
-| `qwen4-nvme/qwen4-engram-ple-iq4.gguf` | 11 Go |
-| `qwen4-nvme/mtp-rt-q4/` | 497 Mo |
-| `qwen4-nvme/dflash2-qwen4/` | 754 Mo |
-| `qwen4-nvme/obliteratus/expert-profile.bin` | 81 Ko — profil Strata, réécrit par `--expert-profile-save` |
-| `qwen4-nvme/obliteratus/poly-expert-profile.bin` | 92 Ko — profil PolyStrata |
-| `qwen4-nvme/obliteratus/pack-trunk40/` | 773 Mo dense + index |
+| `$QWEN4_ROOT/obliteratus/qwen4-obliteratus-trunk40.gguf` | 19,13 GiB (`20 537 335 648` octets) |
+| `$QWEN4_ROOT/qwen4-engram-ple-iq4.gguf` | 10,73 GiB — PLE IQ4_NL, vérifié identique au GGUF benthecarman |
+| `$QWEN4_ROOT/mtp-rt-q4/` | 497 Mo |
+| `$QWEN4_ROOT/dflash2-qwen4/` | 754 Mo |
+| `$QWEN4_ROOT/obliteratus/expert-profile.bin` | 81 Ko — warm start 40x256, réécrit par `--expert-profile-save` |
+| `$QWEN4_ROOT/obliteratus/poly-expert-profile.bin` | 108 Ko — warm start, réécrit par PolyStrata |
+| `$QWEN4_ROOT/obliteratus/pack-trunk40/` | ~0,8 Go dense + index (régénéré avec `--compat-bf16`) |
 
 ## Qwen4 NVFP4 — artefacts Extensa (`RadixArk/Qwen4-35B-A3B-NVFP4` + drafter DFlash2)
 
@@ -54,7 +54,7 @@
 
 | Emplacement | Taille |
 |---|---:|
-| `$HOME/apps/qwen4-nvme` | **120 Go** (Extensa 89 Go, obliteratus 20 Go, PLE 11 Go) |
+| `$QWEN4_ROOT` | **120 Go** (Extensa 89 Go, obliteratus 20 Go, PLE 11 Go) |
 | `$HOME/apps/koboldcpp/models` | **23 Go** + optional LUKS symlinks |
 | `$HOME/apps/TTI/models-nvme` | **71 Go** staged |
 | `$HOME/apps/OCR` | 5.9 Go (models + build) |
@@ -84,9 +84,24 @@
 - **Kindi :** optionnel/non vérifié ; moteur local supprimé le 2026-12-09 pour libérer le NVMe, patchs/config conservés.
 - **Garde-fou GPU :** `scripts/check_gpu_free.sh`, seuil paramétrable (`500 MiB` par défaut pour les LLM, `6500 MiB` pour `run-tti.sh`) + blocage si `sd-server` tourne en arrière-plan, appelé par `run.sh`, `run_qwen4.sh`, `run_polystrata_qwen4.sh`, `run_llama.sh`, `run-kindi.sh`, `run-tti.sh`.
 - **Nouveaux GGUF (`koboldcpp/models/`, 5 décembre 2026) :** `Spark-X2.6-4B-abliterated-Q4_K_M.gguf` + `Spark-X2.6-4B-DSpark.gguf`, `MiniCPM5-2B-heretic-abliterated-Q6_K.gguf` + `MiniCPM5-2B-DSpark-Q8_0.gguf`, `lfm25-8b-abliterated-Q4_K_M.gguf`, `Nemotron-3.5-Bolt-E4B-Heretic-UD-Q4_K_XL.gguf` + `Nemotron-3.5-Bolt-E4B-DFlash-Q8_0.gguf`, `Ministral-3-8B-Uncensored.i1-Q4_K_M.gguf`, `Ornith-1.5-9B-uncensored.i1-IQ4_XS.gguf` (+ `DFlash-Q4_K_M` + `mmproj-Q8_0`), `TwIL-8B-Q4_K_M-verbose-heretic.gguf` (+ `harbor-hermes-lora-F16`), plus symlinks LUKS `LFM3-1.7B-Uncensored-AD-Q6_K.gguf` et `Aion-1.0-Instruct-2.3B-Uncensored-AD-Q6_K.gguf`.
-- **Nettoyage :** `ringloop-llamacpp` supprimé et références retirées de `bench/bench.py` ; `qwen4-nvme/uncensored/`, `qwen4-nvme/obliteratus-src/` et anciens profils/configs `uncensored` supprimés (bascule sur `PersonneAdmin/Qwen4-35B-A3B-OBLITERATED-UD-IQ4_XS`) ; Ornith purgé (réinstallé en version `Ornith-1.5-9B-uncensored` + DFlash/mmproj).
+- **Nettoyage :** `ringloop-llamacpp` supprimé et références retirées de `bench/bench.py` ; `qwen4-nvme/uncensored/`, `qwen4-nvme/obliteratus-src/` et anciens profils/configs `uncensored` supprimés (bascule sur `benthecarman/Qwen4-35B-A3B-uncensored-GGUF`) ; Ornith purgé (réinstallé en version `Ornith-1.5-9B-uncensored` + DFlash/mmproj).
 
 ## Historical smoke tests
 
 Les smoke tests du 4–5 décembre (Strata 0.1.73/poly.10, TTI `fast`) sont
 historiques et pré-x16. Les chiffres courants sont dans `All_benchmarks.md`.
+
+## Validation 11 décembre 2026 — routage TTS/ASR
+
+- **Phonon FR** : `scripts/tts-phonon.sh` route `gradium_phonon` 40m-fr en CUDA
+  si ≥250 MiB VRAM libres (0,486 s / 6,48 s audio, 121 MiB), sinon CPU streaming
+  (21,3 s, 0 VRAM). Le mode CPU offline est plus lent (30,0 s).
+- **Cohere ASR** : `scripts/asr-cohere.sh` (Nano Q8_0 par défaut, `COHERE_MODEL=2b`
+  pour le full) : Nano 293 ms, 2B 769 ms, alignement 500 ms.
+- **Nanbeige** : profil `run_llama.sh nanbeige` (16K, `-np 1`, KV q8_0). DFlash2
+  testé à 33,3 tok/s / 24 % d'acceptation, sans gain : drafter retiré.
+- **Ideogram 4.6** : profil `run_tti.sh ideogram` (build stock séparé,
+  `--cache-mode spectrum` : 1024² en **122 s**, pic 5 933 MiB). Images dans
+  `TTI/outputs/ideogram46/`. `serve ideogram` activé ; worktree i8 supprimé
+  (image pixel-identique).
+- **Majorana-1** : `DROPPED_SM61` (CUDA sm_70+ requis ; Vulkan sature 8 Go).

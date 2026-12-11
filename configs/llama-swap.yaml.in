@@ -20,10 +20,10 @@ macros:
 models:
   # ---- Qwen4 35B-A3B ------------------------------------------------------
   qwen4:
-    name: "Qwen4 35B-A3B - Strata 32K"
+    name: "Qwen4 35B-A3B uncensored - Strata 32K"
     cmd: ${guard} ${stack}/scripts/run_qwen4.sh strata-obliteratus --port ${PORT}
   qwen4-128k:
-    name: "Qwen4 35B-A3B - PolyStrata 128K BasinKV"
+    name: "Qwen4 35B-A3B uncensored - PolyStrata 128K BasinKV"
     cmd: ${guard} ${stack}/scripts/run_polystrata_qwen4.sh basinkv-dflash2 --port ${PORT}
   extensa:
     name: "Qwen4 35B-A3B - Extensa 128K NVFP4"

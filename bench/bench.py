@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """Minimal llama.cpp / koboldcpp benchmark harness: one server at a time, VRAM checked between runs."""
-import json, os, re, signal, subprocess, sys, threading, time, urllib.request
+import json, os, re, shlex, signal, subprocess, sys, threading, time, urllib.request
 from pathlib import Path
 
 HOME = Path.home()
@@ -38,7 +38,7 @@ EDIT_PROMPT = (
 
 
 def sh(cmd):
-    return subprocess.run(cmd, shell=True, capture_output=True, text=True).stdout.strip()
+    return subprocess.run(shlex.split(cmd), capture_output=True, text=True).stdout.strip()
 
 
 def vram():
@@ -107,7 +107,8 @@ def kill_all(proc=None, baseline=None):
         except subprocess.TimeoutExpired:
             proc.kill()
             proc.wait()
-    sh("pkill -INT -f 'llama-server -m' ; pkill -INT -f koboldcpp-linux-x64")
+    sh("pkill -INT -f 'llama-server -m'")
+    sh("pkill -INT -f koboldcpp-linux-x64")
     limit = (baseline if baseline is not None else 0) + 100
     for _ in range(60):
         if vram() <= limit:

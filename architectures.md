@@ -21,8 +21,8 @@ Detailed numbers: [`All_benchmarks.md`](All_benchmarks.md). Engine deep-dive: [`
 | **ASR** | CLI / `8000` | Fluid Speech Pro Q8_0 | **180× RT** (68 s) · **244× RT** (1,232 s, B=4) | `docs/ASR.md` |
 | **TTS** | `8095` / `8000` | Reverb TTS | **42.1× RT** C4 · 35.6× C2 · 46× batch | `docs/TTS.md` |
 | **KoboldCpp** | `5001` | Optional RP/story WebUI | `gemma` 23.1 · `aurum` 70.5 | `./scripts/run.sh gemma` / `./scripts/run.sh aurum` |
-| **TTI (`sd.cpp`)** | CLI / `1234` | Text-to-image | `klein2 --tae` 34.9 s · `klein2 --i8` 4.61 s @512² · `z --i8` 7.50 s @512² · `anima --i8` 4.43 s @512² | `./scripts/run-tti.sh <profile> "prompt"` |
-| **TTV / I2V (`sd.cpp`)** | CLI | Text/image-to-video | `fast-tae` 16.17 s · `fast` 137.78 s (stock build) | `./scripts/run-vid.sh <profile> "prompt"` |
+| **TTI (`sd.cpp`)** | CLI / `1234` | Text-to-image | `klein2 --tae` 34.9 s · `klein2 --i8` 4.61 s @512² · `ideogram` 122 s (spectrum) | `./scripts/run-tti.sh <profile> "prompt"` |
+| **TTV / I2V (`sd.cpp-sm61`)** | CLI | Text/image-to-video | `fast` 53 s · `fast-tae` 14–15 s · `upscale` 27 s | `./scripts/run-vid.sh <profile> "prompt"` |
 
 ---
 

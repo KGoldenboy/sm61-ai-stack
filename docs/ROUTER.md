@@ -27,6 +27,13 @@ are gitignored; only the `.in` templates are committed.
 | TTI | `tti-klein2`, `tti-z`, `tti-z-nsfw`, `tti-z-ctrl`, `tti-turbo`, `tti-edit`, `tti-klein`, `tti-anima`, `tti-sdxl-nsfw`, `tti-base` | `run-tti.sh serve` |
 | TTV | `ttv` | stock `sd-server`, `/upstream/ttv/sdcpp/v1/vid_gen` |
 
+### CLI fallbacks (not llama-swap entries)
+
+- **Phonon FR TTS** : `scripts/tts-phonon.sh out.wav "texte"` — `--backend cuda`
+  si ≥250 MiB VRAM libres, sinon `--backend cpu --mode streaming` (0 VRAM).
+- **Cohere ASR** : `scripts/asr-cohere.sh audio.wav [prefixe]` — Nano Q8_0 par
+  défaut, `COHERE_MODEL=2b` pour le full, `COHERE_BACKEND=cpu` si le GPU est pris.
+
 ## Behaviour
 
 - **300 s TTL** (`globalTTL: 300`); a request after that reloads the engine.

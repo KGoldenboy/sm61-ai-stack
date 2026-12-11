@@ -20,7 +20,7 @@ flowchart LR
     Client -->|":1234 / CLI"| TTI["TTI (sd.cpp f036d77)<br/>TwinFlow / Z-Image / Qwen-2.1-Turbo / FLUX.3 Klein"]
     Client -->|"CLI"| Tools["Outils dédiés<br/>parakeet.cpp / trellis.cpp / llama-qwen4"]
 
-    Strata --> NVMeQwen["NVMe: $HOME/apps/qwen4-nvme (32 Go)"]
+    Strata --> NVMeQwen["NVMe: $QWEN4_ROOT (32 Go)"]
     Poly --> NVMeQwen
     Ext --> NVMeQwen
     LlamaSrv --> NVMeModels["NVMe: koboldcpp/models (60 Go)"]
@@ -35,29 +35,29 @@ flowchart LR
 ## Détail des moteurs et outils
 
 ### 1. Strata — Port `8080`
-- **Binaire** : `$HOME/apps/strata-qwen4/build-q4lite/strata` via `$HOME/apps/strata-qwen4/terminal/serve/server.py`
+- **Binaire** : `$HOME/apps/strata-qwen4-0177/build-q4lite/strata` via `$HOME/apps/strata-qwen4-0177/terminal/serve/server.py`
 - **Lanceur** : [run_qwen4.sh](scripts/run_qwen4.sh)
 - **Configuration** : [strata-qwen4-obliteratus.json](configs/strata/strata-qwen4-obliteratus.json.in)
 - **Modèle & artefacts** (`PersonneAdmin/Qwen4-35B-A3B-OBLITERATED-UD-IQ4_XS`) :
-  - Pack & GGUF trunk40 : `$HOME/apps/qwen4-nvme/obliteratus/` (`20 Go` au total : `qwen4-obliteratus-trunk40.gguf` `19 Go`, `pack-trunk40/` `773 Mo`)
-  - Engram PLE : `$HOME/apps/qwen4-nvme/qwen4-engram-ple-iq4.gguf` (`11 Go`)
-  - Profil experts : `$HOME/apps/qwen4-nvme/obliteratus/expert-profile.bin` (`81 Ko`)
-  - Draft MTP : `$HOME/apps/qwen4-nvme/mtp-rt-q4` (`497 Mo`)
+  - Pack & GGUF trunk40 : `$QWEN4_ROOT/obliteratus/` (`~20 Go` au total : `qwen4-obliteratus-trunk40.gguf` `19,13 Go`, `pack-trunk40/` `750 Mo`)
+  - Engram PLE : `$QWEN4_ROOT/qwen4-engram-ple-iq4.gguf` (`10,73 GiB`, vérifié identique au GGUF benthecarman)
+  - Profil experts : `$QWEN4_ROOT/obliteratus/expert-profile.bin` (`81 Ko`, warm start)
+  - Draft MTP : `$QWEN4_ROOT/mtp-rt-q4` (`497 Mo`)
 - **Paramètres clés** : `--max-context 32768`, `--kv int8`, `--kv-grow`, `--ple-io direct`, `--vram-reserve-mib 256`, `--spec 2 --spec-min-p 0.35`, `STRATA_NO_ARENA_THP=1`
 - **Cache / profil** : `--expert-profile` + `--expert-profile-save` sur `obliteratus/expert-profile.bin`, `--prompt-cache 3`, `--conversation-cache-slots 1`, `--conversation-cache-mib 1024`
 - **Performances mesurées (x16, engine 0.1.77)** : 613 tok/s prefill @4K, 46,4–47,5 decode ; 584–590 prefill / 46,8 decode @24K ; 2 315 slots, 7 897 MiB peak, `--pcie-frac 0`.
 
 ### 2. PolyStrata — Port `8081`
-- **Binaire** : `$HOME/apps/polystrata/build-sm61-mmq/strata-poly` via `$HOME/apps/polystrata/terminal/serve/server.py`
+- **Binaire** : `$HOME/apps/polystrata-main/build-sm61-mmq/strata-poly` via `$HOME/apps/polystrata-main/terminal/serve/server.py`
 - **Version / tag** : upstream `main` `3649b66fa` + `-DSTRATA_POLY_MMQ=ON` ; `--ple-gguf` natif (PR #496).
 - **Patch local** : `polystrata/patches/polystrata-ple-gguf.patch` (`--ple-gguf` + shard PLE Qwen4).
 - **Dépendance** : `libcublas.so.12` via `LD_LIBRARY_PATH=$HOME/cuda-12.8/lib64` (le binaire n'a pas de `--version`).
 - **Lanceur** : [run_polystrata_qwen4.sh](scripts/run_polystrata_qwen4.sh)
 - **Configurations** :
-  - Défaut (`basinkv-dflash2`) : [polystrata-qwen4-obliteratus.json](configs/polystrata/polystrata-qwen4-obliteratus.json.in) (`128K`, `--basinkv`, `--dflash2 $HOME/apps/qwen4-nvme/dflash2-qwen4`, `--draft-vocab 65536`, `--defer-rank 4`, `STRATA_POLY_DF2_QUANT=q4_0`)
+  - Défaut (`basinkv-dflash2`) : [polystrata-qwen4-obliteratus.json](configs/polystrata/polystrata-qwen4-obliteratus.json.in) (`128K`, `--basinkv`, `--dflash2 $QWEN4_ROOT/dflash2-qwen4`, `--draft-vocab 65536`, `--defer-rank 4`, `STRATA_POLY_DF2_QUANT=q4_0`)
   - Sans draft (`basinkv`) : [polystrata-qwen4-obliteratus-basinkv-nodraft.json](configs/polystrata/polystrata-qwen4-obliteratus-basinkv-nodraft.json.in)
   - 32K KV q8_0 (`32k`) : [polystrata-qwen4-obliteratus-32k.json](configs/polystrata/polystrata-qwen4-obliteratus-32k.json.in)
-- **Profil / cache** : `--expert-profile $HOME/apps/qwen4-nvme/obliteratus/poly-expert-profile.bin` (`92 Ko`) sur les 3 configs ; `--ram-experts-mib 13312` + `--prompt-cache 3` sur les profils `128K` ; `--vram-pool` sur `32k`.
+- **Profil / cache** : `--expert-profile $QWEN4_ROOT/obliteratus/poly-expert-profile.bin` (`92 Ko`) sur les 3 configs ; `--ram-experts-mib 13312` + `--prompt-cache 3` sur les profils `128K` ; `--vram-pool` sur `32k`.
 - **Performances mesurées** : ~17,8–23,1 tok/s en 128K, 2 228 → 2 202 slots VRAM (`3,50 GiB`), ~524–552 MiB VRAM libres (100 % NVMe).
 
 ### 2c. Extensa — Port `8084` (recommandé pour Qwen4 128K)
@@ -65,8 +65,8 @@ flowchart LR
 - **Version / tag** : fork [KGoldenboy/extensa](https://github.com/KGoldenboy/extensa), branche `qwen4-sm61`, tag **`sm61-dp4a-v1`** ; PR amont [#6](https://github.com/dialectmaterial/extensa/pull/6) (fix dflash2) + [#7](https://github.com/dialectmaterial/extensa/pull/7) (port dp4a complet).
 - **Lanceur** : `PORT=8084 $HOME/apps/extensa/run_extensa.sh` (détails : [extensa/README.md](extensa/README.md)).
 - **Modèle & artefacts** (`RadixArk/Qwen4-35B-A3B-NVFP4`) : safetensors HF chargés directement (aucune reconversion) —
-  - `$HOME/apps/qwen4-nvme/extensa/qwen4-35b-a3b-nvfp4/` (`44 Go`, 11 shards NVFP4 modelopt)
-  - Drafter DFlash2 : `$HOME/apps/qwen4-nvme/extensa/qwen4-35b-a3b-dflash2/` (`~750 Mo`)
+  - `$QWEN4_ROOT/extensa/qwen4-35b-a3b-nvfp4/` (`44 Go`, 11 shards NVFP4 modelopt)
+  - Drafter DFlash2 : `$QWEN4_ROOT/extensa/qwen4-35b-a3b-dflash2/` (`~750 Mo`)
   - Variante uncensored (optionnelle) : `qwen4-35b-a3b-uncensored-nvfp4/` (`44 Go`, benthecarman)
 - **Paramètres clés** : `--ctx 131072`, `--idle-sleep 300` (libère tout le VRAM au repos), `EXTENSA_CPU_THREADS=4`, `EXTENSA_DISABLE_THP_PIN=1` ; knobs spec laissés aux défauts mesurés (`0.015/0.14`).
 - **Technique** : experts MoE NVFP4 épinglés en RAM + dual-bus PCIe/CPU, projections denses Q6_32, PLE N-gram (`19 GiB`) via `io_uring` O_DIRECT, draft DFlash2 ; **`__dp4a` int8** sur le decode Q6 dense, le MoE groupé NVFP4, l'attention QSA INT8 et les 5 couches du drafter ; préfill dense FP32 `cublasSgemm` (Pascal n'a pas de tensor cores BF16).
@@ -124,7 +124,7 @@ flowchart LR
 
 | Emplacement | Support | Rôle | Taille approx. |
 | --- | --- | --- | --- |
-| `$HOME/apps/qwen4-nvme` | NVMe | Modèle Qwen4 Obliteratus trunk40 (`UD-IQ4_XS`), PLE, profils experts, drafts (`mtp-rt-q4`, `dflash2-qwen4`) | 32 Go |
+| `$QWEN4_ROOT` | NVMe | Modèle Qwen4 uncensored trunk40 benthecarman (`IQ4_XS`), PLE, profils experts, drafts (`mtp-rt-q4`, `dflash2-qwen4`) | 32 Go |
 | `$HOME/apps/koboldcpp/models` | NVMe | GGUF locaux actifs + symlinks vers le disque LUKS externe | ~60 Go |
 | `$HOME/.kindi` | NVMe | Packs Kindi (`pack/`, `packs/`), modèle `lightning`, état | **supprimé le 2026-12-09** pour libérer le NVMe |
 | `$HOME/apps/TTI` | NVMe | `sd.cpp` (`f036d77`, `sm_61`) + quatuor TTI (`models/{diffusion,llm,vae,lora,upscale,prompts}`) + base Qwen 2.1 | ~44 Go |

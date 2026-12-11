@@ -64,3 +64,50 @@ already passes them for that profile. Stop `sd-server` before starting an LLM.
 
 The card is 130 W capped and the fan is root-locked. 1024² varies 57–90 s for the
 same workload; use 512² for A/B. See [`HARDWARE.md`](HARDWARE.md).
+
+## TTV / I2V — sm_61 kernels (2026-12-11)
+
+TTV uses `sd.cpp-sm61/build-sm61/bin` by default (`TTV_BIN_DIR` overrides) and
+exports `SD_SM61_FA2=1`. The stock build remains the rollback.
+
+| Profile | Mode | Frames / size | Total |
+|---|---|---|---:|
+| `fast` | T2V | 33f, 640×384 | **53 s** (Winograd VAE; 84–97 s before) |
+| `fast-tae` | I2V | 33f, 640×384 | **14–15 s** raw / **12 s** `--i8` |
+| `hd` | T2V | 17f, 832×480 | **36.7 s** |
+| `vace` | T2V | 17f, 640×384 | **205 s** raw / **178 s** `--i8` |
+| `vace-fast` | T2V | 17f, 640×384 | **30 s** (`lcm` + Self-Forcing sigmas) |
+| `vace-fast` | T2V | 49f, 640×384 | **63.5 s** (`--i8`, FA2) |
+| `upscale` | RelayVSR x2 | 33f, 640×384 → 1280×768 | **27 s** (window 17) |
+
+Key changes:
+
+- **FA2 Pascal INT8** (`fattn-sm61-i8.cuh`, Bq=32/Bk=64): `flash_attn` ×2.10 on
+  49f, ×2.50 on 33f; 121 regs / 0 spill at D=128. Opt-in `SD_SM61_FA2=1`;
+  rollback `SD_DISABLE_SM61_FA2=1`.
+- **Winograd Conv3D/Conv2D**: VAE 33f 70.8 → 38.7 s, Conv3D 48.3 → 16.1 s;
+  PSNR 56.17 dB / SSIM 0.99950. `SD_DISABLE_SM61_WINOGRAD=1` rolls back.
+- **`vace-fast` 49f**: `--vae-tiling --temporal-tiling` is now default for Wan
+  2.1 with TAE (OOM fix); `--no-vae-tiling` opts out.
+- **RIFE**: `detect_rife_gpu()` picks the GTX 1080 (`-g 1`), JPEG intermediates,
+  `-j 2:2:4`; 17 frames 1280×768 10.06 → 2.56 s.
+- **RelayVSR**: `window_size=17` (3→2 windows on 33f), direct `.mp4` path,
+  `-fps_mode cfr`.
+
+`fast`/`fast-tae --i8` is **opt-in** for TTV (SSIM 0.66 vs raw); `vace --i8` is
+default. TTI keeps the stock FA2 kernel (8-step accumulation artifacts).
+
+## TTI — Ideogram 4.6 Dev (opt-in)
+
+`run_tti.sh ideogram` uses a **separate stock build** at
+`sd.cpp-ideogram46/build-cuda` (upstream `leejet/stable-diffusion.cpp` at
+`9e2415c`), the official Ideogram 4.6 recipe, and a Qwen3-VL-8B text encoder
+on CPU.
+
+| Run | Time | VRAM |
+|---|---:|---:|
+| `--cache-mode spectrum` | **122 s** (12 steps, 4 cached) | **5,933 MiB** |
+| exact (no cache) | 174 s | ~6.0 GiB |
+
+`--no-cache` disables `spectrum`; use it for critical typography/edits.
+1024² only; `serve ideogram` and `--warm` are supported.

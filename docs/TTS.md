@@ -70,6 +70,17 @@ REVERB_ENGINE=sm61 python3 tts/tts_batch.py -l fr docs/
 `REVERB_HOME` defaults to `~/apps/TTS/newModels/tts`; `REVERB_SERVER_BIN`,
 `REVERB_SERVER_CONFIG`, and `REVERB_PY` override it.
 
+## Phonon FR fallback (validated 2026-12-11)
+
+`scripts/tts-phonon.sh` route `gradium_phonon` 40m-fr:
+
+- **CUDA** if ≥250 MiB free: **0.486 s** for 6.48 s audio (**13.3× RT**), 121 MiB.
+- **CPU streaming** otherwise: **21.3 s** (0.31× RT), 0 VRAM.
+- CPU `offline` is slower on this i7-6700K: **30.0 s** (0.22× RT); keep streaming.
+
+Use it as a parallel/low-VRAM TTS fallback to `reverb_sm61`; it shares the
+`audio.cpp` custom build `build-gradium-cohere/bin/audiocpp_cli`.
+
 ## Caveats
 
 - The `audiocpp_server` and `reverb_sm61` live in the external TTS tree; this

@@ -14,7 +14,7 @@ NVCC. The system GCC 16 is rejected by nvcc, and `/opt/cuda` 13.1 drops `sm_61`.
 | PolyStrata | `simplexai-labs/PolyStrata` | **`main` `3649b66fa`** | **none** (`--ple-gguf` is PR #496) |
 | Extensa | `dialectmaterial/extensa` | **`main` ≥ `f69677e`** | none (sm_61 backend upstream) |
 | Kindi | `ahtx/kindi` | optional | `pascal-v0.9.patch` + `0001-run-kindi-16k.patch` |
-| stable-diffusion.cpp | `leejet/stable-diffusion.cpp` | `f036d77` | `patches/sd.cpp/0001,0002,0004` (0003 reference only) |
+| stable-diffusion.cpp | `leejet/stable-diffusion.cpp` | `f036d77` | `patches/sd.cpp/ttv-cumulative.patch` + `ttv-ggml-cumulative.patch` |
 | parakeet.cpp | `mudler/parakeet.cpp` | `2eac2e7` | `patches/parakeet/0000..0003` |
 | audio.cpp | `0xShug0/audio.cpp` | `5b1cd7d` + local | `patches/audio.cpp/0001-reverb-wave2.patch` |
 
@@ -84,10 +84,10 @@ numbers, not for current builds.
 git clone https://github.com/leejet/stable-diffusion.cpp "$HOME/apps/TTI/sd.cpp-sm61"
 cd "$HOME/apps/TTI/sd.cpp-sm61"
 git checkout f036d77
-git apply "$STACK_DIR/patches/sd.cpp/0001-sm61-int8-dp4a-gemm.patch"
-git apply "$STACK_DIR/patches/sd.cpp/0002-bk64-loader.patch"
 git submodule update --init ggml
-git -C ggml apply "$STACK_DIR/patches/sd.cpp/0004-ggml-pascal-graphs.patch"  # 0003 is reference only
+git apply "$STACK_DIR/patches/sd.cpp/ttv-cumulative.patch"
+git -C ggml apply "$STACK_DIR/patches/sd.cpp/ttv-ggml-cumulative.patch"
+
 cmake -S . -B build-sm61 -G Ninja \
   -DCMAKE_BUILD_TYPE=Release -DSD_CUDA=ON -DGGML_CUDA=ON \
   -DCMAKE_CUDA_ARCHITECTURES=61-real

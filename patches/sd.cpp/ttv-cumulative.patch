@@ -1,0 +1,1118 @@
+diff --git a/ggml b/ggml
+index 5db9ef6..98adb7b 160000
+--- a/ggml
++++ b/ggml
+@@ -1 +1 @@
+-Subproject commit 5db9ef67837ac4595b7d1470ef8070bf6c69b0f3
++Subproject commit 98adb7be87cdff2a57d9cd1a40051af8b0b6ab93
+diff --git a/src/core/cuda/CMakeLists.txt b/src/core/cuda/CMakeLists.txt
+index dd205f7..99bad7f 100644
+--- a/src/core/cuda/CMakeLists.txt
++++ b/src/core/cuda/CMakeLists.txt
+@@ -27,8 +27,12 @@ endfunction()
+ if(SD_CUDA)
+     enable_language(CUDA)
+     sd_cuda_sources(cuda CUDA)
+-    target_sources(${SD_CUDA_TARGET} PRIVATE sage_attention.cu sol_attention.cu)
+-    set_source_files_properties(sage_attention.cu sol_attention.cu PROPERTIES COMPILE_OPTIONS "--use_fast_math")
++    target_sources(${SD_CUDA_TARGET} PRIVATE sage_attention.cu sage_attention_sm61.cu i8_gemm_sm61.cu sol_attention.cu)
++    set_source_files_properties(i8_gemm_sm61.cu PROPERTIES COMPILE_OPTIONS "--use_fast_math")
++    set_property(SOURCE i8_gemm_sm61.cu APPEND PROPERTY COMPILE_OPTIONS "-Xptxas;-v")
++    set_property(SOURCE "${CMAKE_CURRENT_BINARY_DIR}/int8_cuda.cu" APPEND PROPERTY COMPILE_DEFINITIONS SD_CUDA_I8_SM61)
++    set_source_files_properties(sage_attention.cu sage_attention_sm61.cu sol_attention.cu PROPERTIES COMPILE_OPTIONS "--use_fast_math")
++    set_property(SOURCE sage_attention_sm61.cu APPEND PROPERTY COMPILE_OPTIONS "-Xptxas;-v")
+     set_source_files_properties(${SD_CUDA_SOURCES} PROPERTIES COMPILE_OPTIONS "--use_fast_math")
+     if(SD_CUDA_CUTLASS_PATH)
+         set_property(SOURCE "${CMAKE_CURRENT_BINARY_DIR}/w4_cuda.cu" APPEND PROPERTY COMPILE_DEFINITIONS SD_CUDA_W4_CUTLASS)
+diff --git a/src/core/cuda/i8_gemm_sm61.cu b/src/core/cuda/i8_gemm_sm61.cu
+new file mode 100644
+index 0000000..82ad877
+--- /dev/null
++++ b/src/core/cuda/i8_gemm_sm61.cu
+@@ -0,0 +1,187 @@
++// Pascal (sm_61) int8 __dp4a GEMM with a fused FP32 rescale+bias epilogue.
++//   Y[M,N] = (X[M,K] int8 . W[N,K] int8^T) * xs[m] * ws[n] + bias[n]
++// The integer core is exact and the INT32 accumulator never leaves registers, so
++// no dequantize_i32_rows launch and no 4 B/elem global round trip.
++//
++// Measured on the DiT shapes (GTX 1080, 1860 MHz, 3 CTAs/SM, 71 regs, 0 spill):
++// 1.85-1.93x cuBLAS on N-large projections, 1.24-1.28x on N=3072/K=12288.
++#if !defined(SD_CUDA_VENDOR_HIP) && !defined(SD_CUDA_VENDOR_MUSA)
++
++#include <algorithm>
++#include <cstdlib>
++
++#include "i8_gemm_sm61.h"
++
++namespace SD_CUDA_NAMESPACE {
++    namespace {
++        constexpr int BM = 128, BN = 64, BK = 64;
++
++        __global__ __launch_bounds__(256, 2) void sm61_i8_gemm_kernel(
++            const int8_t* __restrict__ X, const int8_t* __restrict__ W,
++            const float* __restrict__ xs, const float* __restrict__ ws,
++            const float* __restrict__ bias, float* __restrict__ Y,
++            int M, int N, int K, int out_stride) {
++            __shared__ alignas(16) int32_t sA[16][BM + 4];
++            __shared__ alignas(16) int32_t sB[16][BN + 4];
++
++            const int tid    = threadIdx.x;
++            const int warp   = tid >> 5;
++            const int warp_m = warp >> 1;
++            const int warp_n = warp & 1;
++            const int lane   = tid & 31;
++            const int lane_m = lane >> 3;
++            const int lane_n = lane & 7;
++
++            // Grouped serpentine swizzle: neighbouring blocks share an L2 slab.
++            const int tiles_n = (N + BN - 1) / BN;
++            const int tiles_m = (M + BM - 1) / BM;
++            constexpr int GROUP_M = 8;
++            int block_m, block_n;
++            {
++                const int groups = GROUP_M * tiles_n;
++                const int gid    = blockIdx.x / groups;
++                const int first  = gid * GROUP_M;
++                const int size_m = min(tiles_m - first, GROUP_M);
++                const int r      = blockIdx.x % groups;
++                block_m          = first + r % size_m;
++                block_n          = r / size_m;
++            }
++
++            const int row0   = block_m * BM;
++            const int col0   = block_n * BN;
++            const int load_m = tid >> 1;  // 0..127
++            const int k16    = tid & 1;   // which 32 B half of the 64 B tile row
++            const int brow   = tid >> 2;  // 0..63
++            const int bk16   = tid & 3;
++
++            // One BK=64 tile row is 64 B, so 2 threads/row fetch 2 int4 each: 64 B
++            // contiguous per row (vs 32 B at BK=32). That halves the distinct DRAM
++            // rows touched per warp-load, which is what costs us on K >= 9216.
++            int4 ra0 = make_int4(0, 0, 0, 0), ra1 = ra0, rb = ra0;
++            auto fetch = [&](int k0) {
++                if (row0 + load_m < M) {
++                    const int8_t* q = X + size_t(row0 + load_m) * K + k0 + k16 * 32;
++                    ra0             = *reinterpret_cast<const int4*>(q);
++                    ra1             = *reinterpret_cast<const int4*>(q + 16);
++                }
++                if (col0 + brow < N)
++                    rb = *reinterpret_cast<const int4*>(W + size_t(col0 + brow) * K + k0 + bk16 * 16);
++            };
++            auto store_tile = [&]() {
++                sA[8 * k16 + 0][load_m] = ra0.x;
++                sA[8 * k16 + 1][load_m] = ra0.y;
++                sA[8 * k16 + 2][load_m] = ra0.z;
++                sA[8 * k16 + 3][load_m] = ra0.w;
++                sA[8 * k16 + 4][load_m] = ra1.x;
++                sA[8 * k16 + 5][load_m] = ra1.y;
++                sA[8 * k16 + 6][load_m] = ra1.z;
++                sA[8 * k16 + 7][load_m] = ra1.w;
++                sB[4 * bk16 + 0][brow] = rb.x;
++                sB[4 * bk16 + 1][brow] = rb.y;
++                sB[4 * bk16 + 2][brow] = rb.z;
++                sB[4 * bk16 + 3][brow] = rb.w;
++            };
++
++            int acc[8][4];
++#pragma unroll
++            for (int r = 0; r < 8; ++r)
++#pragma unroll
++                for (int c = 0; c < 4; ++c)
++                    acc[r][c] = 0;
++
++            const int n_steps = K / BK;
++            fetch(0);
++            for (int step = 0; step < n_steps; ++step) {
++                const bool has_next = step + 1 < n_steps;
++                __syncthreads();  // previous step's smem reads are done
++                store_tile();
++                __syncthreads();
++                if (has_next)
++                    fetch((step + 1) * BK);  // overlaps with the dp4a below
++
++                const int m0 = warp_m * 32 + lane_m * 4;
++                const int n0 = warp_n * 32 + lane_n * 4;
++#pragma unroll
++                for (int k4 = 0; k4 < 16; ++k4) {
++                    const int4 a0 = *reinterpret_cast<const int4*>(&sA[k4][m0]);
++                    const int4 a1 = *reinterpret_cast<const int4*>(&sA[k4][m0 + 16]);
++                    const int4 b0 = *reinterpret_cast<const int4*>(&sB[k4][n0]);
++#define DP4(AA, BB, R, C) acc[R][C] = __dp4a(AA, BB, acc[R][C])
++#define DP4_ROW(AA, R) \
++    DP4(AA, b0.x, R, 0); DP4(AA, b0.y, R, 1); DP4(AA, b0.z, R, 2); DP4(AA, b0.w, R, 3)
++                    DP4_ROW(a0.x, 0); DP4_ROW(a0.y, 1); DP4_ROW(a0.z, 2); DP4_ROW(a0.w, 3);
++                    DP4_ROW(a1.x, 4); DP4_ROW(a1.y, 5); DP4_ROW(a1.z, 6); DP4_ROW(a1.w, 7);
++#undef DP4_ROW
++#undef DP4
++                }
++            }
++
++            const int col = col0 + warp_n * 32 + lane_n * 4;
++            float4 wv = make_float4(1.f, 1.f, 1.f, 1.f), bv4 = make_float4(0.f, 0.f, 0.f, 0.f);
++            if (ws && col + 4 <= N)
++                wv = *reinterpret_cast<const float4*>(ws + col);
++            if (bias && col + 4 <= N)
++                bv4 = *reinterpret_cast<const float4*>(bias + col);
++
++#pragma unroll
++            for (int r = 0; r < 8; ++r) {
++                const int row = row0 + warp_m * 32 + lane_m * 4 + (r < 4 ? r : 16 + (r - 4));
++                if (row >= M)
++                    continue;
++                const float x = xs ? xs[row] : 1.f;
++                const float4 o = make_float4(__int2float_rn(acc[r][0]) * x * wv.x + bv4.x,
++                                             __int2float_rn(acc[r][1]) * x * wv.y + bv4.y,
++                                             __int2float_rn(acc[r][2]) * x * wv.z + bv4.z,
++                                             __int2float_rn(acc[r][3]) * x * wv.w + bv4.w);
++                if (col + 4 <= N)
++                    *reinterpret_cast<float4*>(Y + size_t(row) * out_stride + col) = o;
++                else
++                    for (int c = 0; c < 4 && col + c < N; ++c)
++                        Y[size_t(row) * out_stride + col + c] = (&o.x)[c];
++            }
++        }
++    }  // namespace
++
++    bool sm61_i8_gemm_supports(int device, int64_t rows, int64_t n, int64_t k) {
++        if (device < 0 || k % BK != 0 || n % 4 != 0 || rows < 1 || rows > INT32_MAX || n > INT32_MAX ||
++            k > INT32_MAX || rows > INT32_MAX)
++            return false;
++        // cuBLAS SASS pulls ~21.5 TOPS on square K=4096 tiles, we get ~19.5, so keep those there.
++        if (k == 4096 && n <= 4096 && !getenv("SD_SM61_SQUARE"))
++            return false;
++        static int cached_device = -1;
++        static bool cached_ok    = false;
++        if (cached_device != device) {
++            int previous = 0;
++            cudaDeviceProp properties;
++            if (cudaGetDevice(&previous) != cudaSuccess || cudaGetDeviceProperties(&properties, device) != cudaSuccess ||
++                cudaSetDevice(previous) != cudaSuccess)
++                return false;
++            cached_ok     = properties.major == 6 && properties.minor == 1;
++            cached_device = device;
++        }
++        return cached_ok;
++    }
++
++    CUDAError sm61_i8_gemm_execute(const int8_t* x, const int8_t* w, const float* xs, const float* ws,
++                                   const float* bias, float* out, int64_t rows, int64_t n, int64_t k,
++                                   int64_t out_stride, CUDAStream stream) {
++        const int tiles = int(((rows + BM - 1) / BM) * ((n + BN - 1) / BN));
++        sm61_i8_gemm_kernel<<<tiles, 256, 0, stream>>>(x, w, xs, ws, bias, out, int(rows), int(n), int(k), int(out_stride));
++        return cuda_last_error();
++    }
++}
++
++#else
++
++namespace SD_CUDA_NAMESPACE {
++    bool sm61_i8_gemm_supports(int, int64_t, int64_t, int64_t) {
++        return false;
++    }
++    CUDAError sm61_i8_gemm_execute(const int8_t*, const int8_t*, const float*, const float*, const float*, float*,
++                                   int64_t, int64_t, int64_t, int64_t, CUDAStream) {
++        return cuda_success;
++    }
++}
++
++#endif
+diff --git a/src/core/cuda/i8_gemm_sm61.h b/src/core/cuda/i8_gemm_sm61.h
+new file mode 100644
+index 0000000..782646b
+--- /dev/null
++++ b/src/core/cuda/i8_gemm_sm61.h
+@@ -0,0 +1,16 @@
++#ifndef __SD_CORE_CUDA_I8_GEMM_SM61_H__
++#define __SD_CORE_CUDA_I8_GEMM_SM61_H__
++
++#include <cstdint>
++
++#include "runtime.h"
++
++namespace SD_CUDA_NAMESPACE {
++    bool sm61_i8_gemm_supports(int device, int64_t rows, int64_t n, int64_t k);
++
++    CUDAError sm61_i8_gemm_execute(const int8_t* x, const int8_t* w, const float* xs, const float* ws,
++                                   const float* bias, float* out, int64_t rows, int64_t n, int64_t k,
++                                   int64_t out_stride, CUDAStream stream);
++}
++
++#endif  // __SD_CORE_CUDA_I8_GEMM_SM61_H__
+diff --git a/src/core/cuda/int8.cu b/src/core/cuda/int8.cu
+index 6abc07e..65f3b3e 100644
+--- a/src/core/cuda/int8.cu
++++ b/src/core/cuda/int8.cu
+@@ -1,4 +1,5 @@
+ #include <cstdlib>
++#include <cstdio>
+ #include "convrot_kernel.h"
+ #include "core/ggml_extensions.h"
+ #ifdef SD_CUDA_I8_CUTLASS
+@@ -6,8 +7,12 @@
+ #else
+ struct SDI8CudaGemmPlan;
+ #endif
++#ifdef SD_CUDA_I8_SM61
++#include "i8_gemm_sm61.h"
++#endif
+ 
+ #include "int8_common.h"
++#include "op_prof.h"
+ #if defined(SD_CUDA_VENDOR_HIP)
+ #include "hip_i8_gemm.h"
+ #elif !defined(SD_CUDA_VENDOR_MUSA)
+@@ -785,6 +790,7 @@ namespace SD_CUDA_NAMESPACE {
+ #endif
+             int64_t chunk_cols    = 0;
+             bool use_blas         = false;
++            bool use_sm61         = false;
+             bool fused_activation = false;
+             bool situ             = false;
+         };
+@@ -840,6 +846,29 @@ namespace SD_CUDA_NAMESPACE {
+             size_t total = 0;
+             if (mat) {
+                 p->use_blas = blas_supported(device, p->device, p->n);
++#ifdef SD_CUDA_I8_SM61
++                p->use_sm61 = p->use_blas && sm61_i8_gemm_supports(p->device.device, p->rows, p->n, p->k) &&
++                              aligned(op.weight, 16) && aligned(op.bias, 16) && aligned(dst, 16) &&
++                              aligned(op.weight_scale, 16) &&
++                              (op.input->type == GGML_TYPE_F32 || aligned(op.input, 16)) &&
++                              (p->kind != CONCAT || ggml_nbytes(dst->src[0]) % 16 == 0) &&
++                              !getenv("SD_DISABLE_SM61_GEMM");
++                if (!p->use_sm61 && getenv("SD_I8_DEBUG")) {
++                    static int shown = 0;
++                    if (shown++ < 6)
++                        fprintf(stderr, "[i8dbg] sm61 reject: sup=%d w=%d b=%d dst=%d ws=%d in=%d kind=%d blas=%d\n",
++                                (int)sm61_i8_gemm_supports(p->device.device, p->rows, p->n, p->k),
++                                (int)aligned(op.weight, 16), (int)aligned(op.bias, 16), (int)aligned(dst, 16),
++                                (int)aligned(op.weight_scale, 16),
++                                (int)(op.input->type == GGML_TYPE_F32 || aligned(op.input, 16)), (int)p->kind, (int)p->use_blas);
++                }
++                if (getenv("SD_I8_DEBUG")) {
++                    static int shown = 0;
++                    if (shown++ < 12)
++                        fprintf(stderr, "[i8dbg] plan n=%lld k=%lld rows=%lld blas=%d sm61=%d\n",
++                                (long long)p->n, (long long)p->k, (long long)p->rows, (int)p->use_blas, (int)p->use_sm61);
++                }
++#endif
+                 p->quant    = reserve(total, op.input->type == GGML_TYPE_F32 || (!op.packed && p->rows != p->padded) ? size_t(p->k) * p->padded : 0);
+                 p->scales   = reserve(total, op.input->type == GGML_TYPE_F32 ? size_t(p->rows) * sizeof(float) : 0);
+ #ifdef SD_CUDA_I8_CUTLASS
+@@ -860,7 +889,8 @@ namespace SD_CUDA_NAMESPACE {
+                 p->gemm_offset = reserve(total, gemm_bytes);
+ #endif
+                 p->decoded_weight       = reserve(total, p->chunk_cols ? size_t(p->chunk_cols) * p->k : op.decoded_weight_bytes());
+-                const bool intermediate = !p->gemm || p->kind == SWIGLU_QUANTIZE || (p->kind == GATED && !p->fused_activation);
++                const bool fused_gemm   = p->gemm != nullptr || p->use_sm61;
++                const bool intermediate = !fused_gemm || p->kind == SWIGLU_QUANTIZE || (p->kind == GATED && !p->fused_activation);
+                 p->accum                = reserve(total, intermediate ? size_t(p->fused_activation ? p->n / 2 : p->n) * p->padded * sizeof(float) : 0);
+             }
+             const bool large_rotation = (!mat || (op.input->type == GGML_TYPE_F32 && op.group_size == 256)) && size_t(p->k) * sizeof(float) + 128 > p->device.shared_memory;
+@@ -1138,11 +1168,13 @@ namespace SD_CUDA_NAMESPACE {
+             if (!mat) {
+                 auto* quant  = static_cast<int8_t*>(output);
+                 auto* scales = reinterpret_cast<float*>(quant + p.k * p.padded);
++                op_prof::Scope prof("x_convrot", stream);
+                 error        = convrot_launch(p, stream, static_cast<const float*>(dst->src[0]->data), quant, scales, reinterpret_cast<float*>(scratch_at(p.partial)));
+             } else {
+                 auto* quant = reinterpret_cast<int8_t*>(scratch_at(p.quant));
+                 const float* scales;
+                 if (op.input->type == GGML_TYPE_F32) {
++                    op_prof::Scope prof("x_convrot", stream);
+                     auto* temporary_scales = reinterpret_cast<float*>(scratch_at(p.scales));
+                     scales                 = temporary_scales;
+                     if (op.group_size)
+@@ -1184,6 +1216,15 @@ namespace SD_CUDA_NAMESPACE {
+                 auto* gemm_output       = reinterpret_cast<float*>(static_cast<char*>(output) + prefix);
+                 auto* accum             = reinterpret_cast<int32_t*>(scratch_at(p.accum));
+                 const bool intermediate = p.kind == SWIGLU_QUANTIZE || (p.kind == GATED && !p.fused_activation);
++                op_prof::Scope prof_gemm(op_prof::label("gemm_i8", p.n, p.k, p.rows), stream);
++#ifdef SD_CUDA_I8_SM61
++                if (p.use_sm61) {
++                    if (sm61_i8_gemm_execute(quant, weight, scales, ws, bias,
++                                             intermediate ? reinterpret_cast<float*>(accum) : gemm_output,
++                                             p.rows, p.n, p.k, p.n, stream) != cuda_success)
++                        return GGML_STATUS_FAILED;
++                } else
++#endif
+ #ifdef SD_CUDA_I8_CUTLASS
+                 if (p.chunk_cols) {
+                     auto* decoded = reinterpret_cast<int8_t*>(scratch_at(p.decoded_weight));
+@@ -1214,11 +1255,13 @@ namespace SD_CUDA_NAMESPACE {
+                     if (!run_i8_dot(stream, weight, quant, accum, p.k, p.n, p.rows)) {
+                     return GGML_STATUS_FAILED;
+                 }
++                prof_gemm.stop();
++                op_prof::Scope prof_epi("i8_epilogue", stream);
+                 const auto* values = reinterpret_cast<const float*>(accum);
+                 if (p.kind == SWIGLU_QUANTIZE) {
+                     if (p.fused_activation)
+                         error = quantize_epilogue<false, false, true>(p, values, nullptr, nullptr, static_cast<int8_t*>(output), stream);
+-                    else if (p.gemm)
++                    else if (p.gemm || p.use_sm61)
+                         error = quantize_epilogue<true, false, false>(p, values, nullptr, nullptr, static_cast<int8_t*>(output), stream);
+ #if defined(SD_CUDA_VENDOR_HIP)
+                     else if (p.situ)
+@@ -1228,12 +1271,12 @@ namespace SD_CUDA_NAMESPACE {
+                         error = quantize_epilogue<true, true, false>(p, values, scales, ws, static_cast<int8_t*>(output), stream);
+                 } else if (p.kind == GATED && !p.fused_activation) {
+                     const unsigned blocks = unsigned((p.rows * (p.n / 2) + 255) / 256);
+-                    if (p.gemm)
++                    if (p.gemm || p.use_sm61)
+                         gated_activation<false><<<blocks, 256, 0, stream>>>(values, scales, ws, static_cast<float*>(output), p.n, p.rows, p.situ);
+                     else
+                         gated_activation<true><<<blocks, 256, 0, stream>>>(values, scales, ws, static_cast<float*>(output), p.n, p.rows, p.situ);
+                     error = cuda_last_error();
+-                } else if (!p.gemm) {
++                } else if (!p.gemm && !p.use_sm61) {
+                     const unsigned gy = unsigned(std::min<int64_t>(p.rows, 65535)), gz = unsigned((p.rows + 65534) / 65535);
+ #if defined(SD_CUDA_VENDOR_HIP)
+                     if (p.kind == GATED_RESIDUAL) {
+@@ -1251,6 +1294,7 @@ namespace SD_CUDA_NAMESPACE {
+                     }
+                     error = cuda_last_error();
+                 }
++                prof_epi.stop();
+                 if (error == cuda_success && prefix)
+                     error = cuda_copy_async(output, dst->src[0]->data, prefix, stream);
+             }
+diff --git a/src/core/cuda/op_prof.h b/src/core/cuda/op_prof.h
+new file mode 100644
+index 0000000..9d2466e
+--- /dev/null
++++ b/src/core/cuda/op_prof.h
+@@ -0,0 +1,143 @@
++#ifndef __SD_CORE_CUDA_OP_PROF_H__
++#define __SD_CORE_CUDA_OP_PROF_H__
++
++#include "runtime.h"
++
++// SD_PROFILE_OPS=1: per-phase GPU time from stream events.
++// Debug only. Event pairs are collected on the borrowed stream and drained in
++// batches (a drain synchronizes, so it serializes the enqueue loop briefly;
++// the GPU timestamps themselves stay exact).
++#if !defined(SD_CUDA_VENDOR_HIP) && !defined(SD_CUDA_VENDOR_MUSA)
++
++#include <algorithm>
++#include <cstdio>
++#include <cstdlib>
++#include <mutex>
++#include <string>
++#include <unordered_map>
++#include <utility>
++#include <vector>
++
++namespace SD_CUDA_NAMESPACE::op_prof {
++    struct State {
++        std::mutex mutex;
++        std::unordered_map<std::string, double> total_ms;
++        std::unordered_map<std::string, long> calls;
++        std::vector<std::pair<cudaEvent_t, cudaEvent_t>> pending;
++        std::vector<std::string> names;
++    };
++
++    // Leaked on purpose: avoids static destruction-order issues with the atexit hook.
++    inline State& state() {
++        static State* s = new State();
++        return *s;
++    }
++
++    inline void flush(bool final) {
++        auto& s      = state();
++        size_t count = 0;
++        {
++            std::lock_guard<std::mutex> lock(s.mutex);
++            count = s.pending.size();
++            for (size_t i = 0; i < count; ++i) {
++                float ms = 0.f;
++                cudaEventSynchronize(s.pending[i].second);
++                if (cudaEventElapsedTime(&ms, s.pending[i].first, s.pending[i].second) != cudaSuccess)
++                    ms = 0.f;
++                s.total_ms[s.names[i]] += ms;
++                s.calls[s.names[i]] += 1;
++                cudaEventDestroy(s.pending[i].first);
++                cudaEventDestroy(s.pending[i].second);
++            }
++            s.pending.clear();
++            s.names.clear();
++            if (!final)
++                return;
++            std::vector<std::pair<double, std::string>> rows;
++            rows.reserve(s.total_ms.size());
++            for (auto& kv : s.total_ms)
++                rows.emplace_back(kv.second, kv.first);
++            std::sort(rows.begin(), rows.end(), [](const auto& a, const auto& b) { return a.first > b.first; });
++            fprintf(stderr, "[profile_ops] %-18s %12s %8s %10s\n", "phase", "total_ms", "calls", "ms/call");
++            for (auto& r : rows)
++                fprintf(stderr, "[profile_ops] %-18s %12.2f %8ld %10.3f\n", r.second.c_str(), r.first,
++                        s.calls[r.second], r.first / double(std::max(1L, s.calls[r.second])));
++            fflush(stderr);
++        }
++    }
++
++    inline bool enabled() {
++        static const bool value = [] {
++            const bool on = std::getenv("SD_PROFILE_OPS") != nullptr;
++            if (on)
++                std::atexit([] { flush(true); });
++            return on;
++        }();
++        return value;
++    }
++
++    // Per-shape bucket names, e.g. "gemm_i8 3072x12288". Returns `phase` untouched
++    // when profiling is off. One live label per thread (Scope copies it on stop).
++    inline const char* label(const char* phase, long long a, long long b, long long c = 0) {
++        static thread_local char buf[96];
++        if (!enabled())
++            return phase;
++        if (c)
++            snprintf(buf, sizeof(buf), "%s %lldx%lld r%lld", phase, a, b, c);
++        else
++            snprintf(buf, sizeof(buf), "%s %lldx%lld", phase, a, b);
++        return buf;
++    }
++
++    struct Scope {
++        const char* name      = nullptr;
++        cudaEvent_t begin     = nullptr;
++        cudaEvent_t end       = nullptr;
++        cudaStream_t stream   = nullptr;
++
++        Scope(const char* n, CUDAStream s) {
++            if (!enabled())
++                return;
++            name   = n;
++            stream = static_cast<cudaStream_t>(s);
++            if (cudaEventCreate(&begin) != cudaSuccess) {
++                begin = nullptr;
++                return;
++            }
++            if (cudaEventCreate(&end) != cudaSuccess || cudaEventRecord(begin, stream) != cudaSuccess) {
++                cudaEventDestroy(begin);
++                if (end)
++                    cudaEventDestroy(end);
++                begin = end = nullptr;
++                return;
++            }
++        }
++
++        ~Scope() { stop(); }
++
++        void stop() {
++            if (!begin)
++                return;
++            if (cudaEventRecord(end, stream) != cudaSuccess) {
++                cudaEventDestroy(begin);
++                cudaEventDestroy(end);
++                begin = nullptr;
++                return;
++            }
++            bool drain = false;
++            {
++                auto& s = state();
++                std::lock_guard<std::mutex> lock(s.mutex);
++                s.pending.emplace_back(begin, end);
++                s.names.emplace_back(name);
++                drain = s.pending.size() >= 2048;
++            }
++            begin = nullptr;
++            if (drain)
++                flush(false);
++        }
++    };
++}
++#endif  // !HIP && !MUSA
++
++#endif  // __SD_CORE_CUDA_OP_PROF_H__
+diff --git a/src/core/cuda/registration.cu b/src/core/cuda/registration.cu
+index e6708d8..4005b39 100644
+--- a/src/core/cuda/registration.cu
++++ b/src/core/cuda/registration.cu
+@@ -28,6 +28,7 @@ namespace SD_CUDA_NAMESPACE {
+ #endif
+ #if !defined(SD_CUDA_VENDOR_HIP) && !defined(SD_CUDA_VENDOR_MUSA)
+     void register_sage_attention(ggml_backend_dev_t device);
++    void register_sage_attention_sm61(ggml_backend_dev_t device);
+     void register_sol_attention(ggml_backend_dev_t device);
+ #endif
+ 
+@@ -54,6 +55,7 @@ namespace SD_CUDA_NAMESPACE {
+ #endif
+ #if !defined(SD_CUDA_VENDOR_HIP) && !defined(SD_CUDA_VENDOR_MUSA)
+         register_sage_attention(device);
++        register_sage_attention_sm61(device);
+         register_sol_attention(device);
+ #endif
+ #ifdef SD_CUDA_CUTE_ATTENTION
+diff --git a/src/core/cuda/requantize.cu b/src/core/cuda/requantize.cu
+index 0899956..c544b37 100644
+--- a/src/core/cuda/requantize.cu
++++ b/src/core/cuda/requantize.cu
+@@ -4,6 +4,7 @@
+ #include "convrot_kernel.h"
+ #include "core/ggml_extensions.h"
+ #include "int8_common.h"
++#include "op_prof.h"
+ 
+ namespace SD_CUDA_NAMESPACE {
+     namespace {
+@@ -298,6 +299,7 @@ namespace SD_CUDA_NAMESPACE {
+             const auto* weight = dst->src[0];
+             auto* values       = static_cast<int8_t*>(dst->data);
+             const auto stream  = static_cast<CUDAStream>(context.stream);
++            op_prof::Scope prof("w_requant", stream);
+             switch (weight->type) {
+                 case GGML_TYPE_Q4_0:
+                     launch_requantize<GGML_TYPE_Q4_0>(weight, values, stream);
+diff --git a/src/core/cuda/sage_attention_sm61.cu b/src/core/cuda/sage_attention_sm61.cu
+new file mode 100644
+index 0000000..79d00ac
+--- /dev/null
++++ b/src/core/cuda/sage_attention_sm61.cu
+@@ -0,0 +1,383 @@
++#include "core/ggml_extensions.h"
++#include "runtime.h"
++
++// Pascal (sm_61) SageAttention path: int8 __dp4a Q*K^T with online softmax and
++// FP32 P*V. The SM80+ file owns the tensor-core kernels; this one only registers
++// where those are unavailable. Layouts follow sage_attn_infer: q/k are
++// [D, L, H] per batch, v is [D, L, H] F16, out is [D, H, L] per batch.
++//
++// shortcut: first-draft kernel measures 1.66x SLOWER than ggml fattn-tile
++// (127 ms vs 77 ms per op at L=4608, H=24, D=128): 94 regs and 28.7 KB smem
++// allow only 1 CTA/SM, and FP32 P*V costs 4x the math of the dp4a Q*K^T at 4x
++// lower throughput. It is registered at priority 90 and only reachable with
++// --sage-attn, so the default FA path is unaffected. Upgrade needs int8 P*V
++// (SageAttention2-style), V out of smem, and <=64 regs. Do not enable by default
++// until it beats fattn-tile.
++#if !defined(SD_CUDA_VENDOR_HIP) && !defined(SD_CUDA_VENDOR_MUSA)
++
++#include <climits>
++#include <cmath>
++#include <cstdio>
++#include <cstdlib>
++#include <map>
++
++#include "op_prof.h"
++
++namespace SD_CUDA_NAMESPACE {
++    namespace {
++        struct SageSm61Device {
++            int cc;
++        };
++
++        struct SageSm61Workspace {
++            size_t q;
++            size_t k;
++            size_t q_scale;
++            size_t k_scale;
++            size_t k_mean;
++            size_t size;
++
++            size_t reserve(size_t bytes) {
++                const size_t offset = size;
++                size += GGML_PAD(bytes, 256);
++                return offset;
++            }
++
++            explicit SageSm61Workspace(const ggml_tensor* dst) {
++                const ggml_tensor* qt = dst->src[0];
++                const ggml_tensor* kt = dst->src[1];
++                size                  = 0;
++                q                     = reserve(ggml_nelements(qt));
++                k                     = reserve(ggml_nelements(kt));
++                q_scale               = reserve(((qt->ne[1] + 31) / 32) * qt->ne[2] * qt->ne[3] * sizeof(float));
++                k_scale               = reserve(((kt->ne[1] + 31) / 32) * kt->ne[2] * kt->ne[3] * sizeof(float));
++                k_mean                = reserve(size_t(kt->ne[0]) * kt->ne[2] * kt->ne[3] * sizeof(float));
++            }
++        };
++
++        // Per-channel mean of K, subtracted before quantization (SageAttention smoothing).
++        template <int D>
++        static __global__ void sage_sm61_key_mean(const float* __restrict__ k, float* __restrict__ mean, int length) {
++            const int channel = blockIdx.x * 32 + threadIdx.x % 32;
++            const int row     = threadIdx.x / 32;
++            const size_t base = size_t(blockIdx.y) * length * D;
++            float sum         = 0.0f;
++            for (int token = row; token < length; token += 8)
++                sum += k[base + size_t(token) * D + channel];
++            __shared__ float sums[256];
++            sums[threadIdx.x] = sum;
++            __syncthreads();
++            if (row == 0) {
++                for (int i = 1; i < 8; ++i)
++                    sum += sums[threadIdx.x + i * 32];
++                mean[size_t(blockIdx.y) * D + channel] = sum / float(length);
++            }
++        }
++
++        // Symmetric int8 quantization of one 32-token tile with a single scale.
++        template <int D>
++        static __global__ void sage_sm61_quantize(const float* __restrict__ src, const float* __restrict__ mean,
++                                                  int8_t* __restrict__ dst, float* __restrict__ scales, int length) {
++            constexpr int TOKENS  = 32;
++            constexpr int VALUES  = D * TOKENS / 256;
++            const int head        = blockIdx.y;
++            const int first       = blockIdx.x * TOKENS;
++            const size_t base     = size_t(head) * length * D;
++            float values[VALUES];
++            float amax = 0.0f;
++#pragma unroll
++            for (int i = 0; i < VALUES; ++i) {
++                const int index = threadIdx.x + i * 256;   // tile-local element
++                const int token = first + index / D;
++                const int d     = index % D;
++                float value     = 0.0f;
++                if (token < length) {
++                    value = src[base + size_t(token) * D + d];
++                    if (mean != nullptr)
++                        value -= mean[size_t(head) * D + d];
++                }
++                values[i] = value;
++                amax      = fmaxf(amax, fabsf(value));
++            }
++            __shared__ float shared[256];
++            shared[threadIdx.x] = amax;
++            __syncthreads();
++            if (threadIdx.x < 32) {
++                float block_max = shared[threadIdx.x];
++                for (int i = 32 + threadIdx.x; i < 256; i += 32)
++                    block_max = fmaxf(block_max, shared[i]);
++#pragma unroll
++                for (int off = 16; off > 0; off >>= 1)
++                    block_max = fmaxf(block_max, __shfl_xor_sync(0xffffffffu, block_max, off));
++                if (threadIdx.x == 0) {
++                    shared[0]                                     = block_max;
++                    scales[size_t(head) * gridDim.x + blockIdx.x] = block_max > 1e-30f ? block_max / 127.0f : 0.0f;
++                }
++            }
++            __syncthreads();
++            const float scale = shared[0];
++            const float inverse = scale > 1e-30f ? 127.0f / scale : 0.0f;
++#pragma unroll
++            for (int i = 0; i < VALUES; ++i) {
++                const int index = threadIdx.x + i * 256;
++                const int token = first + index / D;
++                if (token < length)
++                    dst[base + size_t(token) * D + index % D] = int8_t(__float2int_rn(values[i] * inverse));
++            }
++        }
++
++        // Q*K^T in int8 __dp4a, online softmax, P*V in FP32.
++        // 32 query rows per CTA; 32x32 score tile; 256 threads as 16x16.
++        template <int D>
++        static __global__ void sage_sm61_attn(const int8_t* __restrict__ q, const int8_t* __restrict__ k,
++                                              const __half* __restrict__ v, float* __restrict__ out,
++                                              const float* __restrict__ q_scale, const float* __restrict__ k_scale,
++                                              int lq, int lk, int hq, int hk, int q_tiles, float scale) {
++            constexpr int BM = 32;
++            constexpr int BN = 32;
++            constexpr int CH = D / 16;   // channels per thread (interleaved)
++
++            __shared__ int8_t Qs[BM * D];
++            __shared__ int8_t Ks[BN * D];
++            __shared__ float Vs[BN * D];
++            __shared__ float S[BM * BN];
++
++            const int qt = blockIdx.x;
++            const int h  = blockIdx.y;
++            const int b  = blockIdx.z;
++            const int kh = hk == hq ? h : h * hk / hq;
++            const int t0 = qt * BM;
++            const int tx = threadIdx.x & 15;
++            const int ty = threadIdx.x >> 4;
++            const int r0 = 2 * ty, r1 = 2 * ty + 1;
++
++            const int8_t* qh = q + (size_t(b * hq + h)) * lq * D;
++            const int8_t* kp = k + (size_t(b * hk + kh)) * lk * D;
++            const __half* vh = v + (size_t(b * hk + kh)) * lk * D;
++
++            // Q tile: 32 rows, zero padded past lq.
++            for (int w = threadIdx.x; w < BM * D / 4; w += 256) {
++                int value = 0;
++                const int row = (w * 4) / D;
++                if (t0 + row < lq)
++                    value = reinterpret_cast<const int*>(qh + size_t(t0 + row) * D)[(w * 4) % D / 4];
++                reinterpret_cast<int*>(Qs)[w] = value;
++            }
++            __syncthreads();
++
++            float o0[CH], o1[CH];
++#pragma unroll
++            for (int j = 0; j < CH; ++j)
++                o0[j] = o1[j] = 0.0f;
++            float m0 = -INFINITY, m1 = -INFINITY;
++            float l0 = 0.0f, l1 = 0.0f;
++
++            const int* q0 = reinterpret_cast<const int*>(Qs + r0 * D);
++            const int* q1 = reinterpret_cast<const int*>(Qs + r1 * D);
++            const float qs = q_scale[size_t(b * hq + h) * q_tiles + qt] * scale;
++
++            for (int k0 = 0; k0 < lk; k0 += BN) {
++                const int kt = k0 / BN;
++                for (int w = threadIdx.x; w < BN * D / 4; w += 256) {
++                    int value = 0;
++                    const int row = (w * 4) / D;
++                    if (k0 + row < lk)
++                        value = reinterpret_cast<const int*>(kp + size_t(k0 + row) * D)[(w * 4) % D / 4];
++                    reinterpret_cast<int*>(Ks)[w] = value;
++                }
++                for (int i = threadIdx.x; i < BN * D; i += 256) {
++                    const int row = i / D;
++                    Vs[i] = k0 + row < lk ? __half2float(vh[size_t(k0 + row) * D + i % D]) : 0.0f;
++                }
++                __syncthreads();
++
++                const int c0 = 2 * tx, c1 = 2 * tx + 1;
++                int s00 = 0, s01 = 0, s10 = 0, s11 = 0;
++                const int* kc0 = reinterpret_cast<const int*>(Ks + c0 * D);
++                const int* kc1 = reinterpret_cast<const int*>(Ks + c1 * D);
++#pragma unroll
++                for (int i = 0; i < D / 16; ++i) {
++                    const int4 a0 = reinterpret_cast<const int4*>(q0)[i];
++                    const int4 a1 = reinterpret_cast<const int4*>(q1)[i];
++                    const int4 b0 = reinterpret_cast<const int4*>(kc0)[i];
++                    const int4 b1 = reinterpret_cast<const int4*>(kc1)[i];
++                    s00 = __dp4a(a0.x, b0.x, s00); s01 = __dp4a(a0.x, b1.x, s01);
++                    s10 = __dp4a(a1.x, b0.x, s10); s11 = __dp4a(a1.x, b1.x, s11);
++                    s00 = __dp4a(a0.y, b0.y, s00); s01 = __dp4a(a0.y, b1.y, s01);
++                    s10 = __dp4a(a1.y, b0.y, s10); s11 = __dp4a(a1.y, b1.y, s11);
++                    s00 = __dp4a(a0.z, b0.z, s00); s01 = __dp4a(a0.z, b1.z, s01);
++                    s10 = __dp4a(a1.z, b0.z, s10); s11 = __dp4a(a1.z, b1.z, s11);
++                    s00 = __dp4a(a0.w, b0.w, s00); s01 = __dp4a(a0.w, b1.w, s01);
++                    s10 = __dp4a(a1.w, b0.w, s10); s11 = __dp4a(a1.w, b1.w, s11);
++                }
++
++                // Q tile scale is folded into qs; the K tile scale index is kt.
++                const float ks = k_scale[size_t(b * hk + kh) * ((lk + BN - 1) / BN) + kt] * qs;
++                float f00 = k0 + c0 < lk ? float(s00) * ks : -INFINITY;
++                float f01 = k0 + c1 < lk ? float(s01) * ks : -INFINITY;
++                float f10 = k0 + c0 < lk ? float(s10) * ks : -INFINITY;
++                float f11 = k0 + c1 < lk ? float(s11) * ks : -INFINITY;
++
++                float t0m = fmaxf(f00, f01), t1m = fmaxf(f10, f11);
++#pragma unroll
++                for (int off = 8; off > 0; off >>= 1) {
++                    t0m = fmaxf(t0m, __shfl_xor_sync(0xffffffffu, t0m, off));
++                    t1m = fmaxf(t1m, __shfl_xor_sync(0xffffffffu, t1m, off));
++                }
++                const float nm0 = fmaxf(m0, t0m), nm1 = fmaxf(m1, t1m);
++                const float a0v = __expf(m0 - nm0), a1v = __expf(m1 - nm1);
++                m0 = nm0; m1 = nm1;
++                l0 *= a0v; l1 *= a1v;
++#pragma unroll
++                for (int j = 0; j < CH; ++j) {
++                    o0[j] *= a0v;
++                    o1[j] *= a1v;
++                }
++
++                const float p00 = __expf(f00 - m0), p01 = __expf(f01 - m0);
++                const float p10 = __expf(f10 - m1), p11 = __expf(f11 - m1);
++                float sum0 = p00 + p01, sum1 = p10 + p11;
++#pragma unroll
++                for (int off = 8; off > 0; off >>= 1) {
++                    sum0 += __shfl_xor_sync(0xffffffffu, sum0, off);
++                    sum1 += __shfl_xor_sync(0xffffffffu, sum1, off);
++                }
++                l0 += sum0; l1 += sum1;
++
++                S[r0 * BN + c0] = p00; S[r0 * BN + c1] = p01;
++                S[r1 * BN + c0] = p10; S[r1 * BN + c1] = p11;
++                __syncthreads();
++
++                for (int c = 0; c < BN; ++c) {
++                    const float pr0 = S[r0 * BN + c];
++                    const float pr1 = S[r1 * BN + c];
++                    const float* vc = Vs + c * D;
++#pragma unroll
++                    for (int j = 0; j < CH; ++j) {
++                        const float vv = vc[j * 16 + tx];
++                        o0[j] += pr0 * vv;
++                        o1[j] += pr1 * vv;
++                    }
++                }
++                __syncthreads();
++            }
++
++            const float inv0 = l0 > 0.0f ? 1.0f / l0 : 0.0f;
++            const float inv1 = l1 > 0.0f ? 1.0f / l1 : 0.0f;
++            float* oh        = out + ((size_t(b * lq + t0) * hq) + h) * D;
++#pragma unroll
++            for (int j = 0; j < CH; ++j) {
++                const int d = j * 16 + tx;
++                if (t0 + r0 < lq)
++                    oh[size_t(r0) * hq * D + d] = o0[j] * inv0;
++                if (t0 + r1 < lq)
++                    oh[size_t(r1) * hq * D + d] = o1[j] * inv1;
++            }
++        }
++
++        static bool sage_sm61_supports(ggml_backend_dev_t, const ggml_tensor* op, void* user_data) {
++            const auto& device = *static_cast<const SageSm61Device*>(user_data);
++            SDSageAttentionParams params;
++            if (!sd_ggml_sage_attn_describe(op, &params) || device.cc < 61 || device.cc >= 75)
++                return false;
++            const auto* q = op->src[0];
++            const auto* k = op->src[1];
++            const auto* v = op->src[2];
++            if (q->ne[0] != 64 && q->ne[0] != 128)
++                return false;
++            for (const auto* t : {q, k, v, op}) {
++                if (ggml_nelements(t) > INT_MAX || t->ne[2] * t->ne[3] > 65535 ||
++                    (reinterpret_cast<uintptr_t>(t->data) & 15))
++                    return false;
++            }
++            if (q->ne[1] < 32 || k->ne[1] < 32)
++                return false;
++            return k->ne[0] * GGML_PAD(k->ne[1], 32) * k->ne[2] * k->ne[3] <= INT_MAX;
++        }
++
++        static ggml_status sage_sm61_prepare(ggml_backend_t, ggml_tensor* const* nodes, int, void**, size_t* workspace, void*) {
++            *workspace = SageSm61Workspace(nodes[0]).size;
++            return GGML_STATUS_SUCCESS;
++        }
++
++        static void sage_sm61_destroy(void*, void*) {}
++
++        template <int D>
++        static void sage_sm61_run(cudaStream_t stream, ggml_tensor* dst, char* data, float scale) {
++            const ggml_tensor* q = dst->src[0];
++            const ggml_tensor* k = dst->src[1];
++            const ggml_tensor* v = dst->src[2];
++            const int lq = q->ne[1], lk = k->ne[1];
++            const int hq = q->ne[2], hk = k->ne[2], batch = q->ne[3];
++            const SageSm61Workspace work(dst);
++            auto* qi = reinterpret_cast<int8_t*>(data + work.q);
++            auto* ki = reinterpret_cast<int8_t*>(data + work.k);
++            auto* qs = reinterpret_cast<float*>(data + work.q_scale);
++            auto* ks = reinterpret_cast<float*>(data + work.k_scale);
++            auto* km = reinterpret_cast<float*>(data + work.k_mean);
++            const int q_tiles = (lq + 31) / 32;
++
++            sage_sm61_key_mean<D><<<dim3(D / 32, hk * batch), 256, 0, stream>>>(static_cast<const float*>(k->data), km, lk);
++            sage_sm61_quantize<D><<<dim3(q_tiles, hq * batch), 256, 0, stream>>>(
++                static_cast<const float*>(q->data), nullptr, qi, qs, lq);
++            sage_sm61_quantize<D><<<dim3((lk + 31) / 32, hk * batch), 256, 0, stream>>>(
++                static_cast<const float*>(k->data), km, ki, ks, lk);
++
++            sage_sm61_attn<D><<<dim3(q_tiles, hq, batch), 256, 0, stream>>>(
++                qi, ki, static_cast<const __half*>(v->data), static_cast<float*>(dst->data), qs, ks,
++                lq, lk, hq, hk, q_tiles, scale);
++        }
++
++        static ggml_status sage_sm61_execute(const ggml_ext_execution_context* execution, ggml_tensor* const* nodes, int, void*, void*) {
++            ggml_ext_gpu_context context;
++            if (!cuda_context(execution->backend, &context))
++                return GGML_STATUS_FAILED;
++            SDSageAttentionParams params;
++            if (!sd_ggml_sage_attn_describe(nodes[0], &params))
++                return GGML_STATUS_FAILED;
++            auto* data  = static_cast<char*>(ggml_backend_buffer_get_base(execution->workspace));
++            auto stream = static_cast<cudaStream_t>(context.stream);
++            op_prof::Scope prof("sm61_attn", stream);
++            if (nodes[0]->src[0]->ne[0] == 64)
++                sage_sm61_run<64>(stream, nodes[0], data, params.scale);
++            else
++                sage_sm61_run<128>(stream, nodes[0], data, params.scale);
++            return cudaGetLastError() == cudaSuccess ? GGML_STATUS_SUCCESS : GGML_STATUS_FAILED;
++        }
++    }  // namespace
++
++        void register_sage_attention_sm61(ggml_backend_dev_t device) {
++            const auto info = cuda_device_info(device);
++            if (info.device < 0)
++                return;
++            int previous;
++            cudaDeviceProp properties;
++            if (cudaGetDeviceProperties(&properties, info.device) != cudaSuccess || cudaGetDevice(&previous) != cudaSuccess ||
++                cudaSetDevice(info.device) != cudaSuccess)
++                return;
++            cudaSetDevice(previous);
++            static std::map<int, SageSm61Device> devices;
++            auto& data                = devices[info.device];
++            data                      = {properties.major * 10 + properties.minor};
++            ggml_ext_kernel_desc desc = {};
++            desc.abi_version          = GGML_EXT_ABI_VERSION;
++            desc.name                 = "sd.sage_attn.sm61.v1";
++            desc.op                   = GGML_OP_CUSTOM;
++            desc.custom_op            = sd_ggml_sage_attn_op();
++            desc.priority             = 90;
++            desc.supports             = sage_sm61_supports;
++            desc.prepare              = sage_sm61_prepare;
++            desc.destroy              = sage_sm61_destroy;
++            desc.execute              = sage_sm61_execute;
++            desc.user_data            = &data;
++            GGML_ASSERT(ggml_ext_register_kernel_ex(device, &desc, GGML_EXT_KERNEL_CAPTURE_SAFE | GGML_EXT_KERNEL_REPLAY_REUSABLE));
++        }
++}  // namespace SD_CUDA_NAMESPACE
++
++#else
++
++namespace SD_CUDA_NAMESPACE {
++    void register_sage_attention_sm61(ggml_backend_dev_t) {}
++}
++
++#endif
+diff --git a/src/core/ggml_extend.cpp b/src/core/ggml_extend.cpp
+index 99d5f64..acbbf61 100644
+--- a/src/core/ggml_extend.cpp
++++ b/src/core/ggml_extend.cpp
+@@ -1,6 +1,8 @@
+ #include "core/ggml_extend.h"
+ 
+ #include <cmath>
++#include <cstdio>
++#include <cstdlib>
+ #include <stdexcept>
+ #include <utility>
+ #include <vector>
+@@ -217,6 +219,7 @@ ggml_tensor* ggml_ext_linear(GGMLRunnerContext* runner_ctx,
+     const auto mul_mat = [&](ggml_tensor* input) {
+ #ifndef SD_USE_UPSTREAM_GGML
+         // The INT8 path accumulates in INT32 and rescales in FP32.
++        const bool i8_dbg = getenv("SD_I8_DEBUG") != nullptr;
+         if (runner_ctx->requantize_to_i8 && sd_ggml_requantize_i8_block(w->type).bytes && input->type == GGML_TYPE_F32 &&
+             (sd_backend_is(runner_ctx->backend, "CUDA") ||
+              sd_backend_is(runner_ctx->backend, "ROCm") ||
+@@ -237,10 +240,24 @@ ggml_tensor* ggml_ext_linear(GGMLRunnerContext* runner_ctx,
+                     scales->ne[0] = n;
+                     scales->nb[0] = sizeof(float);
+                     auto* result  = ggml_ext_mul_mat_i8_tensorwise(runner_ctx, weight, quantized, scales, nullptr, group);
+-                    if (result && ggml_backend_supports_op(runner_ctx->backend, result))
++                    if (result && ggml_backend_supports_op(runner_ctx->backend, result)) {
++                        if (i8_dbg) {
++                            static int shown = 0;
++                            if (shown++ < 8)
++                                fprintf(stderr, "[i8dbg] taken n=%lld k=%lld wtype=%d\n", (long long)n, (long long)k, (int)w->type);
++                        }
+                         return result;
++                    }
++                    if (i8_dbg) fprintf(stderr, "[i8dbg] result unsupported n=%lld\n", (long long)n);
++                } else if (i8_dbg) {
++                    fprintf(stderr, "[i8dbg] convert unsupported\n");
+                 }
++            } else if (i8_dbg) {
++                fprintf(stderr, "[i8dbg] quantize unsupported\n");
+             }
++        } else if (i8_dbg) {
++            fprintf(stderr, "[i8dbg] skip requant=%d block=%zu in_type=%d\n", (int)runner_ctx->requantize_to_i8,
++                    sd_ggml_requantize_i8_block(w->type).bytes, (int)input->type);
+         }
+ #endif
+         auto* result = ggml_mul_mat(ctx, w, input);
+@@ -467,6 +484,10 @@ ggml_tensor* ggml_ext_conv_2d(GGMLRunnerContext* runner_ctx,
+         p1 = 0;
+     }
+ 
++    if (direct) {
++        direct = sd_backend_conv2d_direct_eligible(runner_ctx->backend, w->ne[0], w->ne[1], w->ne[2], w->ne[3],
++                                                   s0, s1, p0, p1, d0, d1, (int) w->type);
++    }
+     if (direct) {
+         x = ggml_conv_2d_direct(ctx, w, x, s0, s1, p0, p1, d0, d1);
+     } else {
+@@ -763,6 +784,12 @@ ggml_tensor* ggml_ext_attention_ext(GGMLRunnerContext* runner_ctx,
+ #endif
+ 
+     if (kqv == nullptr && flash_attn) {
++        if (getenv("SD_PROFILE_OPS")) {
++            static int shown = 0;
++            if (shown++ < 40)
++                fprintf(stderr, "[attn] Lq=%lld Lk=%lld n_head=%lld d_head=%lld N=%lld mask=%d\n",
++                        (long long) L_q, (long long) L_k, (long long) n_head, (long long) d_head, (long long) N, mask != nullptr);
++        }
+         // LOG_VERBOSE("attention_ext L_q:%d L_k:%d n_head:%d C:%d d_head:%d N:%d", L_q, L_k, n_head, C, d_head, N);
+         bool can_use_flash_attn = true;
+         if (mask != nullptr) {
+diff --git a/src/core/ggml_extend_backend.cpp b/src/core/ggml_extend_backend.cpp
+index 863054f..167b1a5 100644
+--- a/src/core/ggml_extend_backend.cpp
++++ b/src/core/ggml_extend_backend.cpp
+@@ -652,11 +652,51 @@ bool sd_backend_supports_conv_implicit_gemm(ggml_backend_t backend, bool conv3d)
+     if (sd_backend_is(backend, "Vulkan") || sd_backend_is(backend, "MUSA")) {
+         return true;
+     }
+-    // CUDA/HIP Conv3d also implements SIMT implicit GEMM; Conv2d requires MMA.
++    // CUDA/HIP Conv3d also implements SIMT implicit GEMM; Conv2d requires MMA on sm_70+,
++    // but sm_61 has a dedicated Winograd/pointwise/SIMT path.
+     if (conv3d) {
+         return sd_backend_is(backend, "CUDA") || sd_backend_is(backend, "ROCm");
+     }
+-    return cuda_compiled_arch(backend) >= 750 || sd_backend_supports_hip_mma(backend);
++    return cuda_compiled_arch(backend) >= 610 || sd_backend_supports_hip_mma(backend);
++}
++
++bool sd_backend_conv2d_direct_eligible(ggml_backend_t backend,
++                                       int64_t kw, int64_t kh,
++                                       int64_t ic, int64_t oc,
++                                       int64_t s0, int64_t s1,
++                                       int64_t p0, int64_t p1,
++                                       int64_t d0, int64_t d1,
++                                       int wtype) {
++    if (backend == nullptr) {
++        return false;
++    }
++#ifdef SD_USE_CUDA
++    if (sd_backend_is(backend, "CUDA")) {
++        const int arch = cuda_compiled_arch(backend);
++        if (arch >= 750) {
++            return true;
++        }
++        if (arch < 610) {
++            return false;
++        }
++        const bool pointwise = kw == 1 && kh == 1 && s0 == 1 && s1 == 1 && p0 == 0 && p1 == 0 && d0 == 1 && d1 == 1;
++        const bool wino = kw == 3 && kh == 3 && s0 == 1 && s1 == 1 && d0 == 1 && d1 == 1 && ic >= 64 && oc >= 64;
++        const bool simt = wtype == GGML_TYPE_F16 && ic * kw * kh >= 64;
++        return pointwise || wino || simt;
++    }
++#endif
++    (void) kw;
++    (void) kh;
++    (void) ic;
++    (void) oc;
++    (void) s0;
++    (void) s1;
++    (void) p0;
++    (void) p1;
++    (void) d0;
++    (void) d1;
++    (void) wtype;
++    return true;
+ }
+ 
+ ggml_backend_t sd_backend_cpu_init() {
+diff --git a/src/core/ggml_extend_backend.h b/src/core/ggml_extend_backend.h
+index 671e2a7..db979c5 100644
+--- a/src/core/ggml_extend_backend.h
++++ b/src/core/ggml_extend_backend.h
+@@ -98,6 +98,13 @@ bool sd_backend_is_cuda_family(ggml_backend_t backend);
+ bool sd_backend_supports_cuda_mma(ggml_backend_t backend);
+ bool sd_backend_supports_hip_mma(ggml_backend_t backend);
+ bool sd_backend_supports_conv_implicit_gemm(ggml_backend_t backend, bool conv3d);
++bool sd_backend_conv2d_direct_eligible(ggml_backend_t backend,
++                                       int64_t kw, int64_t kh,
++                                       int64_t ic, int64_t oc,
++                                       int64_t s0, int64_t s1,
++                                       int64_t p0, int64_t p1,
++                                       int64_t d0, int64_t d1,
++                                       int wtype);
+ ggml_backend_buffer_t sd_backend_dev_buffer_from_host_ptr(ggml_backend_dev_t device,
+                                                           void* ptr,
+                                                           size_t size,
+diff --git a/src/dgl/ops/ffmpeg.cpp b/src/dgl/ops/ffmpeg.cpp
+index 4093076..454c7a6 100644
+--- a/src/dgl/ops/ffmpeg.cpp
++++ b/src/dgl/ops/ffmpeg.cpp
+@@ -181,7 +181,7 @@ namespace sd::dgl::ops {
+                 const auto filter = "fps=" + std::to_string(fps_num) + "/" + std::to_string(fps_den) + ":round=up:start_time=0";
+                 output.insert(output.end(), {"-vf", filter});
+             }
+-            output.insert(output.end(), {"-vsync", "1"});
++            output.insert(output.end(), {"-fps_mode", "cfr"});
+             if (max_frames)
+                 output.insert(output.end(), {"-frames:v", std::to_string(max_frames)});
+             output.insert(output.end(), {"-f", "avi", "pipe:1"});

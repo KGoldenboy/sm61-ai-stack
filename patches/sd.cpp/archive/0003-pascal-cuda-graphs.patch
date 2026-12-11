@@ -1,0 +1,7 @@
+diff --git a/ggml b/ggml
+index c82572a..2a4a919 160000
+--- a/ggml
++++ b/ggml
+@@ -1 +1 @@
+-Subproject commit c82572ac17ed0dfd5478ae8a9d0f1179420f7273
++Subproject commit 2a4a919b6a54e5e7d5a45b69597d585329a5531e
