@@ -22,6 +22,7 @@ slower, unstable, or not reproducible; it is not a guess.
 | Poly `--cold-q2-lut` alone | 33.3 / 505.4 but load 110 s, RSS 20.1 GiB | unstable in composition |
 | Poly `STRATA_POLY_DF2_QUANT=q8_0` | 31.8 / 509.1 | dominated by q4_0 |
 | Poly `--defer-rank 0` | 30.5 / 509.0 | does not compose |
+| Poly `--dmtp` q8, 32K | 31.6 chat / 22.1 4K vs MTP 44.3 / 35.9 | 530 MiB drafter cuts experts 2469→2055; −29 % chat |
 | Poly `CPU_IQ8` / `MOE_FUSED` / `GR_FUSED` | 29.4 / 24.6 / 21.4 | neutral or slower |
 | `--prefill auto` (Strata) | 569.2 @24K | ±3.3 % run-to-run noise; gain not demonstrated |
 | `STRATA_PREFILL_CPU_SHARE=auto` | 556.7 @4K | −4.0 % |

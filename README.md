@@ -24,14 +24,18 @@ Tested on:
 | `llama-server` | `8082` | Fast dense/MoE GGUF, vision, LoRA | `lfm25` 118 tok/s · `nemotron-bolt` 60.9 · `ornith-vl` 55.0 vision |
 | Kindi | `8093` | Small/ternary/long-context (optional) | `voltron` 139 · `lfm3` 107 · `lightning` 105 @16K (unverified since 2026-12-08) |
 | Strata | `8080` | Qwen4 35B-A3B, 32K, NVMe experts | **613 prefill / 46.4–47.5 decode @4K** · 46.8 @24K |
-| PolyStrata | `8081` | Qwen4 35B-A3B, 128K BasinKV | **702.4 / 35.0 @4K** · 414.5 / 35.3 @64K |
-| Extensa | `8084` | Qwen4 35B-A3B NVFP4, 128K, `dp4a` MoE + DFlash2 | 74.95 decode / 45.67 @16K · 238.4 prefill (pre-x16) |
+| PolyStrata | `8081` | Qwen4 35B-A3B, 128K BasinKV | **44.3 chat @32K · 41.9 @128K** (poly.13 MTP candidate) · 614 / 605 prefill |
+| Extensa | `8084` | Qwen4 35B-A3B NVFP4, 128K, `dp4a` MoE + DFlash2 | **46.7 @16K / 49.0 @32K** with Inco DFlash2 · **332–338 prefill** (x16) |
 | OCR | CLI / `8000` | PaddleOCR-VL 1.8 + PP-OCRv6 wall | **98.03 % global · 216 s comparable / 42 pages** |
+
+> Qwen4 PolyStrata numbers are the poly.13 MTP candidate on the production
+> `benthecarman` `IQ4_XS` trunk (one-run provisional, see `All_benchmarks.md`
+> 1.3c). The older no-draft figures were 702.4 / 35.0 @4K and 414.5 / 35.3 @64K.
 | ASR | CLI / `8000` | Fluid Speech Pro Q8_0 | **180× RT** (68 s) · **244× RT** (1,232 s, B=4) |
 | TTS | `8095` / `8000` | Reverb TTS (server + `reverb_sm61`) | **42.1× RT** C4 · 35.6× C2 · 46× batch |
 | KoboldCpp | `5001` | Optional RP/story WebUI | `gemma` 23.1 · `aurum` 70.5 |
-| TTI (`sd.cpp`) | CLI / `1234` | Text-to-image | `klein2 --tae` 34.9 s · `klein2 --i8` 4.61 s @512² |
-| TTV/I2V (`sd.cpp`) | CLI | Text/image-to-video | `fast-tae` 16.17 s · `fast` 137.78 s (stock build) |
+| TTI (`sd.cpp`) | CLI / `1234` | Text-to-image | `klein2 --tae` 34.9 s · `klein2 --i8` 4.61 s @512² · `ideogram` 122 s (spectrum) |
+| TTV/I2V (`sd.cpp-sm61`) | CLI | Text/image-to-video | `fast` 53 s · `fast-tae` 14–15 s · `upscale` 27 s |
 | Router (`llama-swap`) | `8000` | One OpenAI API for every engine, on-demand swap | `./scripts/run-router.sh` |
 
 Full tables: [`All_benchmarks.md`](All_benchmarks.md) · model/engine map:

@@ -85,6 +85,17 @@ and 16 s windows:
 `perf_mode=flash_attention` is slower on sm_61 (13.38 s vs 13.1 s). Resolve the
 `s16` vs `s16L6` attribution in the source docs before quoting one as the other.
 
+## Cohere Transcribe 2.0 fallback (validated 2026-12-11)
+
+`scripts/asr-cohere.sh` wraps `cohere_asr2` (Nano Q8_0 default, `COHERE_MODEL=2b`
+for the full model). Use it after `parakeet.cpp` for noisy/far-field audio,
+FR/EN code-switching, or word alignment:
+
+- Nano Q8_0: **293 ms** for 6.56 s (22.4× RT), ~0.8 GiB.
+- 2B Q8_0: **769 ms** (8.5× RT).
+- Forced alignment: **500 ms**, 10 ms word timestamps.
+- `COHERE_BACKEND=cpu` runs the Nano without VRAM (slower).
+
 ## Caveats
 
 - Numbers are self-reported prose; no raw Dec 9 JSON/CSV survives.

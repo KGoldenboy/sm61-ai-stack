@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Launch Qwen4-35B-A3B-OBLITERATED-UD-IQ4_XS (PersonneAdmin) on GTX 1080 (8 GB VRAM).
+# Launch Qwen4-35B-A3B-uncensored-IQ4_XS (benthecarman) on GTX 1080 (8 GB VRAM).
 # Usage: ./run_qwen4.sh [strata-obliteratus|strata] [--port PORT] [extra args...]
 set -euo pipefail
 SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"

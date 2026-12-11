@@ -11,11 +11,14 @@ warn() { printf '  WARN %s\n' "$*"; }
 bad() { printf '  MISS %s\n' "$*"; fail=1; }
 
 echo "[verify] stack=$STACK_DIR apps=$APPS_ROOT"
+STRATA_DIR="${STRATA_DIR:-$APPS_ROOT/strata-qwen4}"
+if [[ ! -x "$STRATA_DIR/build-q4lite/strata" && -x "$APPS_ROOT/strata-qwen4-0177/build-q4lite/strata" ]]; then STRATA_DIR="$APPS_ROOT/strata-qwen4-0177"; fi
+POLYSTRATA_DIR="${POLYSTRATA_DIR:-$APPS_ROOT/polystrata}"
 echo "[verify] binaries"
 for bin in \
   "$APPS_ROOT/llama-qwen4/build/bin/llama-server" \
-  "$APPS_ROOT/strata-qwen4/build-q4lite/strata" \
-  "$APPS_ROOT/polystrata/build-sm61-mmq/strata-poly" \
+  "$STRATA_DIR/build-q4lite/strata" \
+  "$POLYSTRATA_DIR/build-sm61-mmq/strata-poly" \
   "$APPS_ROOT/TTI/sd.cpp-sm61/build-sm61/bin/sd-cli" \
   "$APPS_ROOT/TTI/sd.cpp-sm61/build-sm61/bin/sd-server" \
   "$APPS_ROOT/TTI/sd.cpp/build-cuda/bin/sd-cli" \

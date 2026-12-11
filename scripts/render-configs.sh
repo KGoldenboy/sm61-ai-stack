@@ -4,12 +4,18 @@ set -euo pipefail
 STACK_DIR="$(cd "$(dirname "$0")/.." && pwd)"
 HOME_DIR="${HOME:?HOME is not set}"
 LUKS_MOUNT="${LUKS_MOUNT:-/mnt/backup}"
+QWEN4_ROOT="${QWEN4_ROOT:-$HOME_DIR/apps/qwen4-nvme}"
+STRATA_DIR="${STRATA_DIR:-$HOME_DIR/apps/strata-qwen4}"
+POLYSTRATA_DIR="${POLYSTRATA_DIR:-$HOME_DIR/apps/polystrata}"
 
 render() {
   local src="$1" dst="$2"
   sed -e "s#@HOME@#${HOME_DIR}#g" \
       -e "s#@STACK_DIR@#${STACK_DIR}#g" \
-      -e "s#@LUKS_MOUNT@#${LUKS_MOUNT}#g" "$src" > "$dst"
+      -e "s#@LUKS_MOUNT@#${LUKS_MOUNT}#g" \
+      -e "s#@QWEN4_ROOT@#${QWEN4_ROOT}#g" \
+      -e "s#@STRATA_DIR@#${STRATA_DIR}#g" \
+      -e "s#@POLYSTRATA_DIR@#${POLYSTRATA_DIR}#g" "$src" > "$dst"
   printf '[render] %s -> %s\n' "$src" "$dst"
 }
 

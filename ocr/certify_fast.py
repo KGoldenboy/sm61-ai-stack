@@ -166,7 +166,16 @@ def main() -> int:
     if not pages:
         ap.error("--all ou --pages requis")
 
-    out = BASE / a.out
+    docs_root = DOCS.resolve()
+    for page in pages:
+        target = (DOCS / f"{page}.jpg").resolve()
+        if target != docs_root and docs_root not in target.parents:
+            ap.error(f"--pages escapes OCR_BENCH_DIR: {page}")
+
+    out = (BASE / a.out).resolve()
+    base_root = BASE.resolve()
+    if out != base_root and base_root not in out.parents:
+        ap.error(f"--out must stay under OCR_HOME: {a.out}")
     (out / "transcriptions").mkdir(parents=True, exist_ok=True)
     assert_gpu_free()
     proc = start_server(a.np_slots, a.ctx, a.mmproj, a.server, a.model, a.ctk, a.ctv)

@@ -2,8 +2,8 @@
 # Extensa sm_61 profiling sweep (2 runs, fixed prompt, phase-column comparison).
 set -u
 BIN="${BIN:-$HOME/apps/extensa/build/extensa}"
-MODEL="${MODEL:-$HOME/apps/qwen4-nvme/extensa/qwen4-35b-a3b-nvfp4}"
-DFLASH="${DFLASH:-$HOME/apps/qwen4-nvme/extensa/qwen4-35b-a3b-dflash2}"
+MODEL="${MODEL:-${QWEN4_ROOT:-$HOME/apps/qwen4-nvme}/extensa/qwen4-35b-a3b-nvfp4}"
+DFLASH="${DFLASH:-${QWEN4_ROOT:-$HOME/apps/qwen4-nvme}/extensa/qwen4-35b-a3b-dflash2}"
 PROMPT="$(dirname "$0")/benchmark_prompt.txt"
 OUT="${OUT:-/tmp/extensa-bench}"
 mkdir -p "$OUT"

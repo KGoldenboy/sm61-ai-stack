@@ -14,7 +14,7 @@
 #   ./run_tti.sh --dry-run [profil] "prompt..."
 #   TTI_DISABLE_I8=1 ./run_tti.sh <profil> ...            # A/B raw vs --i8
 #
-# Profils : klein2 (défaut), z, z-nsfw, z-ctrl, turbo, edit, klein, anima, sdxl-nsfw, base
+# Profils : klein2 (défaut), z, z-nsfw, z-ctrl, turbo, edit, klein, anima, sdxl-nsfw, base, ideogram
 set -euo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "$(readlink -f "$0")")" && pwd)"
@@ -79,6 +79,7 @@ Profils disponibles :
   anima            Anima Turbo v1.2b Q8_0       | 8 steps i8, CFG 1.0, 1024x1024 | Anime / illustration / NSFW natif (TAE: taew2_1)
   sdxl-nsfw        BigASP v2.5 + DMD2 4-step    | 4 steps,  CFG 1.0, 1024x1024 | Photoréalisme NSFW ultra-rapide (TAE: taesdxl)
   base             Qwen-Image-2.1 base Q4_K_M   | 30 steps, CFG 6.0, spectrum  | Checkpoint de base historique (TAE: taeqi2_1)
+  ideogram         Ideogram 4.6 Dev Q4_K_S      | 12 steps, CFG 1.0, 1024x1024 | TTI + édition -r, spectrum, TE Qwen3-VL-8B en RAM
 
 Options wrapper supplémentaires :
   --tae, --fast-vae Utilise le Tiny AutoEncoder adapté au profil (remplace --vae + --vae-tiling)
@@ -211,7 +212,7 @@ fi
 PROFILE="klein2"
 if [[ $# -gt 0 ]]; then
   case "$1" in
-    z|z-nsfw|z-ctrl|turbo|edit|klein|klein2|anima|sdxl-nsfw|base)
+    z|z-nsfw|z-ctrl|turbo|edit|klein|klein2|anima|sdxl-nsfw|base|ideogram)
       PROFILE="$1"
       shift
       ;;
@@ -763,6 +764,21 @@ case "$PROFILE" in
     if [[ "$NO_CACHE" -eq 0 ]] && ! has_arg --cache-mode; then
       PROFILE_ARGS+=(--cache-mode spectrum)
     fi
+    ;;
+  ideogram)
+    SD_CLI="$TTI_DIR/sd.cpp-ideogram46/build-cuda/bin/sd-cli"
+    SD_SERVER="$TTI_DIR/sd.cpp-ideogram46/build-cuda/bin/sd-server"
+    DIFF_MODEL="$MODELS_DIR/ideogram-4.6/gguf_out/ideogram-4.6-dev-Q4_K_S.gguf"
+    LLM_MODEL="$MODELS_DIR/ideogram-4.6/text_encoders/Qwen_Qwen3-VL-8B-Instruct-Q4_K_M.gguf"
+    VAE_MODEL="$MODELS_DIR/ideogram-4.6/vae/flux2-vae.safetensors"
+    DEFAULT_STEPS=12
+    DEFAULT_CFG="1.0"
+    DEFAULT_SAMPLER="euler"
+    if [[ "$NO_CACHE" -eq 0 ]] && ! has_arg --cache-mode; then
+      PROFILE_ARGS+=(--cache-mode spectrum)
+    fi
+    PROFILE_ARGS+=(--backend te=cpu)
+    [[ "$MODE" == "serve" ]] || PROFILE_ARGS+=(--vae-tiling)
     ;;
 esac
 

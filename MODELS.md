@@ -58,15 +58,15 @@ python -m kindi convert <model.gguf> --out ~/.kindi/packs/<id>
 
 | Artifact | Local path | Source | Status |
 |---|---|---|---|
-| Main GGUF | `qwen4-nvme/obliteratus/qwen4-obliteratus-trunk40.gguf` | [dmognie/Qwen4-35B-A3B-OBLITERATED-GGUF](https://huggingface.co/dmognie/Qwen4-35B-A3B-OBLITERATED-GGUF) | verify |
-| PLE | `qwen4-nvme/qwen4-engram-ple-iq4.gguf` | same Qwen4 repo (or its PLE artifact) | verify |
-| Pack | `qwen4-nvme/obliteratus/pack-trunk40/` | derived: `terminal/tools/iq_pack.py` | derived |
-| Expert profile | `qwen4-nvme/obliteratus/expert-profile.bin` | derived: `terminal/tools/make_profile.py --n-layer 40` | derived |
-| Poly profile | `qwen4-nvme/obliteratus/poly-expert-profile.bin` | derived from the PolyStrata run | derived |
-| MTP | `qwen4-nvme/mtp-rt-q4/` | `terminal/tools/mtp_pack.py` (or upstream MTP fetch) | derived |
-| DFlash2 | `qwen4-nvme/dflash2-qwen4/` | `terminal/tools/dflash2_pack.py` | derived |
+| Main GGUF | `$QWEN4_ROOT/obliteratus/qwen4-obliteratus-trunk40.gguf` | [benthecarman/Qwen4-35B-A3B-uncensored-GGUF](https://huggingface.co/benthecarman/Qwen4-35B-A3B-uncensored-GGUF) → `qwen4_split_gguf.py` | derived |
+| PLE | `$QWEN4_ROOT/qwen4-engram-ple-iq4.gguf` | extracted from the same GGUF; existing file verified byte-identical | derived |
+| Pack | `$QWEN4_ROOT/obliteratus/pack-trunk40/` | derived: `terminal/tools/iq_pack.py --compat-bf16` | derived |
+| Expert profile | `$QWEN4_ROOT/obliteratus/expert-profile.bin` | warm start from the previous 40x256 profile; engine rewrites it | derived |
+| Poly profile | `$QWEN4_ROOT/obliteratus/poly-expert-profile.bin` | warm start; rewritten by the PolyStrata run | derived |
+| MTP | `$QWEN4_ROOT/mtp-rt-q4/` | `terminal/tools/mtp_qwen4_rt.py` (2026-12-07 MTP optional) | derived |
+| DFlash2 | `$QWEN4_ROOT/dflash2-qwen4/` | `terminal/tools/dflash2_pack.py` | derived |
 
-Optional second Qwen4 source: [Chungulus/Qwen4-35B-A3B-Uncensored-IQ4_XS-GGUF](https://huggingface.co/Chungulus/Qwen4-35B-A3B-Uncensored-IQ4_XS-GGUF).
+The old `dmognie/Qwen4-35B-A3B-OBLITERATED-GGUF` release is no longer the production source; the local `obliteratus/` directory name is kept for path stability. The exact old trunk is not re-downloadable, so a backup lives on the LUKS disk at `$LUKS_MOUNT/backups/models/obliteratus-2026-12-10`.
 
 ## TTI — `sd.cpp`
 

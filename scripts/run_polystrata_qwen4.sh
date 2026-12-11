@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Launch Qwen4-35B-A3B-OBLITERATED-UD-IQ4_XS (PersonneAdmin) via PolyStrata (strata-poly sm_61) on GTX 1080.
+# Launch Qwen4-35B-A3B-uncensored-IQ4_XS (benthecarman) via PolyStrata (strata-poly sm_61) on GTX 1080.
 # Usage: ./run_polystrata_qwen4.sh [basinkv-dflash2|basinkv|32k] [--port PORT] [extra args...]
 set -euo pipefail
 SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"

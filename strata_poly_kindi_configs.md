@@ -19,11 +19,11 @@ Scope: the three large-context / MoE engines. For `llama-server`, `sd.cpp` and t
 | Wrapper | `$HOME/apps/strata-qwen4-0177/terminal/serve/server.py` |
 | Launcher | [`run_qwen4.sh`](run_qwen4.sh) |
 | Config | [`configs/strata-qwen4-obliteratus.json`](configs/strata-qwen4-obliteratus.json) |
-| Pack | `$HOME/apps/qwen4-nvme/obliteratus/pack-trunk40` (~773 MB) |
-| Native GGUF | `$HOME/apps/qwen4-nvme/obliteratus/qwen4-obliteratus-trunk40.gguf` (~19 GB) |
-| PLE | `$HOME/apps/qwen4-nvme/qwen4-engram-ple-iq4.gguf` (~11 GB) |
-| Expert profile | `$HOME/apps/qwen4-nvme/obliteratus/expert-profile.bin` (81 KB) |
-| MTP draft | `$HOME/apps/qwen4-nvme/mtp-rt-q4` (~497 MB) |
+| Pack | `$QWEN4_ROOT/obliteratus/pack-trunk40` (~750 MB) |
+| Native GGUF | `$QWEN4_ROOT/obliteratus/qwen4-obliteratus-trunk40.gguf` (19,13 GiB) |
+| PLE | `$QWEN4_ROOT/qwen4-engram-ple-iq4.gguf` (10,73 GiB) |
+| Expert profile | `$QWEN4_ROOT/obliteratus/expert-profile.bin` (81 KB) |
+| MTP draft | `$QWEN4_ROOT/mtp-rt-q4` (~497 MB) |
 
 ### Current config
 
@@ -125,8 +125,8 @@ cd $HOME/apps/koboldcpp
 | Default config | [`configs/polystrata-qwen4-obliteratus.json`](configs/polystrata-qwen4-obliteratus.json) |
 | No-draft config | [`configs/polystrata-qwen4-obliteratus-basinkv-nodraft.json`](configs/polystrata-qwen4-obliteratus-basinkv-nodraft.json) |
 | 32K config | [`configs/polystrata-qwen4-obliteratus-32k.json`](configs/polystrata-qwen4-obliteratus-32k.json) |
-| Expert profile | `$HOME/apps/qwen4-nvme/obliteratus/poly-expert-profile.bin` (92 KB) |
-| DFlash2 draft | `$HOME/apps/qwen4-nvme/dflash2-qwen4` |
+| Expert profile | `$QWEN4_ROOT/obliteratus/poly-expert-profile.bin` (108 KB) |
+| DFlash2 draft | `$QWEN4_ROOT/dflash2-qwen4` |
 
 ### Current config (`basinkv`, 128K)
 
@@ -174,14 +174,21 @@ Upstream `docs/BASINKV.md` reports at 128K:
 - Pinned host RAM: ~1,475 MiB → **~749 MiB**
 - NIAH: PASS in both modes
 
-Not yet A/B-tested locally. To test, add the JSON keys (the server maps them) or raw args:
+**2026-12-11 result (poly.13, 32K):** `sphere/wht_int4` beats `quest/int8`
+on all three probes: **32.7 / 33.9 / 33.5** vs **31.0 / 32.8 / 32.8** tok/s
+(chat / 4K / 16K). KV GPU **45.7 vs 60.7 MiB**, pinned **165 vs 325 MiB**.
+The 128K NIAH depth-50 check found the needle (107,805 prompt tokens, 384 s).
 
-```json
-"basinkv_index": "sphere",
-"basinkv_kv_quant": "wht_int4"
-```
+The candidate production config adds the MTP sidecar and `--draft-screen`:
 
-Do not duplicate `--basinkv` if it is already in `"args"`. Keep the winner only after a 128K NIAH prompt and a speed check.
+- 32K: **44.3 chat / 35.9 4K / 43.4 16K**, 2469 experts.
+- 128K: **41.9 chat / 38.8 4K / 44.7 16K**, 2458 experts.
+- DMTP q8: 31.6 / 22.1 / 20.3, 2055 experts → rejected.
+
+Use `$HOME/apps/sm61-ai-stack/configs/polystrata/polystrata-qwen4-poly13-mtp-128k.json`
+(or the `32k` variant) and `scripts/run_polystrata_poly13.sh mtp128k`.
+Do not duplicate `--basinkv` if it is already in `"args"`. These are one-run
+provisional numbers; keep the production config unchanged until you adopt.
 
 ### Run
 

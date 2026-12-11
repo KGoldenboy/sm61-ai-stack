@@ -14,11 +14,12 @@
 # Profils : fast (défaut), fast-tae, fast-tae-hd, hd, i2v, vace, vace-fast, wan13b-i2v
 set -euo pipefail
 
+# FA2 sm61 (INT8 dp4a) is opt-in; the TTV visual checks are clean, TTI keeps the stock kernel.
+export SD_SM61_FA2=1
+
 SCRIPT_DIR="$(cd "$(dirname "$(readlink -f "$0")")" && pwd)"
 TTI_DIR="${TTI_DIR:-$HOME/apps/TTI}"
-# TTV still uses the stock sd.cpp build (no sm_61 custom kernels yet).
-# Override with TTI_BIN_DIR=.../sd.cpp-sm61/build-sm61/bin after a video re-bench.
-BIN_DIR="${TTI_BIN_DIR:-$TTI_DIR/sd.cpp/build-cuda/bin}"
+BIN_DIR="${TTV_BIN_DIR:-$TTI_DIR/sd.cpp-sm61/build-sm61/bin}"
 SD_CLI="$BIN_DIR/sd-cli"
 
 # Fan ramp: raise the fan only while a generation runs, release it on exit.
@@ -30,10 +31,15 @@ OUT_DIR="$TTI_DIR/outputs"
 LUKS_MOUNT="${LUKS_MOUNT:-/mnt/backup}/backups/models"
 
 check_luks_mount() {
-  if [[ ! -d "$LUKS_MOUNT" ]]; then
-    echo "Erreur: LUKS non monté ($LUKS_MOUNT). Les modèles TTI/TTV sont sur ce disque." >&2
-    exit 1
-  fi
+  local path resolved
+  for path in "$@"; do
+    [[ -n "$path" ]] || continue
+    resolved="$(readlink -f "$path" 2>/dev/null || true)"
+    if [[ "$resolved" == "$LUKS_MOUNT"/* && ! -d "$LUKS_MOUNT" ]]; then
+      echo "Erreur: LUKS non monté ($LUKS_MOUNT) et '$path' est sur ce disque." >&2
+      exit 1
+    fi
+  done
 }
 
 GPU_CHECK_SCRIPT="$SCRIPT_DIR/check_gpu_free.sh"
@@ -63,9 +69,9 @@ Profils vidéo disponibles (+ NSFW-Wan-UMT5-XXL Q4_K partagé, sortie .mp4 nativ
   hd                 FastWan2.2-TI2V-5B   | 832x480, 33f @ 16fps, 3 steps DMD | VAE complet + tiling
   i2v                FastWan2.2-TI2V-5B   | 640x384, 33f @ 16fps, 3 steps DMD | Exige -i / --init-img
   vace               Wan2.1-VACE-1.3B Q8_0| 640x384, 49f @ 16fps, 20 steps    | T2V / Ref2V (-i) / V2V (--control-video)
-  vace-fast          SelfForcing VACE Q6_K| 640x384, 49f @ 16fps, 4 steps DMD | Fusionné SelfForcing + Tiny VAE taew2_1
+  vace-fast          SelfForcing VACE Q6_K| 640x384, 49f @ 16fps, 4 steps lcm  | Sigmas Self-Forcing + Tiny VAE taew2_1
   wan13b-i2v         Wan2.1-Fun-1.3B-InP  | 640x384, 49f @ 16fps, 20 steps    | I2V / Start+End (--end-img) + CLIP Vision
-  upscale            RelayVSR x2 (DGL)    | -i <video|dossier> [-o out.mp4]  | Super-résolution vidéo 2x cohérente
+  upscale            RelayVSR x2 (DGL)    | -i <video|dossier> [-o out.mp4]  | Super-résolution 2x, window 17
 
 Options wrapper supplémentaires :
   --tae, --fast-vae  Force le Tiny VAE adapté (taew2_2 ou taew2_1)
@@ -73,6 +79,8 @@ Options wrapper supplémentaires :
   --mp4              Encode la sortie en MP4 H.264 universel (si non déjà .mp4)
   --smooth           Interpolation 2x GPU via rife-ncnn-vulkan (rife-v4.6) -> MP4 H.264
   --smooth-cpu       Interpolation 32 fps CPU via ffmpeg minterpolate -> MP4 H.264
+  --i8 / --no-i8     Force/désactive --linear-type dit=i8 (défaut: vace 20 steps)
+  --no-cache         Désactive --cache-mode (aucun cache par défaut pour l'instant)
   --dry-run          Affiche la commande complète sans l'exécuter
 EOF
 }
@@ -104,27 +112,47 @@ PY
   echo "16"
 }
 
+detect_rife_gpu() {
+  if [[ -n "${TTV_RIFE_GPU:-}" ]]; then
+    echo "$TTV_RIFE_GPU"
+    return 0
+  fi
+  if command -v vulkaninfo >/dev/null 2>&1; then
+    local idx
+    idx="$(vulkaninfo --summary 2>/dev/null | awk '
+      /^[[:space:]]*GPU[0-9]+:/ { cur=$1; gsub(/[^0-9]/, "", cur) }
+      /deviceName.*NVIDIA/ { if (cur != "") { print cur; exit } }
+    ')"
+    if [[ "$idx" =~ ^[0-9]+$ ]]; then
+      echo "$idx"
+      return 0
+    fi
+  fi
+  echo "1"
+}
+
 run_ffmpeg_post() {
   local src="$1" dst="$2" smooth="$3" dry="$4" smooth_cpu="${5:-0}"
   if [[ "$smooth" -eq 1 && "$smooth_cpu" -eq 0 && -x "$RIFE_BIN" && -d "$RIFE_MODEL_DIR" ]]; then
-    local src_fps dst_fps tmp_in tmp_out
+    local src_fps dst_fps tmp_in tmp_out rife_gpu
     src_fps="$(probe_fps "$src")"
     dst_fps=$((src_fps * 2))
+    rife_gpu="$(detect_rife_gpu)"
     tmp_in="/tmp/rife_in_${$}"
     tmp_out="/tmp/rife_out_${$}"
     if [[ "$dry" -eq 1 ]]; then
       printf '%q ' mkdir -p "$tmp_in" "$tmp_out" && echo ""
-      printf '%q ' ffmpeg -y -i "$src" "$tmp_in/%08d.png" && echo ""
-      printf '%q ' "$RIFE_BIN" -i "$tmp_in" -o "$tmp_out" -m "$RIFE_MODEL_DIR" -g 0 && echo ""
-      printf '%q ' ffmpeg -y -framerate "$dst_fps" -i "$tmp_out/%08d.png" -c:v libx264 -crf 18 -preset fast -pix_fmt yuv420p "$dst" && echo ""
+      printf '%q ' ffmpeg -y -i "$src" -q:v 1 "$tmp_in/%08d.jpg" && echo ""
+      printf '%q ' "$RIFE_BIN" -i "$tmp_in" -o "$tmp_out" -m "$RIFE_MODEL_DIR" -g "$rife_gpu" -j 2:2:4 -f %08d.jpg && echo ""
+      printf '%q ' ffmpeg -y -framerate "$dst_fps" -i "$tmp_out/%08d.jpg" -c:v libx264 -crf 18 -preset fast -pix_fmt yuv420p "$dst" && echo ""
       return 0
     fi
     mkdir -p "$tmp_in" "$tmp_out"
     trap 'rm -rf "'"$tmp_in"'" "'"$tmp_out"'"' RETURN
-    echo "[run_vid] Interpolation GPU RIFE (${src_fps} -> ${dst_fps} fps) -> $dst ..." >&2
-    ffmpeg -y -i "$src" "$tmp_in/%08d.png" >/dev/null 2>&1
-    "$RIFE_BIN" -i "$tmp_in" -o "$tmp_out" -m "$RIFE_MODEL_DIR" -g 0 >/dev/null 2>&1
-    ffmpeg -y -framerate "$dst_fps" -i "$tmp_out/%08d.png" -c:v libx264 -crf 18 -preset fast -pix_fmt yuv420p "$dst" >/dev/null 2>&1
+    echo "[run_vid] Interpolation GPU RIFE (gpu=${rife_gpu}, ${src_fps} -> ${dst_fps} fps) -> $dst ..." >&2
+    ffmpeg -y -i "$src" -q:v 1 "$tmp_in/%08d.jpg" >/dev/null 2>&1
+    "$RIFE_BIN" -i "$tmp_in" -o "$tmp_out" -m "$RIFE_MODEL_DIR" -g "$rife_gpu" -j 2:2:4 -f %08d.jpg >/dev/null 2>&1
+    ffmpeg -y -framerate "$dst_fps" -i "$tmp_out/%08d.jpg" -c:v libx264 -crf 18 -preset fast -pix_fmt yuv420p "$dst" >/dev/null 2>&1
     return 0
   fi
 
@@ -150,7 +178,7 @@ run_relayvsr_upscale() {
 
   if [[ -f "$in_path" ]]; then
     case "${in_path,,}" in
-      *.avi|*.webm|*.webp) ;;
+      *.avi|*.webm|*.webp|*.mp4|*.mkv|*.mov) ;;
       *)
         tmp_frames="/tmp/relayvsr_frames_${$}"
         actual_in="$tmp_frames"
@@ -209,7 +237,7 @@ case "${1:-}" in
     UP_SMOOTH=0
     UP_SMOOTH_CPU=0
     UP_FPS=""
-    UP_WIN=16
+    UP_WIN=17
     UP_SEED=42
     while [[ $# -gt 0 ]]; do
       case "$1" in
@@ -238,10 +266,10 @@ case "${1:-}" in
           ;;
       esac
     done
-    if [[ "$UP_DRY" -eq 0 ]]; then
-      check_luks_mount
-    fi
     [[ -n "$UP_IN" ]] || { echo "Erreur: './run_vid.sh upscale' requiert '-i <video_ou_dossier>'." >&2; exit 1; }
+    if [[ "$UP_DRY" -eq 0 ]]; then
+      check_luks_mount "$UP_IN"
+    fi
     if [[ "$UP_DRY" -eq 0 && ! -e "$UP_IN" ]]; then
       echo "Erreur: entrée introuvable: $UP_IN" >&2
       exit 1
@@ -276,6 +304,10 @@ case "${1:-}" in
       fi
     fi
 
+    if [[ "$UP_DRY" -eq 0 ]]; then
+      fan_on
+      trap fan_off EXIT
+    fi
     if [[ "$UP_DRY" -eq 0 && -f "$GPU_CHECK_SCRIPT" ]]; then
       # shellcheck disable=SC1090
       source "$GPU_CHECK_SCRIPT"
@@ -310,11 +342,15 @@ if [[ $# -gt 0 ]]; then
 fi
 
 USE_TAE=0
+NO_VAE_TILING=0
 CUSTOM_TAE=""
 USE_UPSCALE=0
 USE_MP4=0
 USE_SMOOTH=0
 USE_SMOOTH_CPU=0
+USE_I8=0
+I8_SET=0
+NO_CACHE=0
 HAS_INIT_IMG=0
 ARGS=()
 POSITIONAL_PROMPT=""
@@ -331,6 +367,20 @@ while [[ $# -gt 0 ]]; do
       ;;
     --upscale)
       USE_UPSCALE=1
+      shift
+      ;;
+    --i8)
+      USE_I8=1
+      I8_SET=1
+      shift
+      ;;
+    --no-i8)
+      USE_I8=0
+      I8_SET=1
+      shift
+      ;;
+    --no-cache)
+      NO_CACHE=1
       shift
       ;;
     --mp4)
@@ -364,6 +414,10 @@ while [[ $# -gt 0 ]]; do
     --tae=*|--taesd=*)
       USE_TAE=1
       CUSTOM_TAE="${1#*=}"
+      shift
+      ;;
+    --no-vae-tiling)
+      NO_VAE_TILING=1
       shift
       ;;
     -i|--init-img)
@@ -463,6 +517,7 @@ DEFAULT_STEPS=3
 DEFAULT_CFG="1.0"
 DEFAULT_SAMPLER="lcm"
 DEFAULT_FLOW_SHIFT="5.0"
+DEFAULT_SIGMAS=""
 
 case "$PROFILE" in
   fast|i2v)
@@ -499,8 +554,9 @@ case "$PROFILE" in
     DEFAULT_FRAMES=49
     DEFAULT_STEPS=4
     DEFAULT_CFG="1.0"
-    DEFAULT_SAMPLER="euler"
+    DEFAULT_SAMPLER="lcm"
     DEFAULT_FLOW_SHIFT="5.0"
+    DEFAULT_SIGMAS="1.0,0.9375,0.8333,0.625,0.0"
     ;;
   wan13b-i2v)
     IS_WAN21=1
@@ -516,8 +572,21 @@ case "$PROFILE" in
     ;;
 esac
 
+# Measured 20-step VACE: i8 gives ~15% sampling win; 3-step profiles keep it opt-in.
+if [[ "$I8_SET" -eq 0 && "$PROFILE" == "vace" ]]; then
+  USE_I8=1
+fi
+
 if [[ "$DRY_RUN" -eq 0 ]]; then
-  check_luks_mount
+  REQ_DIFF="$(get_arg_val "$DIFF_MODEL" --diffusion-model)"
+  REQ_T5="$(get_arg_val "$T5_MODEL" --t5xxl)"
+  REQ_CLIP="$(get_arg_val "$CLIP_VISION" --clip_vision)"
+  if [[ "$USE_TAE" -eq 1 ]]; then
+    REQ_VAE="${CUSTOM_TAE:-$TAE_MODEL}"
+  else
+    REQ_VAE="$(get_arg_val "$VAE_MODEL" --vae)"
+  fi
+  check_luks_mount "$REQ_DIFF" "$REQ_T5" "$REQ_VAE" "$REQ_CLIP"
 fi
 
 W_VAL="$(get_arg_val "$DEFAULT_W" -W --width)"
@@ -562,16 +631,27 @@ has_arg --lora-model-dir || CMD+=(--lora-model-dir "$MODELS_DIR/lora")
 if [[ "$USE_TAE" -eq 1 ]]; then
   TAE_PATH="${CUSTOM_TAE:-$TAE_MODEL}"
   CMD+=(--tae "$TAE_PATH")
-  if [[ "$IS_WAN21" -eq 1 ]]; then
+  # Wan 2.1 TAE encodes the full 49f source video (~8 GB); tile it by default.
+  if [[ "$IS_WAN21" -eq 1 && "$NO_VAE_TILING" -eq 0 ]]; then
     has_arg --vae-tiling || CMD+=(--vae-tiling)
     has_arg --temporal-tiling || CMD+=(--temporal-tiling)
   fi
 else
   has_arg --vae || CMD+=(--vae "$VAE_MODEL")
-  has_arg --vae-tiling || CMD+=(--vae-tiling)
-  has_arg --temporal-tiling || CMD+=(--temporal-tiling)
   if [[ "$IS_WAN21" -eq 0 ]]; then
-    has_arg --extra-tiling-args || CMD+=(--extra-tiling-args temporal_decode_frames=1)
+    # Wan 2.2 VAE: larger tiles cut the 256x256/0.5 overlap cost ~1.7x on sm_61.
+    VAE_TILE="384x384"
+    if [[ "$W_VAL" =~ ^[0-9]+$ && "$H_VAL" =~ ^[0-9]+$ ]] && (( W_VAL >= 800 || H_VAL >= 450 )); then
+      VAE_TILE="448x256"
+    fi
+    has_arg --vae-tiling || CMD+=(--vae-tiling)
+    has_arg --vae-tile-size --vae-relative-tile-size || CMD+=(--vae-tile-size "$VAE_TILE")
+    has_arg --vae-tile-overlap || CMD+=(--vae-tile-overlap 0.25)
+    has_arg --temporal-tiling || CMD+=(--temporal-tiling)
+    has_arg --extra-tiling-args || CMD+=(--extra-tiling-args temporal_tile_frames=4,temporal_decode_frames=1)
+  else
+    has_arg --vae-tiling || CMD+=(--vae-tiling)
+    has_arg --temporal-tiling || CMD+=(--temporal-tiling)
   fi
 fi
 
@@ -580,7 +660,14 @@ has_arg --flow-shift || CMD+=(--flow-shift "$DEFAULT_FLOW_SHIFT")
 has_arg --sampling-method || CMD+=(--sampling-method "$DEFAULT_SAMPLER")
 
 if [[ "$IS_WAN21" -eq 1 ]]; then
-  has_arg --steps || CMD+=(--steps "$DEFAULT_STEPS")
+  SIGMAS_ADDED=0
+  if [[ -n "$DEFAULT_SIGMAS" ]] && ! has_arg --sigmas && ! has_arg --steps; then
+    CMD+=(--sigmas "$DEFAULT_SIGMAS")
+    SIGMAS_ADDED=1
+  fi
+  if [[ "$SIGMAS_ADDED" -eq 0 ]]; then
+    has_arg --sigmas || { has_arg --steps || CMD+=(--steps "$DEFAULT_STEPS"); }
+  fi
   has_arg -n --negative-prompt || CMD+=(-n "$VACE_DEFAULT_NEG")
 else
   if ! has_arg --sigmas && ! has_arg --steps && ! has_arg --scheduler; then
@@ -605,9 +692,20 @@ has_arg --flash-attn --fa --diffusion-fa || CMD+=(--flash-attn off,diffusion=on)
 has_arg --mmap || CMD+=(--mmap)
 has_arg -t --threads || CMD+=(-t 4)
 
+if [[ "$USE_I8" -eq 1 ]] && ! has_arg --linear-type; then
+  CMD+=(--linear-type dit=i8)
+fi
+
+CLEAN_GEN_AVI=0
 if ! has_arg -o --output; then
   mkdir -p "$OUT_DIR"
-  OUT_PATH="$OUT_DIR/vid_${PROFILE}_$(date +%Y%m%d_%H%M%S).mp4"
+  OUT_EXT="mp4"
+  if [[ "$USE_UPSCALE" -eq 1 || "$USE_SMOOTH" -eq 1 ]]; then
+    OUT_EXT="avi"
+    USE_MP4=1
+    CLEAN_GEN_AVI=1
+  fi
+  OUT_PATH="$OUT_DIR/vid_${PROFILE}_$(date +%Y%m%d_%H%M%S).${OUT_EXT}"
   CMD+=(-o "$OUT_PATH")
 else
   OUT_PATH="$(get_arg_val "$OUT_DIR/output.mp4" -o --output)"
@@ -621,7 +719,7 @@ if [[ "$DRY_RUN" -eq 1 ]]; then
   CUR_VID="$OUT_PATH"
   if [[ "$USE_UPSCALE" -eq 1 ]]; then
     UP_AVI="${CUR_VID%.*}_x2.avi"
-    run_relayvsr_upscale "$CUR_VID" "$UP_AVI" "$FPS_VAL" 16 "$SEED_VAL" 1
+    run_relayvsr_upscale "$CUR_VID" "$UP_AVI" "$FPS_VAL" 17 "$SEED_VAL" 1
     CUR_VID="$UP_AVI"
   fi
   if [[ "$USE_SMOOTH" -eq 1 ]]; then
@@ -647,7 +745,7 @@ fi
 CUR_VID="$OUT_PATH"
 if [[ "$USE_UPSCALE" -eq 1 ]]; then
   UP_AVI="${CUR_VID%.*}_x2.avi"
-  run_relayvsr_upscale "$CUR_VID" "$UP_AVI" "$FPS_VAL" 16 "$SEED_VAL" 0
+  run_relayvsr_upscale "$CUR_VID" "$UP_AVI" "$FPS_VAL" 17 "$SEED_VAL" 0
   CUR_VID="$UP_AVI"
 fi
 if [[ "$USE_SMOOTH" -eq 1 ]]; then
@@ -656,4 +754,7 @@ if [[ "$USE_SMOOTH" -eq 1 ]]; then
 elif [[ "$USE_MP4" -eq 1 && "${CUR_VID,,}" != *.mp4 ]]; then
   MP4_OUT="${CUR_VID%.*}.mp4"
   run_ffmpeg_post "$CUR_VID" "$MP4_OUT" 0 0 0
+fi
+if [[ "$CLEAN_GEN_AVI" -eq 1 ]]; then
+  rm -f "$OUT_PATH" "$CUR_VID"
 fi

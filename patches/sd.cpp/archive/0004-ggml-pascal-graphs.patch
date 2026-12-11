@@ -1,0 +1,36 @@
+diff --git a/src/ggml-cuda/ggml-cuda.cu b/src/ggml-cuda/ggml-cuda.cu
+index 1f482654..3dc48ef1 100644
+--- a/src/ggml-cuda/ggml-cuda.cu
++++ b/src/ggml-cuda/ggml-cuda.cu
+@@ -99,6 +99,13 @@
+ 
+ static_assert(sizeof(half) == sizeof(ggml_fp16_t), "wrong fp16 size");
+ 
++// CUDA graphs historically require Volta+. Pascal sm_61 can capture the same
++// plans, so opt in with GGML_CUDA_PASCAL_GRAPHS=1 to A/B it.
++static int ggml_cuda_min_graph_cc() {
++    static const int cc = std::getenv("GGML_CUDA_PASCAL_GRAPHS") ? GGML_CUDA_CC_DP4A : GGML_CUDA_CC_VOLTA;
++    return cc;
++}
++
+ #define GGML_LOG_WARN_ONCE(str) \
+     { static std::once_flag warn_flag; std::call_once(warn_flag, []() { GGML_LOG_WARN(str); }); }
+ 
+@@ -5873,7 +5880,7 @@ static bool ggml_cuda_graph_set_enabled(ggml_backend_cuda_context * cuda_ctx, co
+     ggml_cuda_graph * graph = cuda_ctx->cuda_graph(graph_key);
+ 
+     if (graph->instances.empty()) {
+-        if (ggml_cuda_info().devices[cuda_ctx->device].cc < GGML_CUDA_CC_VOLTA) {
++        if (ggml_cuda_info().devices[cuda_ctx->device].cc < ggml_cuda_min_graph_cc()) {
+             if (!graph->disable_due_to_gpu_arch && ggml_cuda_graph_debug_enabled()) {
+                 GGML_LOG_DEBUG("%s: disabling CUDA graphs due to GPU architecture\n", __func__);
+             }
+@@ -5998,7 +6005,7 @@ static ggml_status ggml_cuda_ext_graph_compute(void * opaque, ggml_cgraph * grap
+     auto * ctx = state.ctx;
+     ggml_cuda_set_device(ctx->device);
+     if (!state.checked) {
+-        state.compatible = ggml_cuda_info().devices[ctx->device].cc >= GGML_CUDA_CC_VOLTA &&
++        state.compatible = ggml_cuda_info().devices[ctx->device].cc >= ggml_cuda_min_graph_cc() &&
+             ggml_cuda_graph_check_compability(graph);
+         state.checked = true;
+     }
