@@ -4,12 +4,24 @@
 #   SM61_MODE=minimal  (default, :18891)
 #   SM61_MODE=consensus (opt-in, :18892)
 #   SM61_LOOP_GUARD=1  (patched minimal mode, opt-in)
+#   SM61_PRESET=router16k|router32k|long64k|long128k
 set -euo pipefail
 
 HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 # shellcheck disable=SC1091
 if [[ -f "$HERE/.env" ]]; then source "$HERE/.env"; fi
 source "$HERE/env.example"
+
+# Explicit preset wins over .env/env.example for context/port/loop-guard.
+if [[ -n "${SM61_PRESET:-}" ]]; then
+  PRESET_FILE="$HERE/presets/${SM61_PRESET}.env"
+  if [[ ! -f "$PRESET_FILE" ]]; then
+    echo "unknown SM61_PRESET=$SM61_PRESET; available: router16k router32k long64k long128k" >&2
+    exit 2
+  fi
+  # shellcheck disable=SC1090
+  source "$PRESET_FILE"
+fi
 
 PIN="dab1208b3d517b212a08603a6dc5857da0615461"
 MODE="${SM61_MODE:-minimal}"
