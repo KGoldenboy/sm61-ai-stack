@@ -90,6 +90,13 @@ slower, unstable, or not reproducible; it is not a guess.
 |---|---|---|
 | `GGML_CUDA_FORCE_MMQ=ON` for TTI | `build-mmq` not completed (~600 CUDA objects on 4 cores) | **not a negative benchmark**; no evidence for TTI, default stays `OFF`. PolyStrata MMQ is a different result (`+1.9×` prefill) and is adopted there. |
 
+## Extensa — Stage 3 C++ audit (2026-12-11)
+
+| Candidate | Finding | Decision |
+|---|---|---|
+| `sm61_sam_bypass` (DFlash2 bypass on SAM hit) | Current `extensa` branch `sm61-opt-v2` (`6e01452`) **already** does this: `sam_query_longest_suffix()` sets `ngram_hit`, and the `if (!ngram_hit) drafter_->draft(...)` gate skips DFlash2 for match lengths >= 6/8. `EXTENSA_TREE_SPEC` keeps SAM as Branch B for 4-5 gram. The proposed base `extensa-ec6aa0a` (`ec6aa0a`) has **no SAM at all**. | **Not implemented — redundant.** No C++ header committed. |
+| `sm61_adaptive_think` (soft warn/wrap + `first_forced_at` Radix guard) | Extensa has `wait_think_end` only for grammar/tool-choice; it has no soft 60/85 % landing or forced-token Radix guard. Integration needs Qwen4 tokenizer IDs, decode-loop calls, and a real A/B. | **Deferred.** Standalone header was not committed without engine integration. |
+
 ## OCR
 
 | Tweak | Measured | Why rejected |

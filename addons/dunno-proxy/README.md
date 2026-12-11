@@ -187,7 +187,7 @@ two symmetric runs; no raw prompts or generated text are stored.
 
 | Arm | `code_refactor` decode | `fresh_prose` decode | Draft accept | Peak VRAM |
 |---|---:|---:|---:|---:|
-| `dflash` (default, 731 MiB drafter) | **72.29 tok/s** | **37.16 tok/s** | 0.979 | 7,253 MiB |
+| `dflash` (default, 731 MiB file) | **72.29 tok/s** | **37.16 tok/s** | 0.979 | 7,253 MiB |
 | `ngram-mod` (no drafter) | **85.69 tok/s** | 35.98 tok/s | 0.749 | 5,045 MiB |
 | `nodraft` (floor) | 35.42 tok/s | 36.19 tok/s | - | 5,045 MiB |
 | `ngram-mod`, 32K probe | **86.67 tok/s** | - | 0.749 | **5,397 MiB** |
@@ -198,13 +198,28 @@ Reading:
   no-draft floor, with **0 MiB** of drafter.
 - It is **-3.2 %** on fresh prose. That is small but not a free win, so
   `ornith` keeps DFlash as the default; `ornith-32k` is now an opt-in profile.
-- The 32K probe stays at **5,397 MiB**, so dropping the 731 MiB drafter does
-  unlock 32K on the 8 GB card. This is the main actionable result.
+- The 32K probe stays at **5,397 MiB**. Dropping the drafter frees **2,208 MiB**
+  of measured VRAM at 16K (`7,253 -> 5,045 MiB`), not just the 731 MiB file
+  (the rest is its KV/scratch), which is what unlocks 32K on the 8 GB card.
 - SHA-256 of the emitted text matched across `dflash`, `ngram` and `nodraft`
   for `code_refactor` (`0e1f10c6bb72`), and `ngram`/`nodraft` matched for
   `fresh_prose` (`9c75695a0398`). `dflash` differed on prose
   (`efcb0d5c2003`), which is expected from floating-point reordering in the
   batched verify path.
+
+### Stage 2A long-context probe
+
+Same `ornith` + `ngram-mod`, no drafter, `code_refactor`, one run per context:
+
+| Context | Decode | TTFT | Peak VRAM |
+|---:|---:|---:|---:|
+| 64K | **86.8 tok/s** | 2.666 s | **6,101 MiB** |
+| 128K | **86.8 tok/s** | 2.665 s | **7,509 MiB** (~683 MiB margin) |
+
+Both fit in 8 GiB. Profiles `ornith-64k` and `ornith-128k` are now in
+`run_llama.sh` and the `llama-swap` template. The 128K profile is opt-in and
+should be treated as the tighter one under a desktop compositor. Re-run the
+probe with `bench/probe_ornith_longctx.sh`.
 
 ### Stage 2B — Qwen4 Strata smoke
 
@@ -216,6 +231,17 @@ Reading:
 | Compaction turns | prompt **2,255 -> 2,276** tokens, `compacted=true` both |
 | KV reuse | `cached_tokens=2,251`; wall **5.48 s -> 1.48 s** |
 | Smoke | all checks pass (profile assertion accepts `qwen4_moe`) |
+
+### Stage 2C — Extensa smoke
+
+`SM61_MODEL_PROFILE=qwen4_moe` in front of Extensa `:8084` (model
+`qwen4-35b-a3b`, backend 32K for the smoke), proxy 4K/2200:
+
+| Check | Result |
+|---|---|
+| Compaction turns | prompt **2,255 -> 2,276** tokens, `compacted=true` both |
+| KV reuse | `cached_tokens=2,255`; wall **12.33 s -> 2.05 s** |
+| Smoke | all checks pass |
 
 ## Verification
 
