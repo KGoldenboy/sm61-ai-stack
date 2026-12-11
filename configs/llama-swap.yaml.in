@@ -47,6 +47,12 @@ models:
     cmd: ${guard} ${stack}/scripts/run_llama.sh aion --port ${PORT}
   ornith:
     cmd: ${guard} ${stack}/scripts/run_llama.sh ornith --port ${PORT}
+  ornith-32k:
+    cmd: ${guard} ${stack}/scripts/run_llama.sh ornith-32k --port ${PORT}
+  ornith-64k:
+    cmd: ${guard} ${stack}/scripts/run_llama.sh ornith-64k --port ${PORT}
+  ornith-128k:
+    cmd: ${guard} ${stack}/scripts/run_llama.sh ornith-128k --port ${PORT}
   ornith-vl:
     cmd: ${guard} ${stack}/scripts/run_llama.sh ornith-vl --port ${PORT}
   twil:
