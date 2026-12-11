@@ -17,10 +17,16 @@ patches. It does **not** redistribute model weights.
 | parakeet.cpp | see upstream | https://github.com/mudler/parakeet.cpp |
 | audio.cpp | see upstream | https://github.com/0xShug0/audio.cpp |
 | llama-swap | MIT | https://github.com/mostlygeek/llama-swap |
+| DUNNO Engine (proxy) | Apache-2.0 | https://github.com/lotar/dunno-engine |
 
 The files in `patches/` are derivative works of those projects and remain
 under their respective licenses. They are provided as plain diffs, without
 author metadata.
+
+The optional `addons/dunno-proxy/` scripts clone the upstream DUNNO Engine at a
+pinned commit. No upstream source is redistributed. The local sidecar patches
+(tools canonicalization, optional minimal-mode loop guard) are derivative works
+of DUNNO Engine under Apache-2.0.
 
 ## Models
 
