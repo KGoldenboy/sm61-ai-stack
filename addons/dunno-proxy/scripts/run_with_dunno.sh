@@ -36,6 +36,17 @@ done
   echo "missing required option; use --help" >&2; exit 2;
 }
 (( $# > 0 )) || { echo "missing -- <backend_cmd...>" >&2; exit 2; }
+has_backend_port=0
+for arg in "$@"; do
+  if [[ "$arg" == *"__BACKEND_PORT__"* ]]; then
+    has_backend_port=1
+    break
+  fi
+done
+if (( ! has_backend_port )); then
+  echo "[dunno-wrap] backend command must contain __BACKEND_PORT__" >&2
+  exit 2
+fi
 case "$MODEL_PROFILE" in
   generic|qwen4_moe|inkling2) ;;
   *) echo "invalid --model-profile: $MODEL_PROFILE" >&2; exit 2 ;;
@@ -109,6 +120,7 @@ cleanup() {
 }
 trap cleanup EXIT INT TERM
 
+set +m  # keep the background child out of its own group so setsid never forks
 if command -v setsid >/dev/null 2>&1; then
   setsid "${BACKEND_CMD[@]}" >&2 &
 else

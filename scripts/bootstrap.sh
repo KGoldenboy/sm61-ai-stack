@@ -43,25 +43,18 @@ if [[ -z "${CUDA_HOME:-}" ]]; then
 fi
 [[ -n "${CUDA_HOME:-}" ]] || { echo "CUDA_HOME not found; install CUDA 12.8 or set CUDA_HOME" >&2; exit 1; }
 
-build_llama_qwen4_lite() {
-  local llama_dir="$APPS_ROOT/llama-qwen4"
-  local patch="$STACK_DIR/patches/llama-qwen4/0001-spark-dspark-aion.patch"
-  local base
-  base="$(cat "$STACK_DIR/patches/llama-qwen4/BASE_COMMIT.txt")"
+build_llama_stock_lite() {
+  local llama_dir="$APPS_ROOT/llama.cpp-stock"
+  local commit="f5b4584c7f76af92728f642124a0043436cafbc3"
   if [[ ! -d "$llama_dir/.git" ]]; then
     run git clone https://github.com/ggml-org/llama.cpp "$llama_dir"
   fi
   run git -C "$llama_dir" fetch --tags --all
-  run git -C "$llama_dir" checkout "$base"
-  if run git -C "$llama_dir" apply --check "$patch"; then
-    run git -C "$llama_dir" apply "$patch"
-  else
-    echo "[bootstrap] patch already applied or skipped: $(basename "$patch")" >&2
-  fi
+  run git -C "$llama_dir" checkout "$commit"
   run "${CMAKE:-cmake}" -S "$llama_dir" -B "$llama_dir/build" \
     -DCMAKE_BUILD_TYPE=Release -DBUILD_SHARED_LIBS=ON \
-    -DGGML_CUDA=ON -DGGML_CCACHE=ON -DCMAKE_CUDA_ARCHITECTURES=61 \
-    -DLLAMA_CURL=OFF
+    -DGGML_CUDA=ON -DGGML_CUDA_FA=ON -DGGML_CCACHE=ON \
+    -DCMAKE_CUDA_ARCHITECTURES=61 -DLLAMA_CURL=OFF
   run "${CMAKE:-cmake}" --build "$llama_dir/build" --target llama-server -j "$(nproc)"
 }
 
@@ -80,7 +73,7 @@ if (( LITE )); then
   if (( ! SKIP_BUILD )); then
     export PATH="$CUDA_HOME/bin:$PATH"
     export CUDACXX="${CUDACXX:-$CUDA_HOME/bin/nvcc}"
-    build_llama_qwen4_lite
+    build_llama_stock_lite
   fi
   ensure_llama_swap_lite
   DUNNO_ARGS=()
@@ -90,6 +83,7 @@ if (( LITE )); then
   if (( ! SKIP_MODELS )); then
     run "$STACK_DIR/scripts/download-models.sh"
   fi
+  run "$STACK_DIR/scripts/verify.sh" --lite
   echo "[bootstrap] lite done. Start with:"
   echo "  ./sm61 pull --only llama/ornith   # downloads the ornith-64k base model"
   echo "  ./sm61 serve"

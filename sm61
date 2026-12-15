@@ -14,7 +14,7 @@ sm61 - local AI stack CLI
 Usage:
   sm61 help | -h | --help
   sm61 setup [--lite] [--dry-run]      Delegate to scripts/bootstrap.sh
-  sm61 doctor                         probe.sh + verify.sh + DUNNO clone check
+  sm61 doctor [--lite]                probe.sh + verify.sh + DUNNO clone check
   sm61 pull [args...]                 Download models (no args -> --list)
   sm61 serve [--port PORT] [--host HOST]
   sm61 status [--port PORT]           Router state + loaded models + GPU
@@ -74,10 +74,18 @@ case "$cmd" in
     exec "$STACK_DIR/scripts/bootstrap.sh" "$@"
     ;;
   doctor)
+    DOCTOR_ARGS=()
+    while [[ $# -gt 0 ]]; do
+      case "$1" in
+        --lite) DOCTOR_ARGS+=(--lite); shift ;;
+        -h|--help) usage; exit 0 ;;
+        *) die "unknown option: $1" ;;
+      esac
+    done
     probe_rc=0
     "$STACK_DIR/scripts/probe.sh" || probe_rc=$?
     verify_rc=0
-    "$STACK_DIR/scripts/verify.sh" || verify_rc=$?
+    "$STACK_DIR/scripts/verify.sh" "${DOCTOR_ARGS[@]}" || verify_rc=$?
     vendor="$STACK_DIR/addons/dunno-proxy/vendor/dunno-engine"
     pin="$(sed -n 's/^PIN="\([0-9a-f]*\)"/\1/p' "$STACK_DIR/addons/dunno-proxy/run.sh" | head -n 1)"
     if [[ ! -d "$vendor/.git" ]]; then
@@ -193,10 +201,13 @@ def send(messages):
         print(f"sm61 chat: {e}", file=sys.stderr)
         raise SystemExit(1)
     msg = (body.get("choices") or [{}])[0].get("message") or {}
-    return msg.get("content") or msg.get("reasoning_content") or ""
+    content = msg.get("content") or ""
+    reasoning = msg.get("reasoning_content") or ""
+    return content, reasoning
 
 if args:
-    print(send([{"role": "user", "content": " ".join(args)}]))
+    content, reasoning = send([{"role": "user", "content": " ".join(args)}])
+    print(content or reasoning)
 else:
     history = []
     while True:
@@ -209,9 +220,10 @@ else:
         if line in ("/exit", "/quit"):
             break
         history.append({"role": "user", "content": line})
-        reply = send(history)
-        print(reply)
-        history.append({"role": "assistant", "content": reply})
+        content, reasoning = send(history)
+        print(content or reasoning)
+        if content:
+            history.append({"role": "assistant", "content": content})
 PY
     ;;
   unload)
