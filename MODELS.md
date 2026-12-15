@@ -19,12 +19,13 @@ Legend:
 | Profile | Local file | Source | Status |
 |---|---|---|---|
 | `spark` | `Spark-X2.6-4B-abliterated-Q4_K_M.gguf` | [FrostWolfAI/Spark-X2.6-4B-abliterated-GGUF](https://huggingface.co/FrostWolfAI/Spark-X2.6-4B-abliterated-GGUF) | verify |
-| `spark` drafter | `Spark-X2.6-4B-DSpark.gguf` | [XHToken/Spark-X2.6-4B-DSpark-GGUF](https://huggingface.co/XHToken/Spark-X2.6-4B-DSpark-GGUF) | verify |
+| `spark` drafter | `dspark-lite32K-Paretrix-Balanced.gguf` | [Soulfate24/Spark-X2.6-4B-DSpark-Paretrix-GGUF](https://huggingface.co/Soulfate24/Spark-X2.6-4B-DSpark-Paretrix-GGUF) | direct |
 | `minicpm5` | `MiniCPM5-2B-heretic-abliterated-Q6_K.gguf` | [mradermacher/MiniCPM5-2B-heretic-abliterated-GGUF](https://huggingface.co/mradermacher/MiniCPM5-2B-heretic-abliterated-GGUF) | verify |
 | `minicpm5` drafter | `MiniCPM5-2B-DSpark-Q8_0.gguf` | [aj9o9/MiniCPM5-2B-DSpark-GGUF](https://huggingface.co/aj9o9/MiniCPM5-2B-DSpark-GGUF) | verify |
+| `minico-m2` | `Minico-M2-1.7B-Q8_0.gguf` | [Mincofficial/Minico-M2-1.7B-GGUF](https://huggingface.co/Mincofficial/Minico-M2-1.7B-GGUF) | direct |
 | `lfm25` | `lfm25-8b-abliterated-Q4_K_M.gguf` | [DuoNeural/LFM2.5-8B-A1B-Abliterated-GGUF](https://huggingface.co/DuoNeural/LFM2.5-8B-A1B-Abliterated-GGUF) | verify |
 | `nemotron-bolt` | `Nemotron-3.5-Bolt-E4B-Heretic-UD-Q4_K_XL.gguf` | [grumd0/Nemotron-3.5-Bolt-E4B-Heretic-GGUF](https://huggingface.co/grumd0/Nemotron-3.5-Bolt-E4B-Heretic-GGUF) | verify |
-| `nemotron-bolt` drafter | `Nemotron-3.5-Bolt-E4B-DFlash-Q8_0.gguf` | [nvidia/NVIDIA-Nemotron-3.5-Bolt-E4B-4GB-DFlash](https://huggingface.co/nvidia/NVIDIA-Nemotron-3.5-Bolt-E4B-4GB-DFlash) → Q8_0 | derived |
+| `nemotron-bolt` drafter | `Nemotron-3.5-Bolt-E4B-MTP-Q8_0.gguf` | [nerun/Nemotron-3.5-Bolt-E4B-MTP-Drafter-GGUF](https://huggingface.co/nerun/Nemotron-3.5-Bolt-E4B-MTP-Drafter-GGUF) | direct |
 | `ministral3` | `Ministral-3-8B-Uncensored.i1-Q4_K_M.gguf` | [mradermacher/Ministral-3-8B-Uncensored-i1-GGUF](https://huggingface.co/mradermacher/Ministral-3-8B-Uncensored-i1-GGUF) | verify |
 | `aion` | `Aion-1.0-Instruct-2.3B-Uncensored-AD-Q6_K.gguf` | [AtomicChat/Aion-1.0-Instruct-2.3B-Uncensored-GGUF](https://huggingface.co/AtomicChat/Aion-1.0-Instruct-2.3B-Uncensored-GGUF) | verify |
 | `ornith` / `ornith-vl` | `Ornith-1.5-9B-uncensored.i1-IQ4_XS.gguf` | [mradermacher/Ornith-1.5-9B-uncensored-GGUF](https://huggingface.co/mradermacher/Ornith-1.5-9B-uncensored-GGUF) | verify |
@@ -65,6 +66,7 @@ python -m kindi convert <model.gguf> --out ~/.kindi/packs/<id>
 | Poly profile | `$QWEN4_ROOT/obliteratus/poly-expert-profile.bin` | warm start; rewritten by the PolyStrata run | derived |
 | MTP | `$QWEN4_ROOT/mtp-rt-q4/` | `terminal/tools/mtp_qwen4_rt.py` (2026-12-07 MTP optional) | derived |
 | DFlash2 | `$QWEN4_ROOT/dflash2-qwen4/` | `terminal/tools/dflash2_pack.py` | derived |
+| IsValorum 3-bit trunk | `$QWEN4_ROOT/isvalorum/isvalorum-trunk.gguf` | [IsValorum/Qwen4-35B-A3B-VAL-APEX-MiniPlus-V3-Abliterated-GGUF](https://huggingface.co/IsValorum/Qwen4-35B-A3B-VAL-APEX-MiniPlus-V3-Abliterated-GGUF) → `scripts/download-isvalorum-qwen4.sh` | derived |
 
 The old `dmognie/Qwen4-35B-A3B-OBLITERATED-GGUF` release is no longer the production source; the local `obliteratus/` directory name is kept for path stability. The exact old trunk is not re-downloadable, so a backup lives on the LUKS disk at `$LUKS_MOUNT/backups/models/obliteratus-2026-12-10`.
 

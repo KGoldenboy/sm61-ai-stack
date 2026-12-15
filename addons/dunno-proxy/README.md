@@ -285,7 +285,7 @@ must not start a model during a normal stack check.
 ## Upstream pin and license
 
 - Source: `https://github.com/lotar/dunno-engine`
-- Pin: `dab1208b3d517b212a08603a6dc5857da0615461`
+- Pin: `2f7bcb8de6b3625740947993c08d28fb73c8cdc4` (`v1.0.2` + upstream PRs `#7`/`#9`)
 - Sidecar patches: `scripts/prepare_sidecar.py` (tools canonicalization
   always; minimal loop guard with `--loop-guard`)
 - License: Apache-2.0 (see the upstream `LICENSE`; the root `NOTICE` has the

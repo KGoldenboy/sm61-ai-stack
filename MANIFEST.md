@@ -1,6 +1,6 @@
 # MANIFEST — Stack IA locale
 
-**Date :** 10 décembre 2026  
+**Date :** 14 décembre 2026  
 **Machine :** Intel i7-6700K, 31 GiB RAM, NVIDIA GTX 1080 8 Go (`sm_61`), NVMe 1,8 To + LUKS externe 3,6 To.  
 **Règle :** un seul moteur GPU lourd à la fois.
 
@@ -8,16 +8,17 @@
 
 | Composant | Version | Commit / tag | Chemin |
 |---|---|---|---|
+| `llama-server` (`sm_61`) | upstream `master` | `f5b4584` (`#31234` + `#34122`); `llama-qwen4` `bce709a` fallback for `aion` | `$HOME/apps/llama.cpp-stock` |
 | Strata Qwen4 | 0.1.77 (upstream v0.2.29) | tag `v0.2.29`, `3f72fa2`; no patch | `$HOME/apps/strata-qwen4` |
-| PolyStrata | upstream `main` | `3649b66fa` + `-DSTRATA_POLY_MMQ=ON`; native `--ple-gguf` (PR #496) | `$HOME/apps/polystrata` |
-| Extensa | upstream `main` ≥ `f69677e` | sm_61 dp4a backend upstream; old fork tag `sm61-dp4a-v1` (`4fd5ecf`) historical | `$HOME/apps/extensa` |
+| PolyStrata | upstream `main` (`3649b66fa`, prod) + `poly.14` (`f145c0a`, tested) | `-DSTRATA_POLY_MMQ=ON`; native `--ple-gguf` (PR #496) | `$HOME/apps/polystrata` / `$HOME/apps/polystrata-poly14` |
+| Extensa | upstream `main` ≥ `f69677e` (`sm61-opt-v2`) + `v0.7.0` (`92f6e3e`, tested) | sm_61 dp4a backend upstream; `v0.7.0` requires `--kv-mode int8` on `sm_61` at `>=32K` | `$HOME/apps/extensa` / `$HOME/apps/extensa-v0.7.0` |
 | Kindi | **optional / unverified** | local engine removed 2026-12-09 to free NVMe; patches/config kept | — |
 | KoboldCpp | 1.125.1 | binaire | `$HOME/apps/koboldcpp` |
 | stable-diffusion.cpp | `f036d77` + 4 sm_61 patches | `sd.cpp-sm61` (TTI); stock `f036d77` (TTV) | `$HOME/apps/TTI/sd.cpp-sm61` |
 | parakeet.cpp | `2eac2e7` + W3/Wave-2 patches | 4 patches in `patches/parakeet/` | `$HOME/apps/ASR/parakeet.cpp` |
 | audio.cpp | `d96163e` (local) | Wave-2 patch in `patches/audio.cpp/` | `$HOME/apps/TTS/newModels/tts/audio.cpp` |
 | OCR | no upstream pin | PaddleOCR-VL 1.8 Q8_0 + `800k4320`, llama.cpp `bce709a` + `fattn-d72-sm61`, `build-fa72` | `$HOME/apps/OCR` |
-| DUNNO proxy (add-on) | upstream `main` | pin `dab1208` (Apache-2.0), vendorisé localement, non redistribué | `addons/dunno-proxy/` |
+| DUNNO proxy (add-on) | upstream `main` (`v1.0.2` + PRs `#7`/`#9`) | pin `2f7bcb8` (Apache-2.0), vendorisé localement, non redistribué | `addons/dunno-proxy/` |
 
 ## Qwen4 — artefacts (`benthecarman/Qwen4-35B-A3B-uncensored-GGUF` → trunk40)
 
@@ -70,7 +71,7 @@
 | 8000 | Router `llama-swap` (OpenAI) |
 | 8080 | Strata Qwen4 32K |
 | 8081 | PolyStrata Qwen4 128K |
-| 8082 | `llama-server` `sm_61` (`run_llama.sh`, 17 profils ; `llama-qwen4` `feat/spark-dspark-aion` `bce709a`) |
+| 8082 | `llama-server` `sm_61` (`run_llama.sh`, 18 profils ; `llama.cpp` `f5b4584`, `aion` fallback `llama-qwen4` `bce709a`) |
 | 8084 | Extensa Qwen4 128K |
 | 8093 | Kindi (optionnel) |
 | 8095 | Reverb TTS `audiocpp_server` |

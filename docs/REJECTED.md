@@ -34,7 +34,10 @@ slower, unstable, or not reproducible; it is not a guess.
 | `ministral3` n-gram | 0 % over 3 modes | no repetition to exploit |
 | `twil` KV `q4_0` | NIAH 0/4 | loops on 5.6K raw NIAH; `q8_0` is 4/4 at same speed |
 | `llama-export-lora` `twil-hermes` | 16 GB F16 for 280 tensors | `output is forced to f16`; unusable on 8 GB without a separate quantize |
-| `spark` without draft | 43.7 NIAH / 47.9 code | slower than n-max 3 + p-min 0.75 (39.0 NIAH / 65.6 code) |
+| `spark` without draft | 43.7 NIAH / 47.9 code (48.16 / 51.42 on `f5b4584`) | slower than `dspark-lite32K` n-max 3 + p-min 0.75 (103.8 code / 58.5 prose) |
+| `lfm25` abliterated + `DSpark` (`Q8_0`/`Q4_K_M`) | OOM @ 131K (`-6`); 64K `89.9–107.1` prose vs `119.7` nodraft | 1.5B-active MoE already bandwidth-bound at ~118–120 tok/s; abliteration lowers prose draft acceptance (`26–43 %` at `p-min 0`) and draft KV overflows 8 GB at 131K |
+| `minicpm5` `d2t32k-Q8_0` (`oneiron-dev`) | 140.7 code / 60.0 prose (vs 200.7 / 65.3 orig) | 32K vocab trim hurts acceptance (`58.1 %` vs `95.7 %`); `d2t98k-Q4_0` (`203.5 / 63.3`) matches orig without regression |
+| `IsValorum` 3-bit `nodraft` short chat (`poly.14`) | 32.5 chat (vs 40.0–42.4 `IQ4_XS+MTP`) | cold short-chat decode is slower than `IQ4_XS+MTP`; `+MTP` reaches `49.0 tok/s` in 15K agent sessions (4,352 VRAM experts), kept optional |
 
 ## Extensa
 
@@ -46,6 +49,7 @@ slower, unstable, or not reproducible; it is not a guess.
 | non-resident prefetch at B≥256 | reverted | no gain, extra PCIe |
 | THP pin | no effect | kept off |
 | uncensored NVFP4 variant | acceptance 69 → 47–64 % | drafter is base-model trained |
+| `v0.7.0` auto `--kv-mode int4` at `>=32K` (`sm_61`) | 391.3 PP / 31.32 decode @ 32K vs **456.0 / 48.91** with `--kv-mode int8` | `int4` KV hurts Pascal throughput; pass `--kv-mode int8` explicitly on `sm_61` |
 
 ## ASR — parakeet.cpp / audio.cpp
 

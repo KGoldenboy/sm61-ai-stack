@@ -35,6 +35,8 @@ models:
     cmd: ${guard} ${stack}/scripts/run_llama.sh spark --port ${PORT}
   minicpm5:
     cmd: ${guard} ${stack}/scripts/run_llama.sh minicpm5 --port ${PORT}
+  minico-m2:
+    cmd: ${guard} ${stack}/scripts/run_llama.sh minico-m2 --port ${PORT}
   lfm25:
     cmd: ${guard} ${stack}/scripts/run_llama.sh lfm25 --port ${PORT}
   aurum:

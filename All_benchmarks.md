@@ -1,6 +1,6 @@
 # All benchmarks — current models
 
-Last updated: **2026-12-11**  
+Last updated: **2026-12-14**  
 Hardware: **GTX 1080 8 GB (sm_61)**, i7-6700K 4C/4T, 31 GiB DDR4-2666, NVMe,
 **PCIe Gen3 x16** (post-fix; idle Gen1 = ASPM).  
 Method: [`docs/BENCH_METHOD.md`](docs/BENCH_METHOD.md). Rejected tweaks:
@@ -18,11 +18,12 @@ Method: [`docs/BENCH_METHOD.md`](docs/BENCH_METHOD.md). Rejected tweaks:
 
 | Profile | Model / quant | Context | Decode | VRAM | Notes |
 |---|---|---:|---:|---:|---|
-| `spark` | Spark-X2.6-4B abliterated `Q4_K_M` + DSpark | 64K | **39.0 NIAH / 65.6 code** | 6,265 MiB | n-max 3 + p-min 0.75, accept ~50 % |
-| `minicpm5` | MiniCPM5-2B heretic `Q6_K` + DSpark `Q8_0` | 32K | **115.9 tok/s** | 3,803 MiB | Ultra-low latency |
-| `lfm25` | LFM2.5-8B-A1B MoE `Q4_K_M` | 128K | **118.3 tok/s** | 6,269 MiB | EN/FR, fully VRAM-resident |
+| `spark` | Spark-X2.6-4B abliterated `Q4_K_M` + DSpark-lite32K | 64K | **103.8 code / 58.5 prose** | 4,939 MiB | `dspark-lite32K` (209 MiB) n-max 3 + p-min 0.75; −1,114 MiB vs 1.2 GB DSpark |
+| `minicpm5` | MiniCPM5-2B heretic `Q6_K` + DSpark `Q8_0` | 32K | **200.7 code / 65.3 prose** (115.9 warm) | 3,819 MiB | `DS2-d2t98k-Q4_0`: 203.5 code / 63.3 prose (1.77 s load vs 3.78 s) |
+| `minico-m2` | Minico-M2-1.7B `Q8_0` | 32K | **84.0–86.0 tok/s** | 2,193 MiB | 2,996 tok/s PP, `<think>` levels |
+| `lfm25` | LFM2.5-8B-A1B MoE `Q4_K_M` | 128K | **118.3–119.7 tok/s** | 6,059 MiB | EN/FR, fully VRAM-resident (−218 MiB on `llama.cpp` `f5b4584`) |
 | `aurum` | Aurum-2B `Q8_0` | 64K | **98 tok/s** | 2.2 GiB | KV q8_0 |
-| `nemotron-bolt` | Nemotron-3.5-Bolt-E4B Heretic `UD-Q4_K_XL` + DFlash `Q8_0` | 32K | **60.9 tok/s** | 5,521 MiB | Accept 55.0 %; Q8 drafter saves 334 MiB |
+| `nemotron-bolt` | Nemotron-3.5-Bolt-E4B Heretic `UD-Q4_K_XL` + MTP `Q8_0` | 32K | **110.5 code / 55.6–56.9 prose** | 4,109–4,111 MiB | `nerun` MTP `Q8_0` (94 MiB), n-max 4 (n-max 3: 97.2 code / 56.9 prose); −1,430 MiB vs DFlash |
 | `ministral3` | Ministral-3-8B Uncensored `i1-Q4_K_M` | 16K | **29.2 tok/s** | 6,081 MiB | Dense 8B, bandwidth-bound; n-gram rejected |
 | `aion` | Aion-1.0-Instruct-2.3B Uncensored `AD-Q6_K` | 32K | **70.0 tok/s** | 3,217 MiB | Zero-think EN/FR |
 | `ornith` | Ornith-1.5-9B uncensored `i1-IQ4_XS` + DFlash `Q4_K_M` | 16K | **55.4–69.7 tok/s** | 7,607 MiB | Coding/agents |
@@ -40,6 +41,14 @@ Run: `./scripts/run_llama.sh <profile>` · full list: `./scripts/run_llama.sh li
 > (27.9→45.0 edit, 55.6 warm). `ministral3` n-gram rejected (0 %, 3 modes).
 > `twil-hermes` LoRA merge abandoned: `llama-export-lora` forces F16 (16 GB for
 > 280 tensors) — unusable on 8 GB without a separate quantize.
+>
+> **llama.cpp HEAD (`f5b4584`, `#31234` + `#34122`) + drafter sweep (2026-12-14):**
+> - **Engine A/B (`b12974` vs `f5b4584`):** `minicpm5` nodraft +2.4 % decode (`65.16 → 66.72` code, `71.29 → 72.71` prose; 8.1K PP `1,071 → 996`). `lfm25` 128K saves **218 MiB VRAM** (`6,277 → 6,059 MiB`; decode `115.6 → 110.0`).
+> - **`nemotron-bolt` (`32K`):** `nerun` MTP `Q8_0` (94 MiB) beats DFlash `Q8_0` (399 MiB) and `ngram-mod` — code **110.54** (`n-max 4`, 100 % acc) / **97.16** (`n-max 3`, 98.4 % acc) vs DFlash **87.62** vs `ngram` **103.93** vs nodraft **40.00**; prose **56.92** (`n=3`) / **55.58** (`n=4`) vs DFlash **56.40** vs nodraft **40.93**; PP **1,357** vs **811** tok/s; VRAM **4,109 vs 5,539 MiB (−1,430 MiB)**. Adopted (`n-max 4`).
+> - **`spark` (`64K`, `reasoning low`):** `dspark-lite32K-Paretrix-Balanced` (209 MiB, `n-max 3, p-min 0.75`) beats original DSpark (1.2 GB) — code **103.80 vs 87.69 (+18.4 %)**, prose **58.50 vs 45.68 (+28.1 %; nodraft 51.42)**, VRAM **4,939 vs 6,053 MiB (−1,114 MiB)**, load `1.55 vs 3.52 s`. Adopted. (`n-max 5, p-min 0`: `100.06 / 52.71` — worse on prose).
+> - **`minicpm5` (`32K`):** `oneiron-dev` `DS2-d2t98k-Q4_0` (`203.47` code / `63.26` prose, `3,813 MiB`, load `1.77 s`) ties original DSpark `Q8_0` (`200.73` code / `65.28` prose, `3,819 MiB`, load `3.78 s`); `DS-d2t32k-Q8_0` regressed (`140.69` code / `60.02` prose); `ngram-mod` hits `175.15 / 68.51` (`2,699 MiB`). Default kept unchanged (note: `DS2-d2t98k-Q4_0` halves cold-load time `3.78 → 1.77 s` when swapping frequently behind `llama-swap :8000`).
+> - **`ornith-64k` (`64K`, `ngram-mod` A/B/B/A):** `f5b4584` beats `b12974` on decode (**76.10 vs 75.12** code, +1.3 %; **37.09 vs 36.26** prose, +2.3 %; exact same `sha256`), saves **216 MiB VRAM** (**5,885 vs 6,101 MiB**), with 696.8 vs 717.2 tok/s PP (−2.8 %).
+> - **`lfm25` (`abliterated Q4_K_M`):** `LFM2.5-8B-A1B-DSpark-Q8_0` OOMs at `131K` (`-6`, 512 MiB compute buffer) and regresses prose at `64K` (`89.86` at `n=9` / `103.94` at `n=5` / `107.13` at `p-min 0.70` vs `119.66` nodraft); `128K` + `DSpark Q4_K_M` + `-ctkd/v q4_0` drops to `104.35 / 99.08` (`7,191 MiB`). Kept `nodraft`.
 
 ### 1.2 Kindi — port `8093` (optional, unverified since 2026-12-08)
 
@@ -117,6 +126,15 @@ parity failure is fixed; its decode numbers are recorded for reference only.
 higher decode (77–81); do not port P0–P5A without checking that prefill
 regression.
 
+**Extensa `v0.7.0` (`92f6e3e`) vs `sm61-opt-v2` A/B — 2026-12-14:**
+`EXTENSA_CPU_THREADS=4 EXTENSA_DISABLE_THP_PIN=1`, `extensa-v0.7.0/build/extensa`.
+
+| Workload | `sm61-opt-v2` PP / TG | `v0.7.0` (`--kv-mode int8`) PP / TG | `v0.7.0` auto (`KV=INT4`) | Notes (`v0.7.0`) |
+|---|---:|---:|---:|---|
+| 418 tok (`RadixArk` DFlash2) | **322.6 / 54.94** | 256.1 / 39.24 | 264.0 / 47.82 | Non-deterministic `<think>` divergence on `v0.7.0` shifts rounds (45–94 vs 40) & acceptance (56.6–89.4 %); `EXTENSA_SPEC_COST_MODEL=0 EXTENSA_SAM_SKIP_DRAFT=0`: **334.8 / 55.59** (56 r, 75.8 %); `EXTENSA_DF2_NVFP4_ALL=0`: **263.2 / 50.46** (44 r, 86.5 %); `dense` load `1.39` vs `5.21 s`; **3,456** vs 3,420 slots |
+| 16K (`Inco` DFlash2) | 470.7 / 32.22 | **473.2 / 39.71 (+23.2 %)** | — | `draft 3.87` vs `4.44 ms`, `verify 89.4` vs `109.8 ms`, **3,457** slots |
+| 32K (`Inco` DFlash2) | 455.0 / 41.98 | **456.0 / 48.91 (+16.5 %)** | 391.3 / 31.32 | `auto` selects `KV=INT4` at `>=32K` on `<=10 GiB` — **pass `--kv-mode int8` on `sm_61`**. `extensa-test`: 44 pass, fails at `test_qwen4_kernels.cpp:3567` (`phase14a_qsa_nvfp4`, opt-in Blackwell path OFF by default). |
+
 ### 1.3c PolyStrata poly.13 — sphere/wht, MTP sidecar, DMTP — 2026-12-11
 
 Engine `v0.2.20-poly.13` (`7c055a7`), `strata_bench.py --runs 1`, GTX 1080,
@@ -137,6 +155,19 @@ Engine `v0.2.20-poly.13` (`7c055a7`), `strata_bench.py --runs 1`, GTX 1080,
 `sphere/wht_int4` beats `quest/int8` by ~5 % chat and saves ~87 MiB GPU /
 ~1.3 GiB pinned KV at 32K. DMTP's 530 MiB drafter costs too many expert slots on
 8 GB and is slower than MTP. See `docs/REJECTED.md` for the rejection.
+
+### 1.3d PolyStrata `main` (`poly.14` + `#737`, `f145c0a`) & IsValorum 3-bit — 2026-12-14
+
+Measured with `strata_bench.py --runs 1` (`sphere/wht_int4`, `ram-experts-mib -1`).
+
+| Config / Engine | Short chat | 4K PP | 16K PP | Agent decode | VRAM / Experts | Notes |
+|---|---:|---:|---:|---:|---|---|
+| `benthecarman` `IQ4_XS` `mtp32k` (`poly.13`) | **42.4** | **617.8** | **621.6** | **47.6** | 7,917 MiB / 2,630→2,698 | 27.1 s load (start 37 °C) |
+| `benthecarman` `IQ4_XS` `mtp32k` (`poly.14`) | 40.2 | 596.5 | 583.4 | 46.5 | **7,533 MiB** / 2,469 | **17.5 s load (−35 %)**, **−384 MiB VRAM** (start 73 °C) |
+| `benthecarman` `IQ4_XS` `mtp128k` (`poly.13`) | **41.7** | **601.4** | **591.5** | **44.6** | 7,917 MiB / 2,619→2,687 | — |
+| `benthecarman` `IQ4_XS` `mtp128k` (`poly.14`) | 40.0 | 595.6 | 578.4 | 41.6 | **7,533 MiB** / 2,458 | Fixes `#727` + `#737` (start 77 °C) |
+| `IsValorum` 3-bit `128K` `--no-draft` (`poly.14`) | 32.5 | **619.1** | **620.2** | 38.5 | 7,917 MiB / **4,475→4,569** | 8.9 GiB pinned RAM |
+| `IsValorum` 3-bit `128K` + MTP (`poly.14`) | 33.3 | 606.4 | 616.1 | **49.0** (37.8–52.3) | 7,917 MiB / **4,234→4,352** | **+4.4..+7.4 tok/s agent** vs `IQ4_XS` (9.6 GiB RAM); lower cold chat decode |
 
 ### 1.4 OCR — PaddleOCR-VL 1.8 / PP-OCRv6
 

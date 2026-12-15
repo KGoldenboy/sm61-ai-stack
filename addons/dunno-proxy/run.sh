@@ -23,7 +23,7 @@ if [[ -n "${SM61_PRESET:-}" ]]; then
   source "$PRESET_FILE"
 fi
 
-PIN="dab1208b3d517b212a08603a6dc5857da0615461"
+PIN="2f7bcb8de6b3625740947993c08d28fb73c8cdc4"
 MODE="${SM61_MODE:-minimal}"
 DRY_RUN=0
 for arg in "$@"; do

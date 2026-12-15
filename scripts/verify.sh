@@ -16,6 +16,7 @@ if [[ ! -x "$STRATA_DIR/build-q4lite/strata" && -x "$APPS_ROOT/strata-qwen4-0177
 POLYSTRATA_DIR="${POLYSTRATA_DIR:-$APPS_ROOT/polystrata}"
 echo "[verify] binaries"
 for bin in \
+  "$APPS_ROOT/llama.cpp-stock/build/bin/llama-server" \
   "$APPS_ROOT/llama-qwen4/build/bin/llama-server" \
   "$STRATA_DIR/build-q4lite/strata" \
   "$POLYSTRATA_DIR/build-sm61-mmq/strata-poly" \
