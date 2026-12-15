@@ -57,6 +57,40 @@ models:
     cmd: ${guard} ${stack}/scripts/run_llama.sh ornith-128k --port ${PORT}
   ornith-vl:
     cmd: ${guard} ${stack}/scripts/run_llama.sh ornith-vl --port ${PORT}
+  # ---- DUNNO wrapped agent profiles (per-model compaction) ----------------
+  ornith-32k-dunno:
+    cmd: >-
+      ${guard} ${stack}/addons/dunno-proxy/scripts/run_with_dunno.sh
+      --proxy-port ${PORT}
+      --ctx 32768 --compact-limit 26000
+      --model-profile generic --model-name ornith-32k-dunno --loop-guard 1
+      -- ${stack}/scripts/run_llama.sh ornith-32k --port __BACKEND_PORT__
+    checkEndpoint: /health
+  ornith-64k-dunno:
+    cmd: >-
+      ${guard} ${stack}/addons/dunno-proxy/scripts/run_with_dunno.sh
+      --proxy-port ${PORT}
+      --ctx 65536 --compact-limit 54000
+      --model-profile generic --model-name ornith-64k-dunno --loop-guard 1
+      -- ${stack}/scripts/run_llama.sh ornith-64k --port __BACKEND_PORT__
+    checkEndpoint: /health
+  strata-dunno:
+    cmd: >-
+      ${guard} ${stack}/addons/dunno-proxy/scripts/run_with_dunno.sh
+      --proxy-port ${PORT}
+      --ctx 32768 --compact-limit 26000
+      --model-profile qwen4_moe --model-name strata-dunno --loop-guard 1
+      -- ${stack}/scripts/run_qwen4.sh strata-obliteratus --port __BACKEND_PORT__
+    checkEndpoint: /health
+  extensa-dunno:
+    cmd: >-
+      ${guard} ${stack}/addons/dunno-proxy/scripts/run_with_dunno.sh
+      --proxy-port ${PORT}
+      --ctx 131072 --compact-limit 108000
+      --model-profile qwen4_moe --model-name extensa-dunno --loop-guard 1
+      -- ${apps}/extensa/run_extensa.sh --port __BACKEND_PORT__
+    checkEndpoint: /health
+    ttl: 0
   twil:
     cmd: ${guard} ${stack}/scripts/run_llama.sh twil --port ${PORT}
   twil-hermes:

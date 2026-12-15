@@ -67,6 +67,40 @@ python3 smoke.py
 
 Then use `http://127.0.0.1:18891/v1` as the OpenAI base URL.
 
+## Integrated mode under `llama-swap` (recommended)
+
+`scripts/run_with_dunno.sh` wraps one backend plus the DUNNO proxy as a single
+`llama-swap` model process. It waits for the backend `/health` (or `/v1/models`)
+to return HTTP 200 before starting the proxy, so the router only sees the model
+as ready once the weights are loaded, and it cleans up both process groups on
+`SIGTERM` to avoid orphan VRAM. It sets `SM61_IGNORE_DOTENV=1` so a local
+`.env` cannot override the per-model context/window passed by the router.
+
+The rendered `configs/llama-swap.yaml` exposes four ready-to-use profiles on
+the single `:8000` router (real `GET /v1/models` and `/ui` from `llama-swap`):
+
+| Model ID | Backend | Context / compact | Profile |
+|---|---|---|---|
+| `ornith-32k-dunno` | `ornith-32k` | 32768 / 26000 | `generic` |
+| `ornith-64k-dunno` | `ornith-64k` | 65536 / 54000 | `generic` |
+| `strata-dunno` | Strata 32K | 32768 / 26000 | `qwen4_moe` |
+| `extensa-dunno` | Extensa 128K | 131072 / 108000 | `qwen4_moe` |
+
+All four enable `SM61_LOOP_GUARD=1`. Start them with `./sm61 serve`, check
+`./sm61 models`, or call `./sm61 chat ornith-64k-dunno "..."`. Keep the direct
+entries without `-dunno` for raw benchmarks and for the Anthropic
+`/v1/messages` endpoint.
+
+Manual invocation example:
+
+```bash
+SM61_IGNORE_DOTENV=1 ./addons/dunno-proxy/run.sh --dry-run
+./addons/dunno-proxy/scripts/run_with_dunno.sh \
+  --proxy-port 18895 --ctx 65536 --compact-limit 54000 \
+  --model-profile generic --model-name ornith-64k-dunno --loop-guard 1 \
+  -- ./scripts/run_llama.sh ornith-64k --port __BACKEND_PORT__
+```
+
 ## Modes
 
 | Mode | Port | What it does |
@@ -120,6 +154,7 @@ Copy `env.example` to `.env` and edit only what you need:
 | `SM61_COMPACT_LIMIT` | `12000` | compaction trigger; leave ~4K for generation |
 | `SM61_BACKEND_MODEL` | empty | empty forwards the client `model`; set only for a fixed backend |
 | `SM61_EFFORT_OVERRIDE` | `strip` | prevents `reasoning_effort` injection on llama-server |
+| `SM61_IGNORE_DOTENV` | `0` | set to `1` to ignore `.env` and use only `env.example` + caller env (used under `llama-swap`) |
 
 ## Stage 1.5: one proxy in front of `llama-swap`
 
@@ -172,8 +207,8 @@ PROXY_URL=http://127.0.0.1:18893 MODEL_NAME=Qwen4-35B-A3B-uncensored-IQ4_XS pyth
 
 ## What this add-on does not do
 
-- It does not modify `scripts/run_llama.sh`, `configs/llama-swap.yaml.in`, or
-  any engine source.
+- It does not modify `scripts/run_llama.sh` or any engine source; it only adds
+  opt-in `*-dunno` profiles to the `llama-swap` template.
 - It does not make the three C++ headers from the original DUNNO analysis.
   `suffix_lookup` is unnecessary for `llama-server` because native
   `--spec-type ngram-mod` already exists; `nvme_kv_io` and

@@ -56,6 +56,23 @@ Start with `./scripts/run_llama.sh ornith --port 18080 --ctx 16384`, then see
 the add-on README. The SSE loop guard is a patched minimal-mode option, not
 the upstream default.
 
+## Quick start (1-command CLI)
+
+```bash
+./sm61 setup --lite      # build llama-server (sm_61) + llama-swap + DUNNO, render configs
+./sm61 pull --only llama/ornith   # download the Ornith model files
+./sm61 doctor            # probe.sh + verify.sh + DUNNO clone check
+./sm61 serve             # single router on http://127.0.0.1:8000 (Web UI: /ui)
+```
+
+`./sm61 models`, `./sm61 status` and `./sm61 unload` inspect or free the router.
+The agent profiles `ornith-32k-dunno`, `ornith-64k-dunno`, `strata-dunno` and
+`extensa-dunno` run under the same `:8000` router with per-model compaction
+windows and loop guard enabled. Direct entries (e.g. `ornith-64k`, `qwen4`,
+`extensa`) stay unchanged for raw benchmarks and Anthropic `/v1/messages`.
+`./sm61 pull` delegates to `scripts/download-models.sh`; the single-model
+filter is `--only <role-prefix>` (for example `--only llama/ornith`).
+
 ## Quick start
 
 ```bash
@@ -106,6 +123,7 @@ BUILD.md                       pinned commits, CUDA/toolchain, build flags
 SYSTEM.md                      hardware, headless, swap, GPU rules
 configs/                       templates; rendered by scripts/render-configs.sh
 scripts/                       bootstrap, build, download, run, verify, router
+sm61                           single CLI facade (setup, doctor, pull, serve, models, chat)
 patches/                       local patches for upstream engines
   historical/                  obsolete Strata/PolyStrata patches (rollback only)
 bench/                         harness + sanitized metrics JSONL

@@ -9,7 +9,9 @@ set -euo pipefail
 
 HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 # shellcheck disable=SC1091
-if [[ -f "$HERE/.env" ]]; then source "$HERE/.env"; fi
+if [[ "${SM61_IGNORE_DOTENV:-0}" != "1" && -f "$HERE/.env" ]]; then
+  source "$HERE/.env"
+fi
 source "$HERE/env.example"
 
 # Explicit preset wins over .env/env.example for context/port/loop-guard.

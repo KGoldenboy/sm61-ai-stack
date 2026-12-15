@@ -1,0 +1,227 @@
+#!/usr/bin/env bash
+# sm61 - single entry point for the sm61-ai-stack.
+set -euo pipefail
+
+STACK_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+HOST="${SM61_ROUTER_HOST:-127.0.0.1}"
+PORT="${SM61_ROUTER_PORT:-8000}"
+BASE_URL="http://${HOST}:${PORT}"
+
+usage() {
+  cat <<'EOF'
+sm61 - local AI stack CLI
+
+Usage:
+  sm61 help | -h | --help
+  sm61 setup [--lite] [--dry-run]      Delegate to scripts/bootstrap.sh
+  sm61 doctor                         probe.sh + verify.sh + DUNNO clone check
+  sm61 pull [args...]                 Download models (no args -> --list)
+  sm61 serve [--port PORT] [--host HOST]
+  sm61 status [--port PORT]           Router state + loaded models + GPU
+  sm61 models [--port PORT]           List models (live router or template)
+  sm61 chat <model> [prompt...]       One-shot chat or simple stdin REPL
+  sm61 unload [--port PORT]           Unload running models (free VRAM)
+
+Environment: SM61_ROUTER_HOST (default 127.0.0.1), SM61_ROUTER_PORT (default 8000)
+EOF
+}
+
+die() { echo "sm61: $*" >&2; exit 1; }
+
+port_in_use() {
+  python3 - "$1" "$2" <<'PY'
+import socket, sys
+host, port = sys.argv[1], int(sys.argv[2])
+s = socket.socket()
+try:
+    s.bind((host, port))
+except OSError:
+    sys.exit(0)
+finally:
+    s.close()
+sys.exit(1)
+PY
+}
+
+render_if_stale() {
+  local cfg="$STACK_DIR/configs/llama-swap.yaml"
+  local tpl="$STACK_DIR/configs/llama-swap.yaml.in"
+  if [[ ! -f "$cfg" || "$tpl" -nt "$cfg" ]]; then
+    "$STACK_DIR/scripts/render-configs.sh"
+  fi
+}
+
+parse_port() {
+  while [[ $# -gt 0 ]]; do
+    case "$1" in
+      --port) PORT="${2:?--port requires a value}"; shift 2 ;;
+      --port=*) PORT="${1#*=}"; shift ;;
+      -h|--help) usage; exit 0 ;;
+      *) die "unknown option: $1" ;;
+    esac
+  done
+  BASE_URL="http://${HOST}:${PORT}"
+}
+
+cmd="${1:-help}"
+[[ $# -gt 0 ]] && shift
+
+case "$cmd" in
+  help|-h|--help)
+    usage
+    ;;
+  setup)
+    exec "$STACK_DIR/scripts/bootstrap.sh" "$@"
+    ;;
+  doctor)
+    probe_rc=0
+    "$STACK_DIR/scripts/probe.sh" || probe_rc=$?
+    verify_rc=0
+    "$STACK_DIR/scripts/verify.sh" || verify_rc=$?
+    vendor="$STACK_DIR/addons/dunno-proxy/vendor/dunno-engine"
+    pin="$(sed -n 's/^PIN="\([0-9a-f]*\)"/\1/p' "$STACK_DIR/addons/dunno-proxy/run.sh" | head -n 1)"
+    if [[ ! -d "$vendor/.git" ]]; then
+      echo "WARN DUNNO clone missing: $vendor (run addons/dunno-proxy/bootstrap.sh)"
+    else
+      actual="$(git -C "$vendor" rev-parse HEAD 2>/dev/null || true)"
+      if [[ -n "$pin" && "$actual" == "$pin" ]]; then
+        echo "OK   DUNNO clone pinned at $actual"
+      else
+        echo "WARN DUNNO clone pin mismatch: expected ${pin:-?}, got ${actual:-<none>}"
+      fi
+    fi
+    [[ "$probe_rc" == 0 && "$verify_rc" == 0 ]] || exit 1
+    ;;
+  pull)
+    if (( $# == 0 )); then
+      exec "$STACK_DIR/scripts/download-models.sh" --list
+    fi
+    exec "$STACK_DIR/scripts/download-models.sh" "$@"
+    ;;
+  serve)
+    while [[ $# -gt 0 ]]; do
+      case "$1" in
+        --port) PORT="${2:?--port requires a value}"; shift 2 ;;
+        --port=*) PORT="${1#*=}"; shift ;;
+        --host) HOST="${2:?--host requires a value}"; shift 2 ;;
+        --host=*) HOST="${1#*=}"; shift ;;
+        -h|--help) usage; exit 0 ;;
+        *) die "unknown option: $1" ;;
+      esac
+    done
+    BASE_URL="http://${HOST}:${PORT}"
+    render_if_stale
+    if port_in_use "$HOST" "$PORT"; then
+      die "port ${HOST}:${PORT} is already in use"
+    fi
+    echo "OpenAI:    ${BASE_URL}/v1"
+    echo "Anthropic: ${BASE_URL}/v1/messages"
+    echo "Web UI:    ${BASE_URL}/ui"
+    ROUTER_LISTEN="${HOST}:${PORT}" exec "$STACK_DIR/scripts/run-router.sh"
+    ;;
+  status)
+    parse_port "$@"
+    echo "== sm61 status =="
+    running="$(curl -fsS --max-time 2 "${BASE_URL}/running" 2>/dev/null || true)"
+    if [[ -n "$running" ]]; then
+      echo "Router : UP (${BASE_URL})"
+      python3 - "$running" <<'PY'
+import json, sys
+d = json.loads(sys.argv[1])
+r = d.get("running", []) if isinstance(d, dict) else d
+ids = [x if isinstance(x, str) else (x.get("id") or x.get("model") or "?") for x in r]
+print("Loaded : " + (", ".join(ids) if ids else "none"))
+PY
+    else
+      echo "Router : DOWN (${BASE_URL})"
+      echo "Loaded : none"
+    fi
+    if command -v nvidia-smi >/dev/null 2>&1; then
+      line="$(nvidia-smi --query-gpu=memory.used,memory.total,temperature.gpu,power.draw,power.limit,pcie.link.gen.current,pcie.link.width.current --format=csv,noheader,nounits | head -n 1)"
+      IFS=',' read -r used total temp pdraw plimit gen width <<< "$line"
+      echo "GPU    : ${used// /}/${total// /} MiB | ${temp// /} C | ${pdraw// /}/${plimit// /} W | PCIe Gen${gen// /} x${width// /}"
+    fi
+    ;;
+  models)
+    parse_port "$@"
+    if curl -fsS --max-time 2 "${BASE_URL}/v1/models" >/dev/null 2>&1; then
+      curl -fsS --max-time 5 "${BASE_URL}/v1/models" | python3 -c '
+import json, sys
+for m in json.load(sys.stdin).get("data", []):
+    mid = m.get("id", "?")
+    st = (m.get("status") or {}).get("value", "?")
+    print(f"{mid:<24} {st}")
+'
+    else
+      echo "Router DOWN (${BASE_URL}); declared models:"
+      python3 - "$STACK_DIR/configs/llama-swap.yaml.in" <<'PY'
+import re, sys
+in_models = False
+for line in open(sys.argv[1]):
+    if re.match(r"^models:\s*$", line):
+        in_models = True
+        continue
+    if in_models and re.match(r"^\S", line):
+        break
+    if in_models:
+        m = re.match(r"^  ([A-Za-z0-9._-]+):\s*$", line)
+        if m:
+            print(m.group(1))
+PY
+    fi
+    ;;
+  chat)
+    [[ $# -ge 1 ]] || die "usage: sm61 chat <model> [prompt...]"
+    model="$1"
+    shift
+    python3 - "$BASE_URL" "$model" "$@" <<'PY'
+import json, sys, urllib.error, urllib.request
+base, model, args = sys.argv[1], sys.argv[2], sys.argv[3:]
+url = base + "/v1/chat/completions"
+
+def send(messages):
+    payload = json.dumps({"model": model, "messages": messages, "stream": False}).encode()
+    req = urllib.request.Request(url, data=payload, method="POST",
+                                 headers={"Content-Type": "application/json"})
+    try:
+        with urllib.request.urlopen(req, timeout=600) as r:
+            body = json.load(r)
+    except urllib.error.HTTPError as e:
+        print(e.read().decode("utf-8", "replace"), file=sys.stderr)
+        raise SystemExit(1)
+    except Exception as e:
+        print(f"sm61 chat: {e}", file=sys.stderr)
+        raise SystemExit(1)
+    msg = (body.get("choices") or [{}])[0].get("message") or {}
+    return msg.get("content") or msg.get("reasoning_content") or ""
+
+if args:
+    print(send([{"role": "user", "content": " ".join(args)}]))
+else:
+    history = []
+    while True:
+        try:
+            line = input("> ").strip()
+        except EOFError:
+            break
+        if not line:
+            continue
+        if line in ("/exit", "/quit"):
+            break
+        history.append({"role": "user", "content": line})
+        reply = send(history)
+        print(reply)
+        history.append({"role": "assistant", "content": reply})
+PY
+    ;;
+  unload)
+    parse_port "$@"
+    curl -fsS --max-time 15 -X POST "${BASE_URL}/api/models/unload" \
+      -H 'Content-Type: application/json' -d '{}'
+    echo
+    ;;
+  *)
+    usage >&2
+    exit 2
+    ;;
+esac
