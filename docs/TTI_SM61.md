@@ -72,3 +72,22 @@ and measured neutral.
   not a TTI flag.
 - `base`/`turbo` symlinks were repaired to the Qwen-Image files in
   `models-nvme/`; verify them before publishing numbers.
+
+## 2026-12-15 updates (`spectrum` cache & `sd.cpp-sm61-head`)
+
+- **`--cache-mode spectrum` (512² A/B/B/A, ≤50 °C, fan 75 %, seed 42):**
+  - `turbo` (8 steps): `14.86 s` → **`12.12 s`** (**−18.5 %**, `SSIM 0.9637`);
+    1024² control `65.86 → 47.99 s` (`SSIM 0.9520`). Enabled by default in
+    `run-tti.sh` (`--no-cache` opts out; `edit` stays uncached).
+  - `klein` (12 steps): `easycache` `12.14 s` → **`spectrum` `10.52 s`**
+    (**−13.4 %**, −38 % vs `17.07 s` uncached; `SSIM 0.9714` vs easycache,
+    `0.9502` vs uncached); 1024² control `42.99 → 41.73 s` (`SSIM 0.9855`).
+    Replaces `easycache` in `run-tti.sh`.
+- **`sd.cpp-sm61-head` (`bb5af6a` + `sm_61` patches in `patches/sd.cpp/head-bb5af6a/`):**
+  - Neutral vs `sd.cpp-sm61` (`f036d77`) on `klein2` (`6.63` vs `6.43 s`,
+    PSNR `inf`) and `z-nsfw` (`16.98` vs `16.86 s`, PSNR `inf`): `sd.cpp-sm61`
+    stays the general default.
+  - Adopted for **`ideogram`**: unifies `ideogram` onto the `sm_61` build with
+    Winograd Conv2D (`vae_decode` `2.73 → 1.19 s`, 512² `24.22 → 22.56 s` raw)
+    and `--linear-type dit=i8` (**`18.58 s`** at 512², **−23.3 %**; 1024²
+    control `111.85 → 85.86 s`, **−23.2 %**, `SSIM 0.9738`, `6,083 MiB` peak).

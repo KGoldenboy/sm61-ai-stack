@@ -7,11 +7,12 @@
 #   ./run_vid.sh i2v -i image.png "prompt..." [options sd-cli...]
 #   ./run_vid.sh vace-fast "prompt..." [options sd-cli...]        # Wan2.1 SelfForcing VACE 1.3B 49f (4 steps + taew2_1)
 #   ./run_vid.sh wan13b-i2v -i img.png "prompt..." [options...]   # Wan2.1-Fun-1.3B-InP (I2V & Start+End --end-img)
+#   ./run_vid.sh wan13b-i2v-fast -i img.png "prompt..." [opt...] # Wan2.1-Fun-1.3B-InP + SelfForcing LoRA (4 steps, taew2_1)
 #   ./run_vid.sh upscale -i video.mp4 [-o out.mp4] [--smooth]     # RelayVSR x2 temporellement cohérent (DGL)
 #   ./run_vid.sh profiles                                         # liste les profils configurés
 #   ./run_vid.sh --dry-run [profil] "prompt..."
 #
-# Profils : fast (défaut), fast-tae, fast-tae-hd, hd, i2v, vace, vace-fast, wan13b-i2v
+# Profils : fast (défaut), fast-tae, fast-tae-hd, hd, i2v, vace, vace-fast, wan13b-i2v, wan13b-i2v-fast
 set -euo pipefail
 
 # FA2 sm61 (INT8 dp4a) is opt-in; the TTV visual checks are clean, TTI keeps the stock kernel.
@@ -55,6 +56,7 @@ TAE_MODEL="$MODELS_DIR/vae/taew2_2.safetensors"
 VACE_MODEL="$MODELS_DIR/diffusion/wan2.1-v3-vace-1.3b-q8_0.gguf"
 VACE_FAST_MODEL="$MODELS_DIR/diffusion/Wan2.1_T2V_1.3B_SelfForcing_DMD_VACE-Q6_K.gguf"
 WAN13B_I2V_MODEL="$MODELS_DIR/diffusion/wan2.1-fun-inpaint-1.3b-q8_0.gguf"
+WAN13B_SF_LORA="wan21/Wan2.1_T2V_1.3B_SelfForcing_DMD-FP16-LoRA-Rank32"
 CLIP_VISION_H="$MODELS_DIR/clip_vision/clip_vision_h.safetensors"
 WAN21_VAE="$MODELS_DIR/vae/wan_2.1_vae.safetensors"
 WAN21_TAE="$MODELS_DIR/vae/taew2_1.safetensors"
@@ -71,6 +73,7 @@ Profils vidéo disponibles (+ NSFW-Wan-UMT5-XXL Q4_K partagé, sortie .mp4 nativ
   vace               Wan2.1-VACE-1.3B Q8_0| 640x384, 49f @ 16fps, 20 steps    | T2V / Ref2V (-i) / V2V (--control-video)
   vace-fast          SelfForcing VACE Q6_K| 640x384, 49f @ 16fps, 4 steps lcm  | Sigmas Self-Forcing + Tiny VAE taew2_1
   wan13b-i2v         Wan2.1-Fun-1.3B-InP  | 640x384, 49f @ 16fps, 20 steps    | I2V / Start+End (--end-img) + CLIP Vision
+  wan13b-i2v-fast    Wan2.1-Fun-1.3B-InP  | 640x384, 49f @ 16fps, 4 steps lcm | SelfForcing DMD LoRA + Tiny VAE taew2_1
   upscale            RelayVSR x2 (DGL)    | -i <video|dossier> [-o out.mp4]  | Super-résolution 2x, window 17
 
 Options wrapper supplémentaires :
@@ -334,7 +337,7 @@ fi
 PROFILE="fast"
 if [[ $# -gt 0 ]]; then
   case "$1" in
-    fast|fast-tae|fast-tae-hd|hd|i2v|vace|vace-fast|wan13b-i2v)
+    fast|fast-tae|fast-tae-hd|hd|i2v|vace|vace-fast|wan13b-i2v|wan13b-i2v-fast)
       PROFILE="$1"
       shift
       ;;
@@ -494,7 +497,7 @@ get_arg_val() {
   echo "$default_val"
 }
 
-if [[ ( "$PROFILE" == "i2v" || "$PROFILE" == "wan13b-i2v" ) && "$HAS_INIT_IMG" -eq 0 ]]; then
+if [[ ( "$PROFILE" == "i2v" || "$PROFILE" == "wan13b-i2v" || "$PROFILE" == "wan13b-i2v-fast" ) && "$HAS_INIT_IMG" -eq 0 ]]; then
   echo "Erreur: le profil '$PROFILE' requiert une image initiale via '-i <image>' ou '--init-img <image>'." >&2
   exit 1
 fi
@@ -505,6 +508,23 @@ fi
 if ! has_arg -p --prompt; then
   echo "Erreur: aucun prompt fourni. Utilisez '$0 [profil] \"votre prompt\"' ou '-p \"...\"'." >&2
   exit 1
+fi
+if [[ "$PROFILE" == "wan13b-i2v-fast" ]]; then
+  i=0
+  while (( i < ${#ARGS[@]} )); do
+    if [[ "${ARGS[$i]}" == "-p" || "${ARGS[$i]}" == "--prompt" ]] && (( i + 1 < ${#ARGS[@]} )); then
+      if [[ "${ARGS[$((i + 1))]}" != *"<lora:"* ]]; then
+        ARGS[$((i + 1))]="${ARGS[$((i + 1))]}, <lora:${WAN13B_SF_LORA}:1.0>"
+      fi
+      break
+    elif [[ "${ARGS[$i]}" == -p=* || "${ARGS[$i]}" == --prompt=* ]]; then
+      if [[ "${ARGS[$i]}" != *"<lora:"* ]]; then
+        ARGS[$i]="${ARGS[$i]}, <lora:${WAN13B_SF_LORA}:1.0>"
+      fi
+      break
+    fi
+    i=$((i + 1))
+  done
 fi
 
 DEFAULT_W=640
@@ -569,6 +589,20 @@ case "$PROFILE" in
     DEFAULT_CFG="6.0"
     DEFAULT_SAMPLER="euler"
     DEFAULT_FLOW_SHIFT="3.0"
+    ;;
+  wan13b-i2v-fast)
+    IS_WAN21=1
+    DIFF_MODEL="$WAN13B_I2V_MODEL"
+    VAE_MODEL="$WAN21_VAE"
+    TAE_MODEL="$WAN21_TAE"
+    CLIP_VISION="$CLIP_VISION_H"
+    has_arg --vae || USE_TAE=1
+    DEFAULT_FRAMES=49
+    DEFAULT_STEPS=4
+    DEFAULT_CFG="1.0"
+    DEFAULT_SAMPLER="lcm"
+    DEFAULT_FLOW_SHIFT="5.0"
+    DEFAULT_SIGMAS="1.0,0.9375,0.8333,0.625,0.0"
     ;;
 esac
 

@@ -1,6 +1,6 @@
 # All benchmarks — current models
 
-Last updated: **2026-12-14**  
+Last updated: **2026-12-15**
 Hardware: **GTX 1080 8 GB (sm_61)**, i7-6700K 4C/4T, 31 GiB DDR4-2666, NVMe,
 **PCIe Gen3 x16** (post-fix; idle Gen1 = ASPM).  
 Method: [`docs/BENCH_METHOD.md`](docs/BENCH_METHOD.md). Rejected tweaks:
@@ -196,6 +196,9 @@ Measured with `strata_bench.py --runs 1` (`sphere/wht_int4`, `ram-experts-mib -1
 The final chain is `build-fa72` + `fattn-d72-sm61` dp4a + `800k4320` +
 PP-OCRv6 wall. Details: [`docs/OCR.md`](docs/OCR.md).
 
+**2026-12-15 3-page check (`cgv/medium`, `devis/clean`, `photo-oblique/medium`):**
+`build-fa72` **22.3 s** (`99.6 / 99.3 / 98.5 %`, `2,823 MiB`) beats `llama.cpp-stock f5b4584` (`25.8 s`, +15.7 % slower, `2,833 MiB`) and `GLM-OCR-Q8_0` (`25.50 s`, `88.5 / 92.5 / 85.3 %`, `2,853 MiB`). Both rejected in `docs/REJECTED.md`.
+
 ### 1.5 ASR — parakeet.cpp + stt_client
 
 | Workload | Time | RT factor | WER |
@@ -255,6 +258,16 @@ ASR numbers are pre-x16/unspecified until the post-x16 run is tagged.
 | `anima --tae` | 10 | 40.14 s | |
 | `ideogram` | 12 | **122 s** spectrum / 174 s exact | 5,933 MiB |
 
+### 2026-12-15 TTI thermal A/B/B/A (`512²`, `<=50 °C`, fan 75 %, seed 42) + `1024²` control
+
+| Profile | Change | 512² A → B | 1024² control | SSIM | Decision |
+|---|---|---:|---:|---:|---|
+| `klein2` | `sd.cpp-sm61-head` (`bb5af6a`) vs `sd.cpp-sm61` | 6.43 → 6.63 s (+3.1 %) | — | 1.000 (`inf`) | Neutral (`sm61` kept) |
+| `z-nsfw` | `sd.cpp-sm61-head` vs `sd.cpp-sm61` | 16.86 → 16.98 s (+0.7 %) | — | 1.000 (`inf`) | Neutral (`sm61` kept) |
+| `turbo` | `--cache-mode spectrum` vs uncached | 14.86 → **12.12 s (−18.5 %)** | 65.86 → **47.99 s** | 0.964 / 0.952 | **Adopted** (`run-tti.sh`) |
+| `klein` (12 steps) | `--cache-mode spectrum` vs `easycache` | 12.14 → **10.52 s (−13.4 %)** | 42.99 → **41.73 s** | 0.971 / 0.985 | **Adopted** (`run-tti.sh`) |
+| `ideogram` | `sd.cpp-sm61-head` `--i8` vs `sd.cpp-ideogram46` | 24.22 → **18.58 s (−23.3 %)** (`22.56` raw) | 111.85 → **85.86 s** | 0.974 (1024²) | **Adopted** (`run-tti.sh`) |
+
 ## 3. TTV / I2V — `sd.cpp` (video)
 
 Binary: `sd.cpp-sm61/build-sm61/bin/sd-cli` (défaut depuis 2026-12-10 ; rollback `TTV_BIN_DIR=$HOME/apps/TTI/sd.cpp/build-cuda/bin`). GPU idle, fan 75 %, seed 42. Le sampling de `fast` a varié de 11 à 23 s : le run à 23 s avait un step 1 à 16,3 s/it (page faults `--mmap` après éviction du page cache par RelayVSR/VACE), pas un throttling — le VAE juste après était à 71,4 s.
@@ -269,6 +282,9 @@ Binary: `sd.cpp-sm61/build-sm61/bin/sd-cli` (défaut depuis 2026-12-10 ; rollbac
 | `vace` (probe 17f) | T2V | 17f, 640×384 | 20 | **205 s** raw / **178 s** `--i8` | sampling 197.0 s / 167.4 s | — |
 | `vace-fast` (probe 17f) | T2V | 17f, 640×384 | 4 | **30 s** | sampling 21.9 s ; `lcm` + sigmas Self-Forcing ; clip≥250 0.39 % | — |
 | `upscale` | RelayVSR x2 | 33f, 640×384 → 1280×768 | — | **27 s** sm61/w17 | 2 fenêtres, 0 PNG extrait ; avant : 57.21 s base/w16 (3 fenêtres) | — |
+| `wan13b-i2v-fast` (2026-12-15) | I2V | 25f, 640×384, 16 fps | 4 | **26.51 s** | sampling 18.70 s, SelfForcing DMD LoRA + `taew2_1`, peak `3,697 MiB`, 0.000 % clip | — |
+
+2026-12-15 `fast-tae` 25f A/B/B/A (`sd.cpp-sm61` vs `sd.cpp-sm61-head`): **10.70 s vs 10.70 s** (+0.1 %, `4,465 MiB`) — neutral, `sd.cpp-sm61` stays TTV default.
 
 Notes (2026-12-10) :
 - **VAE Wan 2.2** : `--vae-tile-size 384x384 --vae-tile-overlap 0.25` à 640×384, `448x256/0.25` à 832×480. Le VAE 33f passe de 123.1 s à 72.1 s (**1.71×**). `--conv-direct auto,vae=off` testé : **plus lent** (96.7 s vs 61.1 s à 17f) — la conv 3D directe reste active.

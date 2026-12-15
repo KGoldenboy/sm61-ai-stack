@@ -1,6 +1,6 @@
 # MANIFEST — Stack IA locale
 
-**Date :** 14 décembre 2026  
+**Date :** 15 décembre 2026
 **Machine :** Intel i7-6700K, 31 GiB RAM, NVIDIA GTX 1080 8 Go (`sm_61`), NVMe 1,8 To + LUKS externe 3,6 To.  
 **Règle :** un seul moteur GPU lourd à la fois.
 
@@ -14,7 +14,7 @@
 | Extensa | upstream `main` ≥ `f69677e` (`sm61-opt-v2`) + `v0.7.0` (`92f6e3e`, tested) | sm_61 dp4a backend upstream; `v0.7.0` requires `--kv-mode int8` on `sm_61` at `>=32K` | `$HOME/apps/extensa` / `$HOME/apps/extensa-v0.7.0` |
 | Kindi | **optional / unverified** | local engine removed 2026-12-09 to free NVMe; patches/config kept | — |
 | KoboldCpp | 1.125.1 | binaire | `$HOME/apps/koboldcpp` |
-| stable-diffusion.cpp | `f036d77` + 4 sm_61 patches | `sd.cpp-sm61` (TTI); stock `f036d77` (TTV) | `$HOME/apps/TTI/sd.cpp-sm61` |
+| stable-diffusion.cpp | `f036d77` + 4 sm_61 patches ; `bb5af6a` + `sm_61` (`ideogram`) | `sd.cpp-sm61` (TTI/TTV) ; `sd.cpp-sm61-head` (`ideogram` + `--i8`) ; stock `f036d77` | `$HOME/apps/TTI/sd.cpp-sm61` / `sd.cpp-sm61-head` |
 | parakeet.cpp | `2eac2e7` + W3/Wave-2 patches | 4 patches in `patches/parakeet/` | `$HOME/apps/ASR/parakeet.cpp` |
 | audio.cpp | `d96163e` (local) | Wave-2 patch in `patches/audio.cpp/` | `$HOME/apps/TTS/newModels/tts/audio.cpp` |
 | OCR | no upstream pin | PaddleOCR-VL 1.8 Q8_0 + `800k4320`, llama.cpp `bce709a` + `fattn-d72-sm61`, `build-fa72` | `$HOME/apps/OCR` |
@@ -107,8 +107,7 @@ historiques et pré-x16. Les chiffres courants sont dans `All_benchmarks.md`.
   pour le full) : Nano 293 ms, 2B 769 ms, alignement 500 ms.
 - **Nanbeige** : profil `run_llama.sh nanbeige` (16K, `-np 1`, KV q8_0). DFlash2
   testé à 33,3 tok/s / 24 % d'acceptation, sans gain : drafter retiré.
-- **Ideogram 4.6** : profil `run_tti.sh ideogram` (build stock séparé,
-  `--cache-mode spectrum` : 1024² en **122 s**, pic 5 933 MiB). Images dans
-  `TTI/outputs/ideogram46/`. `serve ideogram` activé ; worktree i8 supprimé
-  (image pixel-identique).
+- **Ideogram 4.6** : profil `run_tti.sh ideogram` unifié sur `sd.cpp-sm61-head` (`bb5af6a` + patchs `sm_61` dans `patches/sd.cpp/head-bb5af6a/`) avec `--linear-type dit=i8` par défaut (`--cache-mode spectrum` : 512² `24,22 → 18,58 s`, 1024² `111,85 → 85,86 s`, SSIM `0,974`, pic `6 083 MiB` ; fallback sur `sd.cpp-ideogram46`).
+- **TTI / TTV (15 déc. 2026) :** `turbo` et `klein` passent à `--cache-mode spectrum` par défaut (`--no-cache` opt-out) ; `run-vid.sh` ajoute `wan13b-i2v-fast` (SelfForcing DMD LoRA 4 steps + `taew2_1`, 25f en `26,51 s`).
+- **OCR (15 déc. 2026) :** `OCR/build-fa72` (`bce709a` + `fattn-d72-sm61`) confirmé supérieur sur le mini-jeu 3 pages (`22,3 s`, rappel `99,6 / 99,3 / 98,5 %`) face à `llama.cpp-stock f5b4584` (`25,8 s`) et `GLM-OCR-Q8_0` (`25,5 s`, rappel `88,5 / 92,5 / 85,3 %`).
 - **Majorana-1** : `DROPPED_SM61` (CUDA sm_70+ requis ; Vulkan sature 8 Go).

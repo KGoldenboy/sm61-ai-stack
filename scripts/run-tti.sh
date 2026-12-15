@@ -72,14 +72,14 @@ Profils disponibles :
   z                Z-Image-Turbo Q4_K           | 6 steps tae i8, CFG 1.0, 1024x1024 | TE Qwen3-4B débridé (TAE: taef1)
   z-nsfw           Z-Image-Turbo + ZITnsfwLoRA  | 8 steps,  CFG 1.0, 1024x1024 | NSFW photoréaliste + TE débridé (TAE: taef1)
   z-ctrl           Z-Image-Turbo + ControlNet   | 8 steps,  CFG 1.0, 1024x1024 | Union 2.1 Lite (--control-image requis)
-  turbo            Qwen-Image-2.1-Turbo AD-Q4_K | 8 steps,  CFG 1.0, 1024x1024 | Texte / fidélité (+ TE débridé, TAE: taeqi2_1)
+  turbo            Qwen-Image-2.1-Turbo AD-Q4_K | 8 steps,  CFG 1.0, spectrum  | Texte / fidélité (+ TE débridé, TAE: taeqi2_1)
   edit             Qwen-Image-2.1-Turbo + Vision| 8 steps,  CFG 1.0, 1024x1024 | Édition d'image (-r img.png)
-  klein            FLUX.3 Image Klein AD-Q4_K   | 12 steps, CFG 1.0, easycache | VAE flux2_small_decoder (TAE: taef2)
+  klein            FLUX.3 Image Klein AD-Q4_K   | 12 steps, CFG 1.0, spectrum  | VAE flux2_small_decoder (TAE: taef2)
   klein2 (défaut)  FLUX.2 Klein 4B Q5_K_M       | 4 steps i8, CFG 1.0, 1024x1024 | Ultra-rapide + multi-ref (-r), TE débridé
   anima            Anima Turbo v1.2b Q8_0       | 8 steps i8, CFG 1.0, 1024x1024 | Anime / illustration / NSFW natif (TAE: taew2_1)
   sdxl-nsfw        BigASP v2.5 + DMD2 4-step    | 4 steps,  CFG 1.0, 1024x1024 | Photoréalisme NSFW ultra-rapide (TAE: taesdxl)
   base             Qwen-Image-2.1 base Q4_K_M   | 30 steps, CFG 6.0, spectrum  | Checkpoint de base historique (TAE: taeqi2_1)
-  ideogram         Ideogram 4.6 Dev Q4_K_S      | 12 steps, CFG 1.0, 1024x1024 | TTI + édition -r, spectrum, TE Qwen3-VL-8B en RAM
+  ideogram         Ideogram 4.6 Dev Q4_K_S      | 12 steps i8, CFG 1.0, spectrum | TTI + édition -r, sm61-head, TE Qwen3-VL-8B CPU
 
 Options wrapper supplémentaires :
   --tae, --fast-vae Utilise le Tiny AutoEncoder adapté au profil (remplace --vae + --vae-tiling)
@@ -695,6 +695,9 @@ case "$PROFILE" in
     USE_I8=1
     has_arg --sigmas || PROFILE_ARGS+=(--sigmas qwen-image-2.1-turbo)
     has_arg --model-args || PROFILE_ARGS+=(--model-args qwen_image_2_1_prefix_cache_type=q8_0)
+    if [[ "$NO_CACHE" -eq 0 ]] && ! has_arg --cache-mode; then
+      PROFILE_ARGS+=(--cache-mode spectrum)
+    fi
     ;;
   edit)
     DIFF_MODEL="$MODELS_DIR/diffusion/Qwen-Image-2.1-Turbo-AD-Q4_K.gguf"
@@ -710,6 +713,9 @@ case "$PROFILE" in
     USE_I8=1
     has_arg --sigmas || PROFILE_ARGS+=(--sigmas qwen-image-2.1-turbo)
     has_arg --model-args || PROFILE_ARGS+=(--model-args qwen_image_2_1_prefix_cache_type=q8_0)
+    if [[ "$NO_CACHE" -eq 0 ]] && ! has_arg --cache-mode; then
+      PROFILE_ARGS+=(--cache-mode spectrum)
+    fi
     ;;
   klein)
     DIFF_MODEL="$MODELS_DIR/diffusion/FLUX-3-Image-Klein-AD-Q4_K.gguf"
@@ -721,7 +727,7 @@ case "$PROFILE" in
     DEFAULT_SAMPLER="euler"
     USE_I8=1
     if [[ "$NO_CACHE" -eq 0 ]] && ! has_arg --cache-mode; then
-      PROFILE_ARGS+=(--cache-mode easycache)
+      PROFILE_ARGS+=(--cache-mode spectrum)
     fi
     ;;
   klein2)
@@ -766,14 +772,20 @@ case "$PROFILE" in
     fi
     ;;
   ideogram)
-    SD_CLI="$TTI_DIR/sd.cpp-ideogram46/build-cuda/bin/sd-cli"
-    SD_SERVER="$TTI_DIR/sd.cpp-ideogram46/build-cuda/bin/sd-server"
+    if [[ -x "$TTI_DIR/sd.cpp-sm61-head/build-sm61/bin/sd-cli" ]]; then
+      SD_CLI="$TTI_DIR/sd.cpp-sm61-head/build-sm61/bin/sd-cli"
+      SD_SERVER="$TTI_DIR/sd.cpp-sm61-head/build-sm61/bin/sd-server"
+    else
+      SD_CLI="$TTI_DIR/sd.cpp-ideogram46/build-cuda/bin/sd-cli"
+      SD_SERVER="$TTI_DIR/sd.cpp-ideogram46/build-cuda/bin/sd-server"
+    fi
     DIFF_MODEL="$MODELS_DIR/ideogram-4.6/gguf_out/ideogram-4.6-dev-Q4_K_S.gguf"
     LLM_MODEL="$MODELS_DIR/ideogram-4.6/text_encoders/Qwen_Qwen3-VL-8B-Instruct-Q4_K_M.gguf"
     VAE_MODEL="$MODELS_DIR/ideogram-4.6/vae/flux2-vae.safetensors"
     DEFAULT_STEPS=12
     DEFAULT_CFG="1.0"
     DEFAULT_SAMPLER="euler"
+    USE_I8=1
     if [[ "$NO_CACHE" -eq 0 ]] && ! has_arg --cache-mode; then
       PROFILE_ARGS+=(--cache-mode spectrum)
     fi

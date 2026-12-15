@@ -71,3 +71,17 @@ locally, not published.
 - The corpus is synthetic but not redistributed here.
 - The certified scorer is external; `certif_run.sh` skips scoring unless
   `OCR_SCORER` is set.
+
+## 2026-12-15 3-page verification (`f5b4584` & `GLM-OCR`)
+
+Fixed 3-page subset (`cgv-petits-caracteres/medium-p1`, `devis/clean-p1`,
+`photo-oblique/medium-p1`; discarded warmup `facture/clean-p1`):
+
+| Engine / model | Total 3p | Wall | PP / Gen tok/s | Recall (cgv / devis / photo) | Peak VRAM |
+|---|---:|---:|---:|---:|---:|
+| `build-fa72` (`bce709a` + `fattn-d72-sm61`) | **22.3 s** | 37.51 s | **915.1 / 226.3** | **99.6 / 99.3 / 98.5 %** | 2,823 MiB |
+| `llama.cpp-stock` (`f5b4584`, `MMQ=OFF`) | 25.8 s (+15.7 %) | 40.62 s | 808.7 / 206.1 | 99.7 / 99.3 / 98.5 % | 2,833 MiB |
+| `GLM-OCR-Q8_0` (`0.9B`) on `f5b4584` | 25.50 s (+14.3 %) | 34.22 s | — | 88.5 / 92.5 / 85.3 % | 2,853 MiB |
+
+Both candidates are rejected in `docs/REJECTED.md`; `build-fa72` +
+PaddleOCR-VL 1.8 remains the production OCR chain.

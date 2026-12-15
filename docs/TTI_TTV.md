@@ -24,8 +24,8 @@ Model sources and status are in [`../MODELS.md`](../MODELS.md). Deep dive:
 | `anima --i8` | Anima Turbo v1.2b `Q8_0` | 8 | 512² | **2.68 s** |
 | `z` | Z-Image-Turbo `Q4_K` | 8 | 1024² | 88.76 s |
 | `z-ctrl --tae` | + ControlNet Union 2.1 Lite | 8 | 1024² | 103.92 s |
-| `turbo` | Qwen-Image-2.1-Turbo `AD-Q4_K` | 8 | 1024² | 117.98 s |
-| `klein --tae` | FLUX.3 Klein + easycache | 16 | 1024² | 86.28 s |
+| `turbo` | Qwen-Image-2.1-Turbo `AD-Q4_K` + `spectrum` | 8 | 512² / 1024² | **12.12 s** (512²) / **47.99 s** (1024²) |
+| `klein` | FLUX.3 Klein + `spectrum` | 12 | 512² / 1024² | **10.52 s** (512²) / **41.73 s** (1024²) |
 | `anima --tae` | Anima Turbo v1.2b `Q8_0` | 10 | 1024² | 40.14 s |
 
 `--i8` sets `--linear-type dit=i8`; it is auto-enabled for most profiles. The
@@ -97,17 +97,25 @@ Key changes:
 `fast`/`fast-tae --i8` is **opt-in** for TTV (SSIM 0.66 vs raw); `vace --i8` is
 default. TTI keeps the stock FA2 kernel (8-step accumulation artifacts).
 
-## TTI — Ideogram 4.6 Dev (opt-in)
+## TTI — Ideogram 4.6 Dev (opt-in, `sd.cpp-sm61-head` + `--i8`)
 
-`run_tti.sh ideogram` uses a **separate stock build** at
-`sd.cpp-ideogram46/build-cuda` (upstream `leejet/stable-diffusion.cpp` at
-`9e2415c`), the official Ideogram 4.6 recipe, and a Qwen3-VL-8B text encoder
-on CPU.
+`run_tti.sh ideogram` defaults to `$TTI_DIR/sd.cpp-sm61-head/build-sm61`
+(`leejet/stable-diffusion.cpp` `bb5af6a` + `sm_61` Winograd/dp4a patches,
+falling back to `sd.cpp-ideogram46`), `--linear-type dit=i8`, `--cache-mode
+spectrum`, and a Qwen3-VL-8B text encoder on CPU.
 
-| Run | Time | VRAM |
-|---|---:|---:|
-| `--cache-mode spectrum` | **122 s** (12 steps, 4 cached) | **5,933 MiB** |
-| exact (no cache) | 174 s | ~6.0 GiB |
+| Run | 512² A/B/B/A | 1024² | VRAM |
+|---|---:|---:|---:|
+| `sd.cpp-sm61-head` `--i8` + `spectrum` | **18.58 s** (−23.3 %) | **85.86 s** (`SSIM 0.9738`) | **6,083 MiB** |
+| `sd.cpp-sm61-head` raw + `spectrum` | 22.56 s (−6.8 %; VAE 1.19 s) | — | 5,379 MiB (512²) |
+| `sd.cpp-ideogram46` (`9e2415c`) + `spectrum` | 24.22 s (VAE 2.73 s) | 111.85 s (122 s prev.) | 5,921 MiB |
 
-`--no-cache` disables `spectrum`; use it for critical typography/edits.
-1024² only; `serve ideogram` and `--warm` are supported.
+`--no-cache` disables `spectrum` and `TTI_DISABLE_I8=1` disables `--i8`.
+1024² default; `serve ideogram` and `--warm` are supported.
+
+## TTV — `wan13b-i2v-fast` (2026-12-15)
+
+`run_vid.sh wan13b-i2v-fast -i img.png "prompt"` runs Wan2.1-Fun-1.3B-InP with
+the local `Wan2.1_T2V_1.3B_SelfForcing_DMD-FP16-LoRA-Rank32` LoRA (4 steps `lcm`,
+Self-Forcing sigmas, `taew2_1`): 25 frames at `640×384` in **26.51 s**
+(sampling `18.70 s`, peak `3,697 MiB` VRAM, `0.000 %` clipping `>=250`).

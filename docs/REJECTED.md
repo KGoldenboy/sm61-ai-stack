@@ -87,6 +87,7 @@ slower, unstable, or not reproducible; it is not a guess.
 | `sage_attention_sm61.cu` draft | 1.66× slower than ggml fattn-tile | experimental; not an optimization PR |
 | Pascal CUDA graphs | 4.58 vs 4.54/4.58 s | no measurable win; opt-in |
 | 1024² wall time as A/B | 57–90 s for the same run | thermal noise; use 512² |
+| `sd.cpp-sm61-head` (`bb5af6a`) as general TTI/TTV default | `klein2` 512² `6.63` vs `6.43 s` (+3.1 %); `z-nsfw` `16.98` vs `16.86 s` (+0.7 %); `fast-tae` 25f `10.70` vs `10.70 s` (+0.1 %) | neutral vs `sd.cpp-sm61` (`f036d77`) on models that fit in VRAM; kept dedicated to `ideogram` where it unifies `sm_61` Winograd + `--i8` |
 
 ### Deferred / not built
 
@@ -111,3 +112,5 @@ slower, unstable, or not reproducible; it is not a guess.
 | KV `q8_0` for damaged pages | recall 76 → 49 % | keep f16 |
 | `-np 6` / >3 parallel | no gain | 3 slots is the plateau |
 | LightOn raw on the text wall | 0 % in 4.1 s | empty output; PP-OCRv6 bands are the fallback |
+| `llama.cpp-stock` (`f5b4584`, no `fattn-d72-sm61`, `MMQ=OFF`) on PaddleOCR-VL 1.8 | 25.8 s vs **22.3 s** (+15.7 % slower) on 3-page bench (`cgv/medium`, `devis/clean`, `photo-oblique/medium`); 808.7 vs 915.1 tok/s PP, 206.1 vs 226.3 tok/s gen | lacks `fattn-d72-sm61` INT8 dp4a ViT attention and `MMQ=ON`; `build-fa72` stays faster at identical recall |
+| `ggml-org/GLM-OCR-GGUF` (`0.9B Q8_0` + `mmproj Q8_0`) on `f5b4584` | 25.50 s vs **22.3 s** (+14.3 % slower); recall **88.5 / 92.5 / 85.3 %** vs **99.6 / 99.3 / 98.5 %** | −7 to −13 pts recall loss on dense/oblique French docs, flattens HTML/Markdown tables, misreads (`Ragrége`) |
