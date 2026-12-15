@@ -2,6 +2,7 @@
 """Production W8A8 sm_61 Reverb-TTS engine (ctypes libreverb_sm61.so + Stream-1 cuDNN Higgs)."""
 import ctypes
 import hashlib
+import os
 import re
 import sys
 import unicodedata
@@ -267,12 +268,34 @@ class ReverbSM61Engine:
             blob = FAST_CACHE / "weights.bin"
             if blob.stat().st_size != manifest["blob_bytes"]:
                 raise RuntimeError(f"weights.bin size {blob.stat().st_size} != manifest {manifest['blob_bytes']}")
-            mm = np.memmap(blob, dtype=np.uint8, mode="r")
+            buf = bytearray(manifest["blob_bytes"])
+            with blob.open("rb") as f:
+                nread = f.readinto(buf)
+            if nread != manifest["blob_bytes"]:
+                raise RuntimeError(f"short read {nread} != {manifest['blob_bytes']}")
+            mv = memoryview(buf)
+            _dtype_map = {
+                "int8": torch.int8,
+                "uint8": torch.uint8,
+                "int16": torch.int16,
+                "int32": torch.int32,
+                "int64": torch.int64,
+                "float16": torch.float16,
+                "float32": torch.float32,
+            }
+            # Batch-upload all generator/embedding tensors in one HtoD DMA transfer,
+            # preserving individual alignments at 16-byte boundaries.
             tensors = {}
+            cpu_views = []
             for t in manifest["tensors"]:
-                arr = np.frombuffer(mm[t["offset"]:t["offset"] + t["bytes"]].tobytes(),
-                                    dtype=getattr(np, t["dtype"])).reshape(t["shape"])
-                tensors[t["name"]] = torch.from_numpy(arr.copy()).to("cuda")
+                tdt = _dtype_map[t["dtype"]]
+                elems = 1
+                for dim in t["shape"]:
+                    elems *= dim
+                cpu_views.append((t, torch.frombuffer(mv, dtype=tdt, count=elems, offset=t["offset"]).reshape(t["shape"])))
+            # Keep direct async CUDA transfers from the single host buffer (zero python copies).
+            for t, tv in cpu_views:
+                tensors[t["name"]] = tv.to("cuda")
             torch.backends.cudnn.benchmark = False
             self.lib = ctypes.CDLL(str(HERE / "libreverb_sm61.so"))
             self._bind_capi()
@@ -294,14 +317,18 @@ class ReverbSM61Engine:
                 self._keepalive.extend(layer_tensors)
                 self.lib.reverb_sm61_set_layer(self.ctx, i, *[t.data_ptr() for t in layer_tensors])
             sys.path.insert(0, str(HERE))
-            from higgs_decoder import HiggsDecoderShell
+            from higgs_decoder import HiggsDecoderShell, _Snake1d
+            if os.environ.get("REVERB_SM61_SNAKE", "1") != "0":
+                _Snake1d._cuda_fn = self.lib.reverb_sm61_snake1d_f32
+            else:
+                _Snake1d._cuda_fn = None
             codec = HiggsDecoderShell()
             csd = torch.load(FAST_CACHE / "codec_decoder.pt", map_location="cpu", weights_only=True)
             codec.load_state_dict(csd, strict=True)
             codec.cuda().eval()
-            audio_emb = _Int8EmbModule(tensors["audio_emb_codes"].cpu(), tensors["audio_emb_scale"].cpu()).cuda()
-            fact = _FactEmbModule(tensors["text_table_codes"].cpu(), tensors["text_table_scale"].cpu(),
-                                  tensors["text_project"].cpu()).cuda()
+            audio_emb = _Int8EmbModule(tensors["audio_emb_codes"], tensors["audio_emb_scale"])
+            fact = _FactEmbModule(tensors["text_table_codes"], tensors["text_table_scale"],
+                                  tensors["text_project"])
             self.tts = _FastTTS(FAST_CACHE, codec, _TokenizerShim(FAST_CACHE / "tokenizer.json"), fact, audio_emb)
             torch.cuda.empty_cache()
             return True
@@ -329,6 +356,11 @@ class ReverbSM61Engine:
             ctypes.c_int, ctypes.c_float, ctypes.c_float,
             ctypes.c_float, ctypes.c_float, ctypes.c_float, ctypes.c_float,
             ctypes.c_void_p, ctypes.c_int,
+        ]
+        c.reverb_sm61_snake1d_f32.restype = None
+        c.reverb_sm61_snake1d_f32.argtypes = [
+            ctypes.c_void_p, ctypes.c_void_p, ctypes.c_void_p, ctypes.c_void_p,
+            ctypes.c_int, ctypes.c_int, ctypes.c_int, ctypes.c_void_p,
         ]
 
     def close(self) -> None:
@@ -461,12 +493,16 @@ class ReverbSM61Engine:
         return out_codes, F_lens
 
     @torch.inference_mode()
-    def _decode_exact_items(self, codes_gpu: torch.Tensor, F_lens: list[int]) -> list[np.ndarray]:
+    def _decode_exact_items(
+        self, codes_gpu: torch.Tensor, F_lens: list[int], wait_event: torch.cuda.Event | None = None
+    ) -> list[np.ndarray]:
         """Decode each item at its exact frame length F_b on self.dec_stream (no tail padding)."""
         import time as _time
         _t0 = _time.perf_counter()
         wavs_gpu = []
         with torch.cuda.stream(self.dec_stream):
+            if wait_event is not None:
+                self.dec_stream.wait_event(wait_event)
             for b, F in enumerate(F_lens):
                 item_codes = codes_gpu[b: b + 1, :, :F].to(torch.long)
                 w = self.tts.codec.decode(item_codes)
@@ -502,15 +538,17 @@ class ReverbSM61Engine:
                 b_seeds = [base_seed + idx for idx in orig_ids]
 
                 codes_gpu, F_lens = self.generate_codes_batch(
-                    b_texts, voice, lang, speed=speed, steps=steps, seeds=b_seeds, sync_end=True
+                    b_texts, voice, lang, speed=speed, steps=steps, seeds=b_seeds, sync_end=False
                 )
+                ready_ev = torch.cuda.Event()
+                ready_ev.record(self.gen_stream)
                 if prev_fut is not None:
                     p_ids, p_pcms = prev_fut.result()
                     for oid, pcm in zip(p_ids, p_pcms):
                         results[oid] = pcm
                 prev_fut = dec_pool.submit(
-                    lambda ids, c, fl: (ids, self._decode_exact_items(c, fl)),
-                    orig_ids, codes_gpu, F_lens)
+                    lambda ids, c, fl, ev: (ids, self._decode_exact_items(c, fl, wait_event=ev)),
+                    orig_ids, codes_gpu, F_lens, ready_ev)
 
             if prev_fut is not None:
                 p_ids, p_pcms = prev_fut.result()

@@ -1,0 +1,180 @@
+diff --git a/src/conformer.cpp b/src/conformer.cpp
+--- a/src/conformer.cpp
++++ b/src/conformer.cpp
+@@ -39,9 +39,16 @@
+     static const bool off = std::getenv("PARAKEET_NO_FUSED_CONV") != nullptr;
+     return !off;
+ }
++static bool use_fused_glue_gpu() {
++    static const bool off = std::getenv("PARAKEET_NO_FUSED_GLUE") != nullptr;
++    return !off;
++}
+ static void pk_conv_fused_cpu_abort(ggml_tensor*, int, int, void*) {
+     throw std::runtime_error("pk_conv_fused_* is GPU-only (CUDA backend)");
+ }
++static void pk_glue_cpu_abort(ggml_tensor*, int, int, void*) {
++    throw std::runtime_error("pk_* fused glue op is GPU-only (CUDA backend)");
++}
+ 
+ // Build the ConformerConvolution sub-graph (everything AFTER norm_conv) on the
+ // conv input `c` (= norm_conv(residual)), ne [D, T, B] (channels fastest, batch
+@@ -393,11 +400,21 @@
+     const std::string pre = "encoder.layers." + std::to_string(layer_idx_) + ".";
+     const ModelLoader& ml = ml_;
+ 
++    const bool fused_glue = use_fused_glue_gpu() && !pk::active_backend_is_cpu();
++
+     // LayerNorm over the channel dim (ne0 = D), affine. Input ne [D, T, B];
+     // ggml_norm normalizes ne0 and the affine [D] broadcasts over T and B.
+     auto layer_norm = [&](ggml_tensor* in, const std::string& nm) {
+         ggml_tensor* g = clone_weight(ctx, ml, pre + nm + ".weight"); // [D]
+         ggml_tensor* b = clone_weight(ctx, ml, pre + nm + ".bias");   // [D]
++        if (fused_glue) {
++            ggml_tensor* args[3] = { in, g, b };
++            ggml_tensor* y = ggml_custom_4d(ctx, GGML_TYPE_F32,
++                in->ne[0], in->ne[1], in->ne[2], in->ne[3],
++                args, 3, pk_glue_cpu_abort, 1, nullptr);
++            ggml_set_name(y, "pk_layernorm_f32");
++            return y;
++        }
+         ggml_tensor* y = ggml_norm(ctx, in, ln_eps);                  // normalize over ne0
+         y = ggml_mul(ctx, y, g);                                      // broadcast [D] over T,B
+         y = ggml_add(ctx, y, b);
+@@ -414,19 +431,34 @@
+         }
+         return y;
+     };
+-    // ConformerFeedForward: linear1(d->ff) -> SiLU -> linear2(ff->d). in [D, T, B].
+-    auto feed_forward = [&](ggml_tensor* in, const std::string& ff) {
++    // ConformerFeedForward + 0.5*res residual add.
++    auto feed_forward_res = [&](ggml_tensor* res, ggml_tensor* in, const std::string& ff) {
++        if (fused_glue) {
++            ggml_tensor* h = linear(in, ff + ".linear1", /*bias*/false);
++            ggml_tensor* b1 = clone_weight_opt(ctx, ml, pre + ff + ".linear1.bias");
++            ggml_tensor* s_args[2] = { h, b1 };
++            h = ggml_custom_4d(ctx, GGML_TYPE_F32, h->ne[0], h->ne[1], h->ne[2], h->ne[3],
++                               s_args, b1 ? 2 : 1, pk_glue_cpu_abort, 1, nullptr);
++            ggml_set_name(h, "pk_bias_silu_f32");
++            ggml_tensor* y = linear(h, ff + ".linear2", /*bias*/false);
++            ggml_tensor* b2 = clone_weight_opt(ctx, ml, pre + ff + ".linear2.bias");
++            ggml_tensor* a_args[3] = { res, y, b2 };
++            ggml_tensor* out = ggml_custom_4d(ctx, GGML_TYPE_F32,
++                                 res->ne[0], res->ne[1], res->ne[2], res->ne[3],
++                                 a_args, b2 ? 3 : 2, pk_glue_cpu_abort, 1, nullptr);
++            ggml_set_name(out, "pk_bias_half_add_f32");
++            return out;
++        }
+         ggml_tensor* h = linear(in, ff + ".linear1", /*bias*/true); // [FF, T, B]
+         h = ggml_silu(ctx, h);                                      // Swish == SiLU
+         h = linear(h, ff + ".linear2", /*bias*/true);               // [D, T, B]
+-        return h;
++        h = ggml_scale(ctx, h, 0.5f);                               // fc_factor
++        return ggml_add(ctx, res, h);
+     };
+ 
+     // === Stage A: r = x + 0.5 * FFN1(norm_ff1(x)). ===
+     ggml_tensor* h1 = layer_norm(xt, "norm_feed_forward1");
+-    h1 = feed_forward(h1, "feed_forward1");
+-    h1 = ggml_scale(ctx, h1, 0.5f);          // fc_factor
+-    ggml_tensor* r = ggml_add(ctx, xt, h1);  // [D, T, B]
++    ggml_tensor* r  = feed_forward_res(xt, h1, "feed_forward1");  // [D, T, B]
+ 
+     // === Stage B: r = r + self_attn(norm_self_att(r)). ===
+     ggml_tensor* attn_in = layer_norm(r, "norm_self_att");
+@@ -446,9 +478,7 @@
+ 
+     // === Stage D: r = r + 0.5 * FFN2(norm_ff2(r)); out = norm_out(r). ===
+     ggml_tensor* h2 = layer_norm(r, "norm_feed_forward2");
+-    h2 = feed_forward(h2, "feed_forward2");
+-    h2 = ggml_scale(ctx, h2, 0.5f);
+-    r = ggml_add(ctx, r, h2);
++    r = feed_forward_res(r, h2, "feed_forward2");
+     r = layer_norm(r, "norm_out");
+     return r; // [D, T, B] -> per item row-major [T, D]
+ }
+@@ -473,10 +503,20 @@
+     const std::string pre = "encoder.layers." + std::to_string(layer_idx_) + ".";
+     const ModelLoader& ml = ml_;
+ 
++    const bool fused_glue = use_fused_glue_gpu() && !pk::active_backend_is_cpu();
++
+     // LayerNorm over the channel dim (ne0 = D), affine. Input ne [D, T].
+     auto layer_norm = [&](ggml_tensor* in, const std::string& nm) {
+         ggml_tensor* g = clone_weight(ctx, ml, pre + nm + ".weight"); // [D]
+         ggml_tensor* b = clone_weight(ctx, ml, pre + nm + ".bias");   // [D]
++        if (fused_glue) {
++            ggml_tensor* args[3] = { in, g, b };
++            ggml_tensor* y = ggml_custom_4d(ctx, GGML_TYPE_F32,
++                in->ne[0], in->ne[1], in->ne[2], in->ne[3],
++                args, 3, pk_glue_cpu_abort, 1, nullptr);
++            ggml_set_name(y, "pk_layernorm_f32");
++            return y;
++        }
+         ggml_tensor* y = ggml_norm(ctx, in, ln_eps);                  // normalize over ne0
+         y = ggml_mul(ctx, y, g);                                      // broadcast [D] over T
+         y = ggml_add(ctx, y, b);
+@@ -493,19 +533,34 @@
+         }
+         return y;
+     };
+-    // ConformerFeedForward: linear1(d->ff) -> SiLU -> linear2(ff->d). in [D, T].
+-    auto feed_forward = [&](ggml_tensor* in, const std::string& ff) {
++    // ConformerFeedForward + 0.5*res residual add.
++    auto feed_forward_res = [&](ggml_tensor* res, ggml_tensor* in, const std::string& ff) {
++        if (fused_glue) {
++            ggml_tensor* h = linear(in, ff + ".linear1", /*bias*/false);
++            ggml_tensor* b1 = clone_weight_opt(ctx, ml, pre + ff + ".linear1.bias");
++            ggml_tensor* s_args[2] = { h, b1 };
++            h = ggml_custom_4d(ctx, GGML_TYPE_F32, h->ne[0], h->ne[1], h->ne[2], h->ne[3],
++                               s_args, b1 ? 2 : 1, pk_glue_cpu_abort, 1, nullptr);
++            ggml_set_name(h, "pk_bias_silu_f32");
++            ggml_tensor* y = linear(h, ff + ".linear2", /*bias*/false);
++            ggml_tensor* b2 = clone_weight_opt(ctx, ml, pre + ff + ".linear2.bias");
++            ggml_tensor* a_args[3] = { res, y, b2 };
++            ggml_tensor* out = ggml_custom_4d(ctx, GGML_TYPE_F32,
++                                 res->ne[0], res->ne[1], res->ne[2], res->ne[3],
++                                 a_args, b2 ? 3 : 2, pk_glue_cpu_abort, 1, nullptr);
++            ggml_set_name(out, "pk_bias_half_add_f32");
++            return out;
++        }
+         ggml_tensor* h = linear(in, ff + ".linear1", /*bias*/true); // [FF, T]
+         h = ggml_silu(ctx, h);                                      // Swish == SiLU
+         h = linear(h, ff + ".linear2", /*bias*/true);               // [D, T]
+-        return h;
++        h = ggml_scale(ctx, h, 0.5f);                               // fc_factor
++        return ggml_add(ctx, res, h);
+     };
+ 
+     // === Stage A: r = x + 0.5 * FFN1(norm_ff1(x)). ===
+     ggml_tensor* h1 = layer_norm(xt, "norm_feed_forward1");
+-    h1 = feed_forward(h1, "feed_forward1");
+-    h1 = ggml_scale(ctx, h1, 0.5f);          // fc_factor
+-    ggml_tensor* r = ggml_add(ctx, xt, h1);  // [D, T]
++    ggml_tensor* r  = feed_forward_res(xt, h1, "feed_forward1");  // [D, T]
+ 
+     // === Stage B: r = r + self_attn(norm_self_att(r)). ===
+     ggml_tensor* attn_in = layer_norm(r, "norm_self_att");
+@@ -525,9 +580,7 @@
+ 
+     // === Stage D: r = r + 0.5 * FFN2(norm_ff2(r)); out = norm_out(r). ===
+     ggml_tensor* h2 = layer_norm(r, "norm_feed_forward2");
+-    h2 = feed_forward(h2, "feed_forward2");
+-    h2 = ggml_scale(ctx, h2, 0.5f);
+-    r = ggml_add(ctx, r, h2);
++    r = feed_forward_res(r, h2, "feed_forward2");
+     r = layer_norm(r, "norm_out");
+     return r; // [D, T] -> row-major [T, D]
+ }
+diff --git a/src/mel.cpp b/src/mel.cpp
+--- a/src/mel.cpp
++++ b/src/mel.cpp
+@@ -35,8 +35,8 @@
+     ggml_tensor* w = ml.tensor("preprocessor.featurizer.window");
+     if (w) {
+         std::vector<float> wbuf;
+-        pk::weight_to_host_f32(ml, "preprocessor.featurizer.window", wbuf);
+         const int wlen = (int)w->ne[0];
++        pk::weight_to_host_f32(ml, "preprocessor.featurizer.window", wbuf);
+         const float* wd = wbuf.data();
+         if (wlen == n_fft_) {
+             std::memcpy(window_.data(), wd, sizeof(float) * n_fft_);

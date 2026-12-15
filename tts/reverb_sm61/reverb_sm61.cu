@@ -30,11 +30,6 @@ static __device__ __forceinline__ float warp_max_all(float v) {
     for (int off = 16; off > 0; off >>= 1) v = fmaxf(v, __shfl_xor_sync(0xffffffffu, v, off));
     return v;
 }
-static __device__ __forceinline__ double warp_sum_d_all(double v) {
-    #pragma unroll
-    for (int off = 16; off > 0; off >>= 1) v += __shfl_xor_sync(0xffffffffu, v, off);
-    return v;
-}
 
 // ============================================================================
 // Kernel 1: Sum 8 int8 codebook embeddings -> FP32 [B * F_max, 1024]
@@ -379,6 +374,7 @@ __global__ void quant_i8_1536_kernel(
 
 // SGEMM-path in-place softmax over d_S col-major [Kmax, 2L] per (b, kv_h):
 // warp-per-column (column r=(g,l) contiguous over k), vals in registers, no SMEM.
+template <int K_ITERS>
 __global__ void softmax_gqa_inplace_kernel(
     float* __restrict__ S, const int32_t* __restrict__ kv_len,
     const int32_t* __restrict__ ref_beg, const int32_t* __restrict__ ref_end,
@@ -392,9 +388,9 @@ __global__ void softmax_gqa_inplace_kernel(
     const int kh = kv_len[b];
     const int rb = ref_beg[b], re = ref_end[b];
     float* col = S + ((size_t)blockIdx.x * (2 * L) + r) * Kmax;
-    float vals[32];
+    float vals[K_ITERS];
     #pragma unroll
-    for (int j = 0; j < 32; ++j) {
+    for (int j = 0; j < K_ITERS; ++j) {
         const int k = lane + j * 32;
         float v = -INFINITY;
         if (k < Kmax && k < kh) {
@@ -405,15 +401,15 @@ __global__ void softmax_gqa_inplace_kernel(
     }
     float m = -INFINITY;
     #pragma unroll
-    for (int j = 0; j < 32; ++j) m = fmaxf(m, vals[j]);
+    for (int j = 0; j < K_ITERS; ++j) m = fmaxf(m, vals[j]);
     m = warp_max_all(m);
     float sum = 0.f;
     #pragma unroll
-    for (int j = 0; j < 32; ++j) { vals[j] = (vals[j] == -INFINITY) ? 0.f : __expf(vals[j] - m); sum += vals[j]; }
+    for (int j = 0; j < K_ITERS; ++j) { vals[j] = (vals[j] == -INFINITY) ? 0.f : __expf(vals[j] - m); sum += vals[j]; }
     sum = warp_sum_all(sum);
     const float inv = (sum > 0.f) ? (1.f / sum) : 0.f;
     #pragma unroll
-    for (int j = 0; j < 32; ++j) {
+    for (int j = 0; j < K_ITERS; ++j) {
         const int k = lane + j * 32;
         if (k < Kmax) col[k] = vals[j] * inv;
     }
@@ -545,22 +541,33 @@ __global__ void swiglu_quant_i8_2048_kernel(
 {
     const int tok = blockIdx.x;
     if (tok >= N) return;
-    const int tid = threadIdx.x; // 256 -> 8 channels/thread
+    const int tid = threadIdx.x; // 256 -> 2 x float4 blocks (c0 = tid*4, c1 = 1024 + tid*4)
     const float sx = s_x[tok];
     const int32_t* row = gu_i32 + (size_t)tok * 4096;
 
-    float vals[8];
-    float am = 0.f;
-    #pragma unroll
-    for (int j = 0; j < 8; ++j) {
-        const int c = tid + j * 256;
-        const float g = (float)row[c]        * (s_w_gu[c]        * sx);
-        const float u = (float)row[c + 2048] * (s_w_gu[c + 2048] * sx);
-        vals[j] = (g / (1.0f + __expf(-g))) * u;
-        am = fmaxf(am, fabsf(vals[j]));
-    }
+    const int c0 = tid * 4;
+    const int c1 = 1024 + c0;
+
+    auto silu_mul4 = [&](int c, float& y0, float& y1, float& y2, float& y3) -> float {
+        const int4   gv  = reinterpret_cast<const int4*>(row + c)[0];
+        const int4   uv  = reinterpret_cast<const int4*>(row + c + 2048)[0];
+        const float4 sg  = reinterpret_cast<const float4*>(s_w_gu + c)[0];
+        const float4 su  = reinterpret_cast<const float4*>(s_w_gu + c + 2048)[0];
+        const float g0 = (float)gv.x * (sg.x * sx), u0 = (float)uv.x * (su.x * sx);
+        const float g1 = (float)gv.y * (sg.y * sx), u1 = (float)uv.y * (su.y * sx);
+        const float g2 = (float)gv.z * (sg.z * sx), u2 = (float)uv.z * (su.z * sx);
+        const float g3 = (float)gv.w * (sg.w * sx), u3 = (float)uv.w * (su.w * sx);
+        y0 = (g0 / (1.0f + __expf(-g0))) * u0;
+        y1 = (g1 / (1.0f + __expf(-g1))) * u1;
+        y2 = (g2 / (1.0f + __expf(-g2))) * u2;
+        y3 = (g3 / (1.0f + __expf(-g3))) * u3;
+        return fmaxf(fmaxf(fabsf(y0), fabsf(y1)), fmaxf(fabsf(y2), fabsf(y3)));
+    };
+
+    float y0, y1, y2, y3, y4, y5, y6, y7;
+    float am = fmaxf(silu_mul4(c0, y0, y1, y2, y3), silu_mul4(c1, y4, y5, y6, y7));
     am = warp_max_all(am);
-    __shared__ float s_am[8];  // no other use of shared in this kernel
+    __shared__ float s_am[8];
     if ((tid & 31) == 0) s_am[tid >> 5] = am;
     __syncthreads();
     if (tid == 0) {
@@ -573,12 +580,17 @@ __global__ void swiglu_quant_i8_2048_kernel(
     __syncthreads();
     const float sm = s_am[0], inv_sm = s_am[1];
 
+    auto pack_q4 = [&](float a, float b, float c, float d) -> char4 {
+        char4 q;
+        q.x = (int8_t)__float2int_rn(fminf(127.f, fmaxf(-127.f, a * inv_sm)));
+        q.y = (int8_t)__float2int_rn(fminf(127.f, fmaxf(-127.f, b * inv_sm)));
+        q.z = (int8_t)__float2int_rn(fminf(127.f, fmaxf(-127.f, c * inv_sm)));
+        q.w = (int8_t)__float2int_rn(fminf(127.f, fmaxf(-127.f, d * inv_sm)));
+        return q;
+    };
     int8_t* dst = mid_i8 + (size_t)tok * 2048;
-    #pragma unroll
-    for (int j = 0; j < 8; ++j) {
-        const int c = tid + j * 256;
-        dst[c] = (int8_t)__float2int_rn(fminf(127.f, fmaxf(-127.f, vals[j] * inv_sm)));
-    }
+    reinterpret_cast<char4*>(dst + c0)[0] = pack_q4(y0, y1, y2, y3);
+    reinterpret_cast<char4*>(dst + c1)[0] = pack_q4(y4, y5, y6, y7);
     if (tid == 0) s_mid[tok] = sm;
 }
 
@@ -676,12 +688,12 @@ __global__ void batch_main_stats_kernel(
         if (ov > lbest_v || (ov == lbest_v && oi < lbest_i)) { lbest_v = ov; lbest_i = oi; }
     }
 
-    double lsum = 0.0;
-    for (int i = lane; i < V; i += 32) lsum += exp((double)(row[i] - peak));
-    const double tsum = warp_sum_d_all(lsum);
+    float lsum = 0.0f;
+    for (int i = lane; i < V; i += 32) lsum += __expf(row[i] - peak);
+    const float tsum = warp_sum_all(lsum);
 
     if (lane == 0) {
-        const float lse = peak + (float)log(tsum);
+        const float lse = peak + logf(tsum);
         out_pred[warp_id] = lbest_i;
         out_conf[warp_id] = lbest_v - lse;
         const int32_t held = tokens[warp_id];
@@ -733,9 +745,9 @@ __global__ void batch_polish1_kernel(
         float lpeak = -1e38f;
         for (int i = lane; i < V; i += 32) lpeak = fmaxf(lpeak, row[i]);
         const float peak = warp_max_all(lpeak);
-        double lsum = 0.0;
-        for (int i = lane; i < V; i += 32) lsum += exp((double)(row[i] - peak));
-        const float lse = peak + (float)log(warp_sum_d_all(lsum));
+        float lsum = 0.0f;
+        for (int i = lane; i < V; i += 32) lsum += __expf(row[i] - peak);
+        const float lse = peak + logf(warp_sum_all(lsum));
         float* dst = first_lp_gpu + (((size_t)b * 4 + (c - 2)) * F_max + f) * K;
         for (int i = lane; i < K; i += 32) dst[i] = row[i] - lse;
     }
@@ -764,9 +776,9 @@ __global__ void batch_polish2_guided_kernel(
     float lpeak = -1e38f;
     for (int i = lane; i < V; i += 32) lpeak = fmaxf(lpeak, row[i]);
     const float peak = warp_max_all(lpeak);
-    double lsum = 0.0;
-    for (int i = lane; i < V; i += 32) lsum += exp((double)(row[i] - peak));
-    const float lse = peak + (float)log(warp_sum_d_all(lsum));
+    float lsum = 0.0f;
+    for (int i = lane; i < V; i += 32) lsum += __expf(row[i] - peak);
+    const float lse = peak + logf(warp_sum_all(lsum));
 
     float bv = -1e38f; int bi = 0;
     for (int i = lane; i < K; i += 32) {
@@ -915,8 +927,17 @@ static void run_layers(
                 cublasSgemmStridedBatched(c->cublas, CUBLAS_OP_T, CUBLAS_OP_N, kmax_host, 2 * L, 128, &alpha,
                     Kc, 128, kv_batch_stride, c->d_Q, 128, (long long)2 * L * 128,
                     &zero, c->d_S, kmax_host, (long long)kmax_host * 2 * L, B * 6);
-                softmax_gqa_inplace_kernel<<<dim3(B * 6, (2 * L + 7) / 8), 256, 0, c->stream>>>(
-                    c->d_S, c->d_kv_len, c->d_ref_beg, c->d_ref_end, polish_bias, B, L, kmax_host);
+                const dim3 sm_grid(B * 6, (2 * L + 7) / 8);
+                if (kmax_host <= 256) {
+                    softmax_gqa_inplace_kernel<8><<<sm_grid, 256, 0, c->stream>>>(
+                        c->d_S, c->d_kv_len, c->d_ref_beg, c->d_ref_end, polish_bias, B, L, kmax_host);
+                } else if (kmax_host <= 512) {
+                    softmax_gqa_inplace_kernel<16><<<sm_grid, 256, 0, c->stream>>>(
+                        c->d_S, c->d_kv_len, c->d_ref_beg, c->d_ref_end, polish_bias, B, L, kmax_host);
+                } else {
+                    softmax_gqa_inplace_kernel<32><<<sm_grid, 256, 0, c->stream>>>(
+                        c->d_S, c->d_kv_len, c->d_ref_beg, c->d_ref_end, polish_bias, B, L, kmax_host);
+                }
                 const float one = 1.f;
                 // O^T cm [128, 2L] = V(cm OP_N) x P(cm OP_N) -> packed row-major O written back into d_Q.
                 cublasSgemmStridedBatched(c->cublas, CUBLAS_OP_N, CUBLAS_OP_N, 128, 2 * L, kmax_host, &one,
@@ -1341,6 +1362,69 @@ int reverb_sm61_generate_batch(
         cudaEventElapsedTime(&c->stats.passes_ms, c->ev_t1, c->ev_t2);
     }
     return 0;
+}
+
+// ============================================================================
+// Kernel 11: Fused Higgs DAC Snake1d: x + inv_alpha * sin^2(alpha * x)
+// ============================================================================
+__global__ void snake1d_f32_kernel(
+    const float* __restrict__ x,
+    const float* __restrict__ alpha,
+    const float* __restrict__ inv_alpha,
+    float* __restrict__ out,
+    int C, int L, size_t total)
+{
+    const size_t idx = (size_t)blockIdx.x * blockDim.x + threadIdx.x;
+    if (idx >= total) return;
+    const int c = (int)((idx / (size_t)L) % (size_t)C);
+    const float a  = alpha[c];
+    const float ia = inv_alpha[c];
+    const float v  = x[idx];
+    const float s  = __sinf(a * v);
+    out[idx] = fmaf(ia, s * s, v);
+}
+
+__global__ void snake1d_f32_vec4_kernel(
+    const float4* __restrict__ x,
+    const float*  __restrict__ alpha,
+    const float*  __restrict__ inv_alpha,
+    float4* __restrict__ out,
+    int C, int L4, size_t total4)
+{
+    const size_t idx4 = (size_t)blockIdx.x * blockDim.x + threadIdx.x;
+    if (idx4 >= total4) return;
+    const int c = (int)((idx4 / (size_t)L4) % (size_t)C);
+    const float a  = alpha[c];
+    const float ia = inv_alpha[c];
+    const float4 v = x[idx4];
+    const float s0 = __sinf(a * v.x);
+    const float s1 = __sinf(a * v.y);
+    const float s2 = __sinf(a * v.z);
+    const float s3 = __sinf(a * v.w);
+    out[idx4] = make_float4(
+        fmaf(ia, s0 * s0, v.x),
+        fmaf(ia, s1 * s1, v.y),
+        fmaf(ia, s2 * s2, v.z),
+        fmaf(ia, s3 * s3, v.w));
+}
+
+void reverb_sm61_snake1d_f32(
+    const float* x, const float* alpha, const float* inv_alpha, float* out,
+    int B, int C, int L, void* stream_ptr)
+{
+    cudaStream_t stream = (cudaStream_t)stream_ptr;
+    const size_t total = (size_t)B * (size_t)C * (size_t)L;
+    if (total == 0) return;
+    if ((L & 3) == 0 && (((uintptr_t)x | (uintptr_t)out) & 15) == 0) {
+        const size_t total4 = total >> 2;
+        const int grid = (int)((total4 + 255) / 256);
+        snake1d_f32_vec4_kernel<<<grid, 256, 0, stream>>>(
+            reinterpret_cast<const float4*>(x), alpha, inv_alpha,
+            reinterpret_cast<float4*>(out), C, L >> 2, total4);
+    } else {
+        const int grid = (int)((total + 255) / 256);
+        snake1d_f32_kernel<<<grid, 256, 0, stream>>>(x, alpha, inv_alpha, out, C, L, total);
+    }
 }
 
 } // extern "C"

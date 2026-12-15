@@ -238,7 +238,7 @@ class SM61Adapter:
         self.steps = int(os.environ.get("REVERB_STEPS", "6"))
 
         def build(fast):
-            eng = ReverbSM61Engine(max_B=2, max_seq=1280, max_F=1024, fast=fast)
+            eng = ReverbSM61Engine(max_B=4, max_seq=1280, max_F=1024, fast=fast)
             try:
                 if voice is not None:
                     tf = ref_text if ref_text else voice.with_suffix(".txt")
@@ -261,7 +261,7 @@ class SM61Adapter:
         import numpy as np
         pieces = self._split_text(text, self.state.transcript, self.state.speech_frames,
                                    int(30.0 * 25), int(15.0 * 25))
-        pcms = self.eng.generate_many(pieces, self.state, self.iso, steps=self.steps, batch_size=2)
+        pcms = self.eng.generate_many(pieces, self.state, self.iso, steps=self.steps, batch_size=4)
         return np.concatenate(pcms).astype(np.float32) if pcms else np.zeros(0, dtype=np.float32)
 
 
@@ -351,11 +351,14 @@ def main() -> int:
     if not todo:
         return 0
 
-    # auto default (promotion matrix 2026-12-09): sm61 wins multi-file/long-text batches,
-    # server wins a cold single short file -> sm61 when >=2 files to do, else server.
+    # auto default: sm61 wins multi-file batches and multi-segment long texts
+    # (Neville-EN.md: 9.5 s cold B=4 vs 19.4 s server); server wins short 1-shot takes.
     global ENGINE
-    if ENGINE == "auto" and len(todo) >= 2:
-        ENGINE = "sm61"
+    if ENGINE == "auto":
+        if len(todo) >= 2:
+            ENGINE = "sm61"
+        elif len(todo) == 1 and len(clean(todo[0].read_text(encoding="utf-8"))) >= 600:
+            ENGINE = "sm61"
     t0 = time.perf_counter()
     label, generate = load_engine(iso, voice, a.preset,
                                    Path(a.ref_text) if a.ref_text else None)

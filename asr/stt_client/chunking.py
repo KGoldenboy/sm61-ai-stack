@@ -34,7 +34,7 @@ def _rms_windows(x):
     n = int(round(WIN * SR))
     m = len(x) // n
     if m == 0:
-        return np.array([np.sqrt(np.mean(x ** 2))])
+        return np.array([np.sqrt(np.mean(x ** 2, dtype=np.float64))])
     w = x[:m * n].reshape(m, n).astype(np.float64)
     return np.sqrt(np.mean(w ** 2, axis=1))
 
@@ -67,6 +67,37 @@ def _cut(rms, center, window):
     runs.append((start, prev))
     a, b = max(runs, key=lambda r: r[1] - r[0])
     return (a + b) / 2.0 * WIN
+
+
+def chunk_pcm(path):
+    """Read and split an audio file once in memory: (clips_f32, offsets_s, duration_s, is_quiet)."""
+    data, sr = sf.read(str(path), always_2d=True, dtype="float32")
+    raw_duration = len(data) / float(sr) if sr else 0.0
+    if data.size == 0:
+        return [], [], 0.0, True
+    x = data.mean(axis=1) if data.shape[1] > 1 else data[:, 0]
+    x = np.ascontiguousarray(x, dtype=np.float32)
+    rms_full = float(np.sqrt(np.mean((x * 32768.0) ** 2, dtype=np.float64)))
+    if rms_full < QUIET_RMS:
+        return [], [], raw_duration, True
+
+    if sr != SR:                       # anti-aliased polyphase resample in float32
+        from fractions import Fraction
+        from scipy.signal import resample_poly
+
+        frac = Fraction(SR, sr)        # exact ratio, e.g. 16000/48000 -> 1/3
+        x = np.ascontiguousarray(resample_poly(x, frac.numerator, frac.denominator), dtype=np.float32)
+
+    duration = len(x) / SR
+    rms = _rms_windows(x)
+    bounds = [0.0] + [_cut(rms, c, w) for c, w in chunks_for_duration(duration)] + [duration]
+
+    clips, offsets = [], []
+    for start, end in zip(bounds, bounds[1:]):
+        i, j = int(round(start * SR)), int(round(end * SR))
+        clips.append(np.ascontiguousarray(x[i:j], dtype=np.float32))
+        offsets.append(float(start))
+    return clips, offsets, raw_duration, False
 
 
 def chunk_wav(path):

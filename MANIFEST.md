@@ -15,7 +15,7 @@
 | Kindi | **optional / unverified** | local engine removed 2026-12-09 to free NVMe; patches/config kept | — |
 | KoboldCpp | 1.125.1 | binaire | `$HOME/apps/koboldcpp` |
 | stable-diffusion.cpp | `f036d77` + 4 sm_61 patches ; `bb5af6a` + `sm_61` (`ideogram`) | `sd.cpp-sm61` (TTI/TTV) ; `sd.cpp-sm61-head` (`ideogram` + `--i8`) ; stock `f036d77` | `$HOME/apps/TTI/sd.cpp-sm61` / `sd.cpp-sm61-head` |
-| parakeet.cpp | `2eac2e7` + W3/Wave-2 patches | 4 patches in `patches/parakeet/` | `$HOME/apps/ASR/parakeet.cpp` |
+| parakeet.cpp | `2eac2e7` + W3/Wave-2/W3.5-W3.6 patches (`8a27154` `mel.cpp`) | 5 patches in `patches/parakeet/` | `$HOME/apps/ASR/parakeet.cpp` (cand: `parakeet.cpp-cand`) |
 | audio.cpp | `d96163e` (local) | Wave-2 patch in `patches/audio.cpp/` | `$HOME/apps/TTS/newModels/tts/audio.cpp` |
 | OCR | no upstream pin | PaddleOCR-VL 1.8 Q8_0 + `800k4320`, llama.cpp `bce709a` + `fattn-d72-sm61`, `build-fa72` | `$HOME/apps/OCR` |
 | DUNNO proxy (add-on) | upstream `main` (`v1.0.2` + PRs `#7`/`#9`) | pin `2f7bcb8` (Apache-2.0), vendorisé localement, non redistribué | `addons/dunno-proxy/` |
@@ -98,11 +98,13 @@
 Les smoke tests du 4–5 décembre (Strata 0.1.73/poly.10, TTI `fast`) sont
 historiques et pré-x16. Les chiffres courants sont dans `All_benchmarks.md`.
 
-## Validation 11 décembre 2026 — routage TTS/ASR
+## Validation 11–15 décembre 2026 — routage TTS/ASR
 
-- **Phonon FR** : `scripts/tts-phonon.sh` route `gradium_phonon` 40m-fr en CUDA
-  si ≥250 MiB VRAM libres (0,486 s / 6,48 s audio, 121 MiB), sinon CPU streaming
-  (21,3 s, 0 VRAM). Le mode CPU offline est plus lent (30,0 s).
+- **Phonon FR** : `scripts/tts-phonon.sh` route `gradium_phonon` 40m-fr en CUDA `--mode offline`
+  si ≥250 MiB VRAM libres (**0,792 s** / 12,08 s audio = **15,2× RT**, −30,1 % vs streaming `1,133 s`),
+  sinon CPU streaming `--threads 4` (`1,55 s` / 3,6 s ; 0 VRAM). Préfixe `$CUDA_HOME/lib64` dans `LD_LIBRARY_PATH`.
+- **Reverb `reverb_sm61` & `tts_batch.py` (15 déc. 2026) :** `_Snake1d` CUDA fusionné (`__sinf` `0/0`, Higgs −24,8 %, `C4` **42,7× → 47,4× RT**, `0/6464` écarts de codes), `SM61Adapter` `B=4` + routage `ENGINE=auto` sur docs `>= 600` car. (`Neville-EN.md` 339 s : `19,38 s` serveur → **`8,56 s` warm / `9,50 s` cold**, −55,8 %).
+- **Fluid Speech Pro ASR (15 déc. 2026) :** `asr/stt_client/` passe à `chunk_pcm()` en mémoire `float32` + `FLUID_BATCH=4` défaut (`240 s` E2E `3,457 → 2,934 s`, −15,1 %) ; `patches/parakeet/` ajoute glue Conformer fusionnée + attention RelPos `cublasSgemmStridedBatched` + fix `8a27154` (`942 → 853,5 ms`, `281,2× RT`, parité `99,9886 %`). Build candidat dans `$HOME/apps/ASR/parakeet.cpp-cand/build/libparakeet.so`.
 - **Cohere ASR** : `scripts/asr-cohere.sh` (Nano Q8_0 par défaut, `COHERE_MODEL=2b`
   pour le full) : Nano 293 ms, 2B 769 ms, alignement 500 ms.
 - **Nanbeige** : profil `run_llama.sh nanbeige` (16K, `-np 1`, KV q8_0). DFlash2

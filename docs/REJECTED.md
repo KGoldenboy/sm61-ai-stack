@@ -77,6 +77,9 @@ slower, unstable, or not reproducible; it is not a guess.
 | global `REVERB_SM61_GEMM_ALGO=1` | CUDA error | one handle serves int8 and sgemm; per-shape ALGO1 only ~4 % |
 | GPU bitonic sampler | ~40–60 ms/batch | syncs are only ~6–9 % of batch time |
 | `cudnn.benchmark=True` | 9.5 s first-run stall | fixed by `False` |
+| `sinf` inside `_Snake1d` kernel | fails `ptxas` gate (32 B stack frame) | libm range-reduction spill; `__sinf` passes `0/0` at `max_abs_diff = 2.55e-6` |
+| Phonon `gradium_phonon.use_full_mimi=true` (CUDA offline) | `0.801 s` vs `0.792 s` (`+1.1 %`) | neutral on 12.08 s FR sentence (`seed 42`); kept off |
+| Phonon CPU `--threads 8` (vs `--threads 4`) | `1.862 s` vs `1.550 s` (`+20.1 %` slower) | i7-6700K HT contention; `--threads 4` kept for CPU fallback |
 
 ## TTI / sd.cpp
 

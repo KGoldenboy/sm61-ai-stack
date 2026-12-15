@@ -55,15 +55,39 @@ class _RVQ(nn.Module):
 
 
 class _Snake1d(nn.Module):
+    _cuda_fn = None
+
     def __init__(self, hidden_dim):
         super().__init__()
         self.alpha = nn.Parameter(torch.ones(1, hidden_dim, 1))
+        self._a1d = None
+        self._ia1d = None
 
     def forward(self, x):
         shape = x.shape
-        x = x.reshape(shape[0], shape[1], -1)
-        x = x + (self.alpha + 1e-9).reciprocal() * torch.sin(self.alpha * x).pow(2)
-        return x.reshape(shape)
+        x3 = x.reshape(shape[0], shape[1], -1)
+        fn = _Snake1d._cuda_fn
+        if fn is not None and x3.is_cuda and x3.dtype == torch.float32:
+            if not x3.is_contiguous():
+                x3 = x3.contiguous()
+            if self._a1d is None or self._a1d.device != x3.device:
+                a = self.alpha.detach().reshape(-1).contiguous()
+                self._a1d = a
+                self._ia1d = (a + 1e-9).reciprocal().contiguous()
+            out = torch.empty_like(x3)
+            fn(
+                x3.data_ptr(),
+                self._a1d.data_ptr(),
+                self._ia1d.data_ptr(),
+                out.data_ptr(),
+                int(x3.shape[0]),
+                int(x3.shape[1]),
+                int(x3.shape[2]),
+                torch.cuda.current_stream(x3.device).cuda_stream,
+            )
+            return out.reshape(shape)
+        x3 = x3 + (self.alpha + 1e-9).reciprocal() * torch.sin(self.alpha * x3).pow(2)
+        return x3.reshape(shape)
 
 
 class _ResUnit(nn.Module):

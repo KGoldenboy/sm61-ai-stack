@@ -212,15 +212,19 @@ PP-OCRv6 wall. Details: [`docs/OCR.md`](docs/OCR.md).
 
 ASR numbers are pre-x16/unspecified until the post-x16 run is tagged.
 
-### 1.6 TTS — Reverb
+**2026-12-15 A/B (`parakeet.cpp-cand` + `chunk_pcm`, 240 s 48 kHz Auberge slice):**
+- Kernel warm (`B=4` / `B=1`): `prod` `942.0 ms` (`254.8× RT`) / `296.9 ms` → `cand_glue` `893.2 ms` (`268.7× RT`) / `285.7 ms` → `cand_all` (SGEMM attn + fused glue + `8a27154` `mel.cpp`) **`853.5 ms` (`281.2× RT`, −9.4 %)** / **`274.1 ms` (`218.9× RT`)**, parity `99.9886 %` char / `729=729` words (`0 stack / 0 spill`).
+- End-to-end `transcribe_q8.py`: `3.457 s` (`B=1`, double read + temp WAVs, `196.4×` decode) → **`2.934 s` (−15.1 % wall, `271.4×` decode)** via single-read `chunk_pcm()` + `FLUID_BATCH=4` default.
+
+### 1.6 TTS — Reverb & Phonon
 
 | Workload | Time | RT factor | Notes |
 |---|---:|---:|---|
-| C4 16 sentences / 82.6 s | **2.76 s → 42.1×** | 42.1× | after SGEMM attention |
-| C2 single 6.8 s take | 259 ms | 35.6× | |
-| 16-sentence batch | 4.4 s | **46× gen** | sm61; server 6.7 s |
-| fast-cache init | 500 ms | — | vs 7,012 ms slow |
-| end-to-end VO | 7.9–10.8× RT | — | audiocpp_server |
+| C4 16 sentences / 80.1 s (`reverb_sm61`) | **1.690 s** (vs `1.874 s`) | **47.4×** | 2026-12-15: fused `_Snake1d` (`61.4 → 46.2 ms`), FP32 sampler, `0/6464` code diff |
+| C2 single 6.8 s take | **164.2 ms** (vs `180.8 ms`) | — | Higgs decode **−24.8 %** (`max_abs_diff = 2.55e-6`) |
+| Single long doc (`Neville-EN.md`, 339 s) | **8.56 s** warm / **9.50 s** cold | **39.7×** / **35.7×** | `sm61` `B=4` vs `19.38 s` (`17.5×`) `audiocpp_server` (**−55.8 %**) |
+| fast-cache init | ~480–500 ms | — | vs 7,012 ms slow (`bytearray` + `frombuffer`) |
+| Phonon FR CUDA (`40m-fr`, 12.08 s) | **0.792 s** (vs `1.133 s`) | **15.2×** | `--mode offline` vs `streaming` (**−30.1 %**); `use_full_mimi` neutral (`0.801 s`) |
 
 `29.9×` was Wave-3 first light; it is superseded.
 
