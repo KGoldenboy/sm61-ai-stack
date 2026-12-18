@@ -202,6 +202,7 @@ class RunSteeringVectorTests(unittest.TestCase):
             args.extend(extra)
         env = os.environ.copy()
         env.pop("LLAMA_CVECTOR_GENERATOR", None)
+        env["TMPDIR"] = str(tmp)
         return run_cmd(args, env=env), out_path
 
     def test_dry_run_prints_commands_and_writes_nothing(self) -> None:
@@ -218,6 +219,19 @@ class RunSteeringVectorTests(unittest.TestCase):
             self.assertIn("--control-vector-layer-range 10 30", result.stdout)
             self.assertNotIn("syntax error", result.stderr.lower())
             self.assertFalse(out_path.exists())
+            kept_lines = [
+                line
+                for line in result.stdout.splitlines()
+                if line.startswith("dry-run prompt files kept for command replay: ")
+            ]
+            self.assertEqual(len(kept_lines), 1)
+            kept_dir = Path(kept_lines[0].split(": ", 1)[1])
+            self.assertTrue((kept_dir / "pos.txt").is_file())
+            self.assertTrue((kept_dir / "neg.txt").is_file())
+            self.assertEqual(len((kept_dir / "pos.txt").read_text().splitlines()), 30)
+            self.assertEqual(len((kept_dir / "neg.txt").read_text().splitlines()), 30)
+            self.assertIn(str(kept_dir / "pos.txt"), result.stdout)
+            self.assertIn(str(kept_dir / "neg.txt"), result.stdout)
 
     def test_dry_run_custom_layers_and_scale(self) -> None:
         with tempfile.TemporaryDirectory() as td:

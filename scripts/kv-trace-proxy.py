@@ -233,31 +233,35 @@ class MetricExtractor:
             return
         self._consume(obj)
 
+    def _consume_usage(self, usage) -> None:
+        if not isinstance(usage, dict):
+            return
+        details = usage.get("prompt_tokens_details")
+        if isinstance(details, dict) and _is_number(details.get("cached_tokens")):
+            self.cached_tokens = details["cached_tokens"]
+        if _is_number(usage.get("cached_tokens")):
+            self.cached_tokens = usage["cached_tokens"]
+        if _is_number(usage.get("cache_read_input_tokens")):
+            self.cached_tokens = usage["cache_read_input_tokens"]
+
     def _consume(self, obj) -> None:
         if isinstance(obj, list):
             for item in obj:
-                self._consume(item)
+                if isinstance(item, dict):
+                    self._consume(item)
             return
         if not isinstance(obj, dict):
             return
-        usage = obj.get("usage")
-        if isinstance(usage, dict):
-            details = usage.get("prompt_tokens_details")
-            if isinstance(details, dict) and _is_number(details.get("cached_tokens")):
-                self.cached_tokens = details["cached_tokens"]
-            if _is_number(usage.get("cached_tokens")):
-                self.cached_tokens = usage["cached_tokens"]
-            if _is_number(usage.get("cache_read_input_tokens")):
-                self.cached_tokens = usage["cache_read_input_tokens"]
+        message = obj.get("message")
+        if isinstance(message, dict):
+            self._consume_usage(message.get("usage"))
+        self._consume_usage(obj.get("usage"))
         timings = obj.get("timings")
         if isinstance(timings, dict):
             if _is_number(timings.get("prompt_ms")):
                 self.prompt_ms = timings["prompt_ms"]
             if _is_number(timings.get("predicted_per_second")):
                 self.predicted_per_second = timings["predicted_per_second"]
-        for value in obj.values():
-            if isinstance(value, (dict, list)):
-                self._consume(value)
 
 
 def parse_upstream(url: str) -> dict:
@@ -353,10 +357,41 @@ class KVTraceHandler(BaseHTTPRequestHandler):
             address = self.client_address[0] if self.client_address else "unknown"
         return f"ip:{address}"
 
+    def _read_chunked_body(self) -> bytes:
+        chunks: list[bytes] = []
+        try:
+            while True:
+                line = self.rfile.readline(65537)
+                if not line or len(line) > 65536:
+                    raise RequestBodyError(400, "invalid or incomplete chunked request body")
+                size_text = line.split(b";", 1)[0].strip()
+                if not size_text or not all(c in b"0123456789abcdefABCDEF" for c in size_text):
+                    raise RequestBodyError(400, "invalid chunk size")
+                size = int(size_text, 16)
+                if size == 0:
+                    while True:
+                        trailer = self.rfile.readline(65537)
+                        if trailer in (b"\r\n", b"\n", b""):
+                            break
+                        if len(trailer) > 65536:
+                            raise RequestBodyError(400, "chunk trailer too long")
+                    return b"".join(chunks)
+                data = self.rfile.read(size)
+                if len(data) != size:
+                    raise RequestBodyError(400, "incomplete chunked request body")
+                chunks.append(data)
+                if self.rfile.read(2) != b"\r\n":
+                    raise RequestBodyError(400, "malformed chunk terminator")
+        except OSError as exc:
+            raise RequestBodyError(400, "failed to read chunked request body") from exc
+
     def _read_request_body(self):
         transfer_encoding = self.headers.get("Transfer-Encoding", "")
-        if "chunked" in transfer_encoding.lower():
-            raise RequestBodyError(400, "chunked request bodies are not supported")
+        tokens = [token.strip().lower() for token in transfer_encoding.split(",") if token.strip()]
+        if tokens:
+            if tokens != ["chunked"]:
+                raise RequestBodyError(400, "unsupported Transfer-Encoding")
+            return self._read_chunked_body()
         content_length = self.headers.get("Content-Length")
         if content_length is None:
             if self.command in ("POST", "PUT", "PATCH"):
@@ -425,7 +460,7 @@ class KVTraceHandler(BaseHTTPRequestHandler):
         self.end_headers()
         self.wfile.flush()
 
-    def _send_response_bytes(self, status: int, reason: str, upstream_headers, body: bytes, head_only: bool) -> None:
+    def _send_response_bytes(self, status: int, reason: str, upstream_headers, body: bytes, head_only: bool) -> bool:
         upstream_length = None
         self.send_response_only(status, reason or None)
         for key, value in upstream_headers:
@@ -447,7 +482,8 @@ class KVTraceHandler(BaseHTTPRequestHandler):
                 self.wfile.write(body)
                 self.wfile.flush()
             except (BrokenPipeError, ConnectionResetError, OSError):
-                pass
+                return False
+        return True
 
     def _write_record(self, record: dict) -> None:
         with self.server.lock:
@@ -455,6 +491,12 @@ class KVTraceHandler(BaseHTTPRequestHandler):
                 append_jsonl(self.server.log_path, record)
             except OSError as exc:
                 print(f"kv-trace-proxy: failed to write log: {exc}", file=sys.stderr)
+
+    def _commit_session(self, session_id: str, pending_state, status: int) -> None:
+        if pending_state is None or not (200 <= status < 300):
+            return
+        with self.server.lock:
+            self.server.sessions[session_id] = pending_state
 
     def _build_record(
         self,
@@ -527,6 +569,7 @@ class KVTraceHandler(BaseHTTPRequestHandler):
             "live_prompt_common": 0,
             "prefix_hit_ratio": 0.0,
         }
+        pending_session_state = None
 
         if endpoint in CHAT_ENDPOINTS and isinstance(parsed_body, dict):
             chat_payload = parsed_body
@@ -544,16 +587,16 @@ class KVTraceHandler(BaseHTTPRequestHandler):
             with self.server.lock:
                 prev = self.server.sessions.get(session_id)
                 decision = classify_cache_decision(prev, cur)
-                self.server.sessions[session_id] = {
-                    "model": cur["model"],
-                    "system_hash": cur["system_hash"],
-                    "system_tokens": cur["system_tokens"],
-                    "tools_hash": cur["tools_hash"],
-                    "tools_tokens": cur["tools_tokens"],
-                    "msg_hashes": list(cur["msg_hashes"]),
-                    "msg_tokens": list(cur["msg_tokens"]),
-                    "total_tokens": cur["total_tokens"],
-                }
+            pending_session_state = {
+                "model": cur["model"],
+                "system_hash": cur["system_hash"],
+                "system_tokens": cur["system_tokens"],
+                "tools_hash": cur["tools_hash"],
+                "tools_tokens": cur["tools_tokens"],
+                "msg_hashes": list(cur["msg_hashes"]),
+                "msg_tokens": list(cur["msg_tokens"]),
+                "total_tokens": cur["total_tokens"],
+            }
         else:
             if isinstance(parsed_body, dict):
                 if isinstance(parsed_body.get("model"), str):
@@ -578,6 +621,7 @@ class KVTraceHandler(BaseHTTPRequestHandler):
 
             if streaming:
                 client_gone = False
+                upstream_error = False
                 try:
                     self._send_stream_headers(status, reason, upstream_headers)
                 except (BrokenPipeError, ConnectionResetError, OSError):
@@ -587,6 +631,7 @@ class KVTraceHandler(BaseHTTPRequestHandler):
                         try:
                             chunk = resp.read1(8192)
                         except (OSError, http.client.HTTPException):
+                            upstream_error = True
                             break
                         if not chunk:
                             break
@@ -598,6 +643,8 @@ class KVTraceHandler(BaseHTTPRequestHandler):
                             client_gone = True
                             break
                 metrics.finish()
+                if not client_gone and not upstream_error:
+                    self._commit_session(session_id, pending_session_state, status)
                 record = self._build_record(
                     session_id, endpoint, model, stream_flag, total_tokens, decision, metrics, status, started
                 )
@@ -618,7 +665,8 @@ class KVTraceHandler(BaseHTTPRequestHandler):
                 session_id, endpoint, model, stream_flag, total_tokens, decision, metrics, status, started
             )
             self._write_record(record)
-            self._send_response_bytes(status, reason, upstream_headers, response_body, method == "HEAD")
+            if self._send_response_bytes(status, reason, upstream_headers, response_body, method == "HEAD"):
+                self._commit_session(session_id, pending_session_state, status)
         except (OSError, http.client.HTTPException) as exc:
             record = self._build_record(
                 session_id, endpoint, model, stream_flag, total_tokens, decision, metrics, 502, started

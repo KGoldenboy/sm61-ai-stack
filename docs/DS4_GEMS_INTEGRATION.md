@@ -67,6 +67,10 @@ Known limits (from local source audit):
   Strata, PolyStrata, and Extensa, not llama-server. The steering flags apply
   only to llama-server launches.
 
+In `--dry-run`, generated prompt files stay under `$TMPDIR` and the script
+prints their directory, so the quoted generator command is directly runnable.
+No model load and no `.gguf` output occur.
+
 Live check status: `--dry-run` was verified with
 `$HOME/apps/koboldcpp/models/Aurum-2B-Q8_0.gguf`. No generator binary is built
 locally, so no vector was generated and no live steering A/B was run.
@@ -156,16 +160,20 @@ Session key order: `x-session-id`, `x-conversation-id`, then first
 `middle_edited`, `passthrough`. The proxy is opt-in: port 8009 is free and no
 `llama-swap` config was modified.
 
-Caveats: chunked request bodies are rejected with HTTP 400; session state is
-updated before the upstream reply, so a failed upstream request still advances
-that session's trace state. Current `llama-swap.yaml.in` has no model suffix
-keys, so adding a suffix requires corresponding route entries or a separate
-router.
+Incoming chunked request bodies are decoded and forwarded with
+`Content-Length`; unsupported transfer codings return HTTP 400. Metrics are
+read only from top-level `usage`, top-level `timings`, and Anthropic
+`message.usage` (no arbitrary nested recursion). Session state advances only
+after a 2xx upstream response is fully delivered without a client disconnect
+or stream read error, so retries after an upstream failure or disconnect
+remain misses. Current `llama-swap.yaml.in` has no model suffix keys, so adding
+a suffix requires corresponding route entries or a separate router.
 
 Live smoke result: 3 sequential turns through a local mock upstream on
-`127.0.0.1:8009` produced `cold_session=1`, `hit=1`, `system_mutated=1`,
-30/30 Python unit tests and 25/25 PTX self-tests passed. No live GPU engine or
-`llama-swap` was started.
+`127.0.0.1:8009` produced `cold_session=1`, `hit=1`, `system_mutated=1`.
+33 Python unit tests (including upstream failure, chunked request, metric path,
+and steering dry-run retention cases) and 25/25 PTX self-tests passed. No live
+GPU engine or `llama-swap` was started.
 
 ## 4. sm_61 CUDA audit, PTX checker, and PR #1411 patch
 
@@ -197,14 +205,23 @@ reporting release 12.8) and rejects CUDA 13.x. Scan mode reports unguarded
 `ld.global.nc.L1::no_allocate`. `--compile-ptx` fails on nvcc errors or on
 `.target sm_80`, `cp.async`, or `mma.sync` in generated PTX.
 
+Checker limits: it does not expand Makefile macros such as
+`DS4_CUDA_HAVE_MXF4`, so macro-gated MXFP4 `mma.sync`/`cp.async` lines in
+`ds4_cuda.cu` are expected hits on an arch-limited sm_61 build. It also cannot
+see C++ host selectors that launch arch-guarded empty kernels (the WMMA
+indexer launch paths). Pair it with the full audit matrix, capability gates,
+and a real CUDA 12.8 `sm_61` build.
+
 PR #1411 adds no kernels and reuses existing Qwen4 decode graph capture; local
 PolyStrata poly13/poly14 and Strata q4lite/split/q36 already capture GDN
 layers under MTP verify. Extensa was the only gap: its GDN verify sub-block
 in `Qwen4Engine::forward_chunk` runs eagerly while DFlash2 drafting is graphed.
 The patch wraps only that sub-block with opt-in
 `EXTENSA_MTP_GDN_GRAPH=1` (alias `SM61_MTP_GDN_GRAPH=1`), keyed by
-`(gdn_idx, batch, branch_split)`, with eager warm pass, capture/replay, eager
-fallback, and graph cleanup in `release()`. Default behavior is unchanged.
+`(gdn_idx, batch, branch_split)`, capped at 64 graph entries, with eager warm
+pass, capture/replay, eager fallback, and graph cleanup in `release()`. The
+patch includes `<cstdlib>` for `std::getenv` and stores `void*` matching
+`cuda_graph_exec_destroy(void*)`. Default behavior is unchanged.
 
 PR #1421 findings: the new `ds4_mistral5_cuda.cuh` (Shortcut MoE, MXFP4, GDP)
 is scalar FP32/FP4 compatible on sm_61; `ds4_mmq.cu` and `ds4_rocm.cu` scan
@@ -223,7 +240,7 @@ optional and unvalidated at runtime until built with CUDA 12.8 and A/B checked.
 
 ## 5. Verification and safety checks
 
-- `python3 -m unittest discover -s tests -p "test_*.py" -v`: 30 tests passed.
+- `python3 -m unittest discover -s tests -p "test_*.py" -v`: 33 tests passed.
 - `bash tests/test_check_sm61_ptx.sh`: `PASS=25 FAIL=0`.
 - `py_compile` and `bash -n` passed for all added scripts.
 - `/mnt/ssd`: 167 GiB used, 50 GiB free; `/`: 496 GiB free.

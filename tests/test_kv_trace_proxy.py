@@ -193,6 +193,14 @@ class MockUpstreamHandler(BaseHTTPRequestHandler):
         self._record(body)
         path = urlsplit(self.path).path
         headers_lower = {key.lower(): value for key, value in self.headers.items()}
+        forced_status = headers_lower.get("x-mock-status")
+        if forced_status:
+            try:
+                status = int(forced_status)
+            except ValueError:
+                status = 502
+            self._send_json(status, {"error": "mock upstream failure"})
+            return
         try:
             payload = json.loads(body.decode("utf-8")) if body else {}
         except ValueError:
@@ -796,6 +804,116 @@ class KVTraceProxyTest(unittest.TestCase):
             )
             self.assertEqual(records[2]["live_tokens_before"], records[0]["total_tokens"])
 
+    def test_upstream_failure_does_not_advance_session_state(self):
+        session = "sess-upstream-failure"
+        payload_a = {
+            "model": "qwen4",
+            "stream": False,
+            "messages": [
+                {"role": "system", "content": "System A"},
+                {"role": "user", "content": "remember this"},
+            ],
+        }
+        payload_b = {
+            "model": "qwen4",
+            "stream": False,
+            "messages": [
+                {"role": "system", "content": "System B"},
+                {"role": "user", "content": "remember this"},
+            ],
+        }
+        with self.proxy_process() as handle:
+            status, _, _ = self.request_json(
+                handle["port"], "POST", "/v1/chat/completions", payload_a,
+                headers={"x-session-id": session},
+            )
+            self.assertEqual(status, 200)
+            status, _, _ = self.request_json(
+                handle["port"], "POST", "/v1/chat/completions", payload_b,
+                headers={"x-session-id": session, "x-mock-status": "502"},
+            )
+            self.assertEqual(status, 502)
+            status, _, _ = self.request_json(
+                handle["port"], "POST", "/v1/chat/completions", payload_b,
+                headers={"x-session-id": session},
+            )
+            self.assertEqual(status, 200)
+            records = read_records(handle["log"], session)
+            self.assertEqual([record["memory_miss_reason"] for record in records],
+                             ["cold_session", "system_mutated", "system_mutated"])
+            self.assertEqual([record["upstream_status"] for record in records], [200, 502, 200])
+            self.assertNotIn("Traceback", handle["stderr"])
+
+    def test_chunked_request_body_supported(self):
+        raw = json.dumps(
+            {
+                "model": "qwen4",
+                "stream": False,
+                "messages": [{"role": "user", "content": "chunked client request"}],
+            }
+        ).encode("utf-8")
+        with self.proxy_process() as handle:
+            conn = http.client.HTTPConnection("127.0.0.1", handle["port"], timeout=5)
+            try:
+                conn.request(
+                    "POST",
+                    "/v1/chat/completions",
+                    body=[raw[:17], raw[17:53], raw[53:]],
+                    headers={
+                        "Content-Type": "application/json",
+                        "x-session-id": "sess-chunked-request",
+                    },
+                    encode_chunked=True,
+                )
+                resp = conn.getresponse()
+                response_body = resp.read()
+                self.assertEqual(resp.status, 200)
+                self.assertEqual(
+                    response_body, json.dumps(openai_nonstream_response("qwen4")).encode("utf-8")
+                )
+            finally:
+                conn.close()
+            recorded = self.mock_requests_for("/v1/chat/completions")
+            self.assertEqual(len(recorded), 1)
+            self.assertEqual(recorded[0]["body"], raw)
+            self.assertEqual(recorded[0]["headers"].get("content-length"), str(len(raw)))
+            self.assertNotIn("transfer-encoding", recorded[0]["headers"])
+            records = read_records(handle["log"], "sess-chunked-request")
+            self.assertEqual(len(records), 1)
+            self.assertEqual(records[0]["memory_miss_reason"], "cold_session")
+            self.assertEqual(records[0]["upstream_status"], 200)
+            self.assertNotIn("Traceback", handle["stderr"])
+
+    def test_metric_extractor_only_reads_usage_and_timings_paths(self):
+        extractor = self.proxy_module.MetricExtractor()
+        extractor.consume_json_bytes(
+            json.dumps(
+                {
+                    "debug": {
+                        "usage": {"prompt_tokens_details": {"cached_tokens": 999}},
+                        "timings": {"prompt_ms": 999.0, "predicted_per_second": 999.0},
+                    },
+                    "message": {"debug": {"usage": {"cached_tokens": 888}}},
+                }
+            ).encode("utf-8")
+        )
+        self.assertIsNone(extractor.cached_tokens)
+        self.assertIsNone(extractor.prompt_ms)
+        self.assertIsNone(extractor.predicted_per_second)
+
+        extractor.consume_json_bytes(
+            json.dumps(
+                {
+                    "message": {"usage": {"cache_read_input_tokens": 77}},
+                    "usage": {"prompt_tokens_details": {"cached_tokens": 13}},
+                    "timings": {"prompt_ms": 12.5, "predicted_per_second": 40.0},
+                }
+            ).encode("utf-8")
+        )
+        self.assertEqual(extractor.cached_tokens, 13)
+        self.assertEqual(extractor.prompt_ms, 12.5)
+        self.assertEqual(extractor.predicted_per_second, 40.0)
+
     def test_incremental_streaming_not_buffered(self):
         gate = self.mock.add_gate("gate-incremental")
         with self.proxy_process() as handle:
@@ -891,6 +1009,23 @@ class KVTraceProxyTest(unittest.TestCase):
                 time.sleep(0.02)
             self.assertEqual(len(disconnect_records), 1)
             self.assertEqual(disconnect_records[0]["upstream_status"], 200)
+
+            retry_payload = {
+                "model": "qwen4",
+                "stream": False,
+                "messages": [{"role": "user", "content": "disconnect me"}],
+            }
+            status, _, _ = self.request_json(
+                handle["port"],
+                "POST",
+                "/v1/chat/completions",
+                retry_payload,
+                headers={"x-session-id": "sess-disconnect"},
+            )
+            self.assertEqual(status, 200)
+            retry_records = read_records(handle["log"], "sess-disconnect")
+            self.assertEqual(len(retry_records), 2)
+            self.assertEqual(retry_records[1]["memory_miss_reason"], "cold_session")
 
             status, headers, response_body = self.request_json(
                 handle["port"],

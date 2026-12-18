@@ -7,12 +7,14 @@ import ctypes
 import ctypes.util
 import json
 import os
+import re
 import sys
 import time
 
 PAGE_SIZE = os.sysconf("SC_PAGE_SIZE")
 CHUNK_SIZE = 64 * 1024 * 1024
 PLE_WARN_BYTES = 2048 * 1024 * 1024
+PLE_BASENAME_RE = re.compile(r"(^|[-_.])ple([-_.]|$)")
 
 _LIBC = ctypes.CDLL(ctypes.util.find_library("c") or "libc.so.6", use_errno=True)
 _LIBC.mmap.restype = ctypes.c_void_p
@@ -84,7 +86,7 @@ def read_meminfo() -> tuple[float, float]:
 
 
 def is_ple_path(path: str) -> bool:
-    return "ple" in os.path.basename(path).lower()
+    return bool(PLE_BASENAME_RE.search(os.path.basename(path).lower()))
 
 
 def warning_reason_for(path: str, resident_bytes: int) -> str | None:

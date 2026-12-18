@@ -88,7 +88,13 @@ Rules:
 [--append-concise-suffix TAG]`:
 - Forwards OpenAI `/v1/chat/completions` and Anthropic `/v1/messages`,
   streaming and non-streaming. Other paths pass through unchanged.
-- SSE responses stream chunk-by-chunk with no full-body buffering.
+- Incoming `Transfer-Encoding: chunked` request bodies are decoded and
+  forwarded with `Content-Length`; other transfer codings return HTTP 400.
+- SSE responses stream chunk-by-chunk with no full-body buffering. Backend
+  metrics are read only from top-level `usage`, top-level `timings`, and
+  Anthropic `message.usage`.
+- Session state commits only after a 2xx upstream response is fully delivered
+  without client disconnect or stream read error.
 - `--append-concise-suffix TAG` appends `TAG` to the model name on outgoing
   requests when the client did not already target that suffix.
 

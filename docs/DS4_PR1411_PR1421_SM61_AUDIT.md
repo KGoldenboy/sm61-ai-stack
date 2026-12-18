@@ -149,14 +149,16 @@ and `batch <= kMaxVerifyWindow` (`2559-2561`). The non-QSA GDN block is
 
 Artifact: `patches/ds4-sm61/pr1411-gdn-cudagraph-mtp.patch`. It is a plain
 `git diff` against Extensa HEAD `6e01452a` and changes two files (`2 files
-changed, 141 insertions(+), 44 deletions(-)`):
+changed, 144 insertions(+), 44 deletions(-)`):
 
 - `include/extensa/models/qwen4_moe/engine.hpp` (+12): private
   `GdnVerifyGraphEntry { gdn_idx, batch, branch_split, warmed, exec }`,
   `std::vector<GdnVerifyGraphEntry> gdn_verify_graphs_`, and
   `bool gdn_graph_dead_{false}`.
-- `src/models/qwen4_moe/engine.cpp`: env helper, release cleanup, and GDN
-  verify block wrapping in `run_gdn_ops` with the graph state machine.
+- `src/models/qwen4_moe/engine.cpp`: `<cstdlib>` include for `std::getenv`,
+  env helper, release cleanup, and GDN verify block wrapping in `run_gdn_ops`
+  with the graph state machine. `cuda_graph_exec_destroy` takes `void*`
+  (`include/extensa/core/memory.hpp:135`), matching the stored `exec` type.
 - Kernel code is unchanged: the patch only wraps the existing `q6_proj`,
   `ops::gemv_bf16_pair_batch`, and `kernels::gdn_*_window` calls in a lambda
   and schedules them through the existing graph helpers.
@@ -206,10 +208,8 @@ Opt-in and default behavior:
 - Static risks to watch in that gate:
   - The code was not compiled in this wave; it was checked against the
     current Extensa headers and `memory.cu` signatures only.
-  - The graph cache is unbounded per unique `(gdn_idx, batch, branch_split)`
-    shape. Typical MTP uses few shapes; if many batch/branch shapes occur,
-    graph count and device memory grow. Add a cap/eviction if long runs show
-    growth.
+  - The graph cache is capped at 64 `(gdn_idx, batch, branch_split)` entries;
+    any further new shape stays eager instead of growing graph/device memory.
   - `cuda_stream_sync` before capture stalls once per new key. This is only
     in the opt-in path.
   - If future engine changes reuse graph keys with different weight or state

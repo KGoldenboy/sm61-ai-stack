@@ -22,13 +22,22 @@ index 70edd1a..73982da 100644
      float* d_b_moe_inter_{nullptr};         // [16 * 8, 512]
      const uint8_t** d_g_unique_slots_{nullptr};
 diff --git a/src/models/qwen4_moe/engine.cpp b/src/models/qwen4_moe/engine.cpp
-index 9b536f1..c5289de 100644
+index 9b536f1..790c507 100644
 --- a/src/models/qwen4_moe/engine.cpp
 +++ b/src/models/qwen4_moe/engine.cpp
-@@ -17,6 +17,14 @@
+@@ -11,12 +11,23 @@
+ #include <chrono>
+ #include <cmath>
+ #include <cstdio>
++#include <cstdlib>
+ #include <cstring>
+ #include <fstream>
+ #include <numeric>
  
  namespace extensa::models::qwen4_moe {
  
++static constexpr size_t kMaxGdnVerifyGraphs = 64;
++
 +static bool gdn_verify_graph_env_on() {
 +    auto on = [](const char* v) {
 +        return v != nullptr && (std::strcmp(v, "1") == 0 || std::strcmp(v, "true") == 0 ||
@@ -40,7 +49,7 @@ index 9b536f1..c5289de 100644
  void compute_ple_row_ids(int32_t tok,
                           int32_t prev1,
                           int32_t prev2,
-@@ -72,6 +80,11 @@ void Qwen4Engine::release() {
+@@ -72,6 +83,11 @@ void Qwen4Engine::release() {
      vision_.release();
      cpu_pool_.shutdown();
      blas_.release();
@@ -52,7 +61,7 @@ index 9b536f1..c5289de 100644
      deferred_active_slots_ = 0xFFFFFFFFu;
      deferred_prompt_hits_.clear();
      if (ev_a_) { cuda_event_destroy(ev_a_); ev_a_ = nullptr; }
-@@ -2729,55 +2742,127 @@ bool Qwen4Engine::forward_chunk(const int32_t* token_ids,
+@@ -2729,55 +2745,127 @@ bool Qwen4Engine::forward_chunk(const int32_t* token_ids,
              float* gdn_conv_in = verify_mode
                  ? (d_verify_gdn_conv_in_ + static_cast<size_t>(gdn_idx) * kMaxVerifyWindow * S::kGdnQkvDim)
                  : d_b_tmp8192_;
@@ -167,7 +176,7 @@ index 9b536f1..c5289de 100644
 +                        gdn_entry->warmed = false;
 +                        gdn_graph_dead_ = true;
 +                    }
-+                } else if (gdn_entry == nullptr) {
++                } else if (gdn_entry == nullptr && gdn_verify_graphs_.size() < kMaxGdnVerifyGraphs) {
 +                    GdnVerifyGraphEntry entry;
 +                    entry.gdn_idx = gdn_idx;
 +                    entry.batch = batch;

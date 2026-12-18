@@ -157,6 +157,12 @@ class PlePagecacheAuditTests(unittest.TestCase):
             "PAGE_CACHE_PRESSURE_WARN",
         )
         self.assertIsNone(AUDIT.warning_reason_for("model.gguf", 8192 * 1048576))
+        for name in ("sample.gguf", "example.gguf", "simple.gguf", "triple.gguf"):
+            self.assertIsNone(AUDIT.warning_reason_for(name, 8192 * 1048576), msg=name)
+        self.assertEqual(
+            AUDIT.warning_reason_for("ple-model.gguf", 4096 * 1048576),
+            "PAGE_CACHE_PRESSURE_WARN",
+        )
         with mock.patch.object(
             AUDIT, "probe_file", return_value=(2049 * 1048576, 4096 * 1048576)
         ), mock.patch.object(AUDIT, "read_meminfo", return_value=(100.0, 200.0)):

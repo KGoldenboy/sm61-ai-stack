@@ -181,6 +181,7 @@ print_server_flags() {
 }
 
 if (( DRY_RUN == 1 )); then
+  trap - EXIT
   if [[ ! -f "$MODEL" ]]; then
     printf 'warning: model file not found (dry run): %s\n' "$MODEL" >&2
   fi
@@ -191,6 +192,7 @@ if (( DRY_RUN == 1 )); then
   print_generator_cmd
   printf 'llama-server flags:\n'
   print_server_flags
+  printf 'dry-run prompt files kept for command replay: %s\n' "$TMP_DIR"
   exit 0
 fi
 
