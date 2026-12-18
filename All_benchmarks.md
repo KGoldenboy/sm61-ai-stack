@@ -327,8 +327,9 @@ Run: `$HOME/apps/TTI/run_vid.sh <profile> "prompt"`
 
 ## 4. DS4 gem port checks (2026-12-18)
 
-CPU-only live checks on the merged ports. No GPU engine benchmark, full CUDA
-build, or live steering vector run was performed.
+Live checks on the merged ports. Extensa was compiled and A/B tested with CUDA
+12.8 `sm_61`; no other GPU engine benchmark or live steering vector run was
+performed.
 
 ### 4.1 PLE page-cache residency (`scripts/ple-pagecache-audit.py`)
 
@@ -364,8 +365,35 @@ hit rate 33.33 %, mean `prefix_hit_ratio` 0.3333, proxy `latency_ms`
   `cuda/mmq/ds4_mmq.cu`, `ds4_rocm.cu` 0 hits. PR #1411 worktree
   `ds4_cuda.cu` 7 hits (shifted lines), `ds4_qwen4_cuda.cuh` 1 hit (line 364);
   PR #1411 changes only `ds4.c`.
-- Extensa opt-in patch: `git apply --check` passed only; no compile or GPU
-  A/B was run.
+- Extensa opt-in patch: compiled with `/home/arco/cuda-12.8/bin/nvcc`
+  (V12.8.61, `sm_61`); `extensa-test` 82 PASS / 3 SKIP. See 4.5 for A/B.
+
+### 4.5 Extensa MTP verify GDN graph A/B (`EXTENSA_MTP_GDN_GRAPH=0` vs `1`)
+
+Built `/home/arco/apps/extensa` (`6e01452`) with the patch, CUDA 12.8 `sm_61`.
+Model `qwen4-35b-a3b-nvfp4` + DFlash2, `EXTENSA_CPU_THREADS=4
+EXTENSA_DISABLE_THP_PIN=1`, `--temp 0 --seed 42 --max-tokens 256`, fresh warm
+profile copy per run. Prompts: 3,751 tok (`--ctx 4096`) and 32,237 tok
+(`--ctx 32768`). ABBA order; host load average was ~2.5-3.8 during the runs.
+
+| Context | Arm | Prefill tok/s (run1 / run2) | Decode tok/s (run1 / run2) | Peak VRAM | Slots (warm) | Prefill hit | Decode hit |
+|---|---|---:|---:|---:|---|---:|---:|
+| 4K | env=0 | 475.4 / 470.0 | 38.15 / 35.96 | 8,047 MiB | 3,420/10,240 (3,420) | 74.5 % | 79.0 / 80.5 % |
+| 4K | env=1 | 472.0 / 472.8 | 32.66 / 47.04 | 8,085 MiB | 3,420/10,240 (3,420) | 74.5 % | 78.4 / 77.2 % |
+| 32K | env=0 | 455.3 / 453.2 | 23.86 / 35.56 | 8,047 MiB | 3,420/10,240 (3,420) | 70.5 % | 84.5 / 84.6 % |
+| 32K | env=1 | 452.6 / 452.8 | 26.37 / 29.66 | 8,087 MiB | 3,420/10,240 (3,420) | 70.5 % | 84.2 / 84.4 % |
+
+- Graph cache: entries 210-270, captures 210-240, replays 1,290-1,650,
+  **fallbacks 0**. Same-process graph-vs-eager GDN sub-block parity:
+  **240/240** checks at 4K and **210/210** at 32K, **0 mismatches**.
+- End-to-end greedy token hashes differ across separate runs even
+  baseline-vs-baseline (pre-existing MoE `atomicAdd` order variance); strict
+  cross-run bit-exact token parity is not achievable without a deterministic
+  MoE accumulation change.
+- Decode means: 4K 37.06 -> 39.85 tok/s (+7.5 %, inside noise); 32K
+  29.71 -> 28.02 tok/s (-5.7 %, inside noise). Prefill -0.1 % / -0.3 %.
+  Peak VRAM +38-40 MiB; slots and prefill cache hit unchanged, no slot loss
+  or eviction signal. No clear speedup: keep `EXTENSA_MTP_GDN_GRAPH` off.
 
 ## 5. Known gaps
 

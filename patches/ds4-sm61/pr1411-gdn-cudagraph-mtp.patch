@@ -1,8 +1,8 @@
 diff --git a/include/extensa/models/qwen4_moe/engine.hpp b/include/extensa/models/qwen4_moe/engine.hpp
-index 70edd1a..73982da 100644
+index 70edd1a..4947e43 100644
 --- a/include/extensa/models/qwen4_moe/engine.hpp
 +++ b/include/extensa/models/qwen4_moe/engine.hpp
-@@ -491,6 +491,18 @@ private:
+@@ -491,6 +491,23 @@ private:
      int32_t* d_pen_ids_{nullptr};
      uint32_t* d_pen_counts_{nullptr};
  
@@ -17,15 +17,20 @@ index 70edd1a..73982da 100644
 +    };
 +    std::vector<GdnVerifyGraphEntry> gdn_verify_graphs_;
 +    bool gdn_graph_dead_{false};
++    uint64_t gdn_graph_captures_{0};
++    uint64_t gdn_graph_replays_{0};
++    uint64_t gdn_graph_fallbacks_{0};
++    uint64_t gdn_graph_parity_checks_{0};
++    uint64_t gdn_graph_parity_mismatches_{0};
 +
      // Grouped GPU MoE scratch (Stage 4 R2+R5: kMaxPrefillBatch 32->16, d_w_bf16_scratch_ borrowed during GPU prefill!)
      float* d_b_moe_inter_{nullptr};         // [16 * 8, 512]
      const uint8_t** d_g_unique_slots_{nullptr};
 diff --git a/src/models/qwen4_moe/engine.cpp b/src/models/qwen4_moe/engine.cpp
-index 9b536f1..790c507 100644
+index 9b536f1..7b98f04 100644
 --- a/src/models/qwen4_moe/engine.cpp
 +++ b/src/models/qwen4_moe/engine.cpp
-@@ -11,12 +11,23 @@
+@@ -11,12 +11,31 @@
  #include <chrono>
  #include <cmath>
  #include <cstdio>
@@ -36,7 +41,7 @@ index 9b536f1..790c507 100644
  
  namespace extensa::models::qwen4_moe {
  
-+static constexpr size_t kMaxGdnVerifyGraphs = 64;
++static constexpr size_t kMaxGdnVerifyGraphs = 512;
 +
 +static bool gdn_verify_graph_env_on() {
 +    auto on = [](const char* v) {
@@ -46,22 +51,49 @@ index 9b536f1..790c507 100644
 +    return on(std::getenv("EXTENSA_MTP_GDN_GRAPH")) || on(std::getenv("SM61_MTP_GDN_GRAPH"));
 +}
 +
++static bool gdn_verify_graph_parity_env_on() {
++    auto on = [](const char* v) {
++        return v != nullptr && (std::strcmp(v, "1") == 0 || std::strcmp(v, "true") == 0 ||
++                                std::strcmp(v, "TRUE") == 0 || std::strcmp(v, "yes") == 0);
++    };
++    return on(std::getenv("EXTENSA_MTP_GDN_GRAPH_PARITY")) || on(std::getenv("SM61_MTP_GDN_GRAPH_PARITY"));
++}
++
  void compute_ple_row_ids(int32_t tok,
                           int32_t prev1,
                           int32_t prev2,
-@@ -72,6 +83,11 @@ void Qwen4Engine::release() {
+@@ -72,6 +91,30 @@ void Qwen4Engine::release() {
      vision_.release();
      cpu_pool_.shutdown();
      blas_.release();
++    if (gdn_graph_captures_ != 0 || gdn_graph_replays_ != 0 || gdn_graph_fallbacks_ != 0) {
++        std::fprintf(stderr,
++                     "[extensa] sm61 GDN verify graphs: entries=%zu captures=%llu replays=%llu fallbacks=%llu%s\n",
++                     gdn_verify_graphs_.size(),
++                     static_cast<unsigned long long>(gdn_graph_captures_),
++                     static_cast<unsigned long long>(gdn_graph_replays_),
++                     static_cast<unsigned long long>(gdn_graph_fallbacks_),
++                     gdn_graph_dead_ ? " (disabled after error)" : "");
++    }
++    if (gdn_graph_parity_checks_ != 0) {
++        std::fprintf(stderr, "[extensa] sm61 GDN graph parity: checks=%llu mismatches=%llu\n",
++                     static_cast<unsigned long long>(gdn_graph_parity_checks_),
++                     static_cast<unsigned long long>(gdn_graph_parity_mismatches_));
++    }
 +    for (auto& g : gdn_verify_graphs_) {
 +        if (g.exec != nullptr) cuda_graph_exec_destroy(g.exec);
 +    }
 +    gdn_verify_graphs_.clear();
 +    gdn_graph_dead_ = false;
++    gdn_graph_captures_ = 0;
++    gdn_graph_replays_ = 0;
++    gdn_graph_fallbacks_ = 0;
++    gdn_graph_parity_checks_ = 0;
++    gdn_graph_parity_mismatches_ = 0;
      deferred_active_slots_ = 0xFFFFFFFFu;
      deferred_prompt_hits_.clear();
      if (ev_a_) { cuda_event_destroy(ev_a_); ev_a_ = nullptr; }
-@@ -2729,55 +2745,127 @@ bool Qwen4Engine::forward_chunk(const int32_t* token_ids,
+@@ -2729,55 +2772,159 @@ bool Qwen4Engine::forward_chunk(const int32_t* token_ids,
              float* gdn_conv_in = verify_mode
                  ? (d_verify_gdn_conv_in_ + static_cast<size_t>(gdn_idx) * kMaxVerifyWindow * S::kGdnQkvDim)
                  : d_b_tmp8192_;
@@ -159,7 +191,7 @@ index 9b536f1..790c507 100644
 +            bool gdn_ran = false;
 +            bool gdn_capture_tried = false;
 +            GdnVerifyGraphEntry* gdn_entry = nullptr;
-+            if (verify_mode && !profile_ && !gdn_graph_dead_ && gdn_verify_graph_env_on()) {
++            if (verify_mode && branch_split == 0u && !profile_ && !gdn_graph_dead_ && gdn_verify_graph_env_on()) {
 +                for (auto& g : gdn_verify_graphs_) {
 +                    if (g.gdn_idx == gdn_idx && g.batch == batch && g.branch_split == branch_split) {
 +                        gdn_entry = &g;
@@ -169,12 +201,14 @@ index 9b536f1..790c507 100644
 +                if (gdn_entry != nullptr && gdn_entry->exec != nullptr) {
 +                    if (cuda_graph_launch(gdn_entry->exec, stream_, err)) {
 +                        gdn_ran = true;
++                        ++gdn_graph_replays_;
 +                    } else {
 +                        err.clear();
 +                        cuda_graph_exec_destroy(gdn_entry->exec);
 +                        gdn_entry->exec = nullptr;
 +                        gdn_entry->warmed = false;
 +                        gdn_graph_dead_ = true;
++                        ++gdn_graph_fallbacks_;
 +                    }
 +                } else if (gdn_entry == nullptr && gdn_verify_graphs_.size() < kMaxGdnVerifyGraphs) {
 +                    GdnVerifyGraphEntry entry;
@@ -183,9 +217,22 @@ index 9b536f1..790c507 100644
 +                    entry.branch_split = branch_split;
 +                    gdn_verify_graphs_.push_back(entry);
 +                    gdn_entry = &gdn_verify_graphs_.back();
++                } else if (gdn_entry == nullptr) {
++                    ++gdn_graph_fallbacks_;
 +                }
 +                if (!gdn_ran && gdn_entry != nullptr && gdn_entry->warmed && gdn_entry->exec == nullptr) {
 +                    gdn_capture_tried = true;
++                    const bool parity_check = gdn_verify_graph_parity_env_on();
++                    const size_t parity_elems = static_cast<size_t>(batch) * S::kHiddenSize;
++                    std::vector<float> eager_parity;
++                    if (parity_check) {
++                        if (!run_gdn_ops()) return false;
++                        eager_parity.resize(parity_elems);
++                        if (!cuda_copy_d2h_async(eager_parity.data(), d_b_block_out_,
++                                                 parity_elems * sizeof(float), stream_, err)) {
++                            return false;
++                        }
++                    }
 +                    if (!cuda_stream_sync(stream_, err)) return false;
 +                    std::string cap_err;
 +                    err.clear();
@@ -199,18 +246,35 @@ index 9b536f1..790c507 100644
 +                        } else {
 +                            if (exec != nullptr) cuda_graph_exec_destroy(exec);
 +                            gdn_graph_dead_ = true;
++                            ++gdn_graph_fallbacks_;
 +                        }
 +                    } else {
 +                        gdn_graph_dead_ = true;
++                        ++gdn_graph_fallbacks_;
 +                    }
 +                    if (gdn_entry->exec != nullptr) {
 +                        if (cuda_graph_launch(gdn_entry->exec, stream_, err)) {
 +                            gdn_ran = true;
++                            ++gdn_graph_captures_;
++                            if (parity_check) {
++                                std::vector<float> graph_out(parity_elems);
++                                if (!cuda_copy_d2h_async(graph_out.data(), d_b_block_out_,
++                                                         parity_elems * sizeof(float), stream_, err)) {
++                                    return false;
++                                }
++                                if (!cuda_stream_sync(stream_, err)) return false;
++                                ++gdn_graph_parity_checks_;
++                                if (std::memcmp(eager_parity.data(), graph_out.data(),
++                                                parity_elems * sizeof(float)) != 0) {
++                                    ++gdn_graph_parity_mismatches_;
++                                }
++                            }
 +                        } else {
 +                            err.clear();
 +                            cuda_graph_exec_destroy(gdn_entry->exec);
 +                            gdn_entry->exec = nullptr;
 +                            gdn_graph_dead_ = true;
++                            ++gdn_graph_fallbacks_;
 +                        }
 +                    }
 +                }

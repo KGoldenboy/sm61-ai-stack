@@ -1,9 +1,11 @@
 # DS4 PR #1411 and PR #1421 sm_61 Audit
 
-Scope D audit for the ds4 -> sm_61 port. Read-only inspection of the ds4
-reference branches, the local engine checkouts, and synthetic CPU-side PTX
-checks with `/home/arco/cuda-12.8/bin/nvcc` (`V12.8.61`). No GPU was used, no
-model weights were read, and no full CMake or full-engine build was run.
+Scope D audit for the ds4 -> sm_61 port. Initial inspection of the ds4
+reference branches, local engine checkouts, and synthetic PTX checks with
+`/home/arco/cuda-12.8/bin/nvcc` (`V12.8.61`) was static and read-only. The
+Verification subsection in Section 4 records the subsequent CUDA 12.8 `sm_61`
+Extensa compile, unit suite, and A/B run. No model weights were modified;
+PR #1421 was not built.
 
 ## 1. Method and revisions
 
@@ -90,8 +92,8 @@ and state machine in `ds4_cuda.cu`.
   (`ds4_cuda.cu:1038-1057`), which also requires a single GPU.
 - sm_61 assessment: PR #1411 adds no kernels and no arch-specific PTX. It
   reuses stream capture and existing Qwen4 kernels. No sm_61-specific static
-  blocker was found; runtime validation of the full build is still a Wave 2
-  gate.
+  blocker was found; the local Extensa port was compiled and run later
+  (Section 4), while upstream ds4 itself was not rebuilt.
 
 ## 3. Local engine matrix: GDN under MTP verify
 
@@ -149,16 +151,16 @@ and `batch <= kMaxVerifyWindow` (`2559-2561`). The non-QSA GDN block is
 
 Artifact: `patches/ds4-sm61/pr1411-gdn-cudagraph-mtp.patch`. It is a plain
 `git diff` against Extensa HEAD `6e01452a` and changes two files (`2 files
-changed, 144 insertions(+), 44 deletions(-)`):
+changed, 208 insertions(+), 44 deletions(-)`):
 
-- `include/extensa/models/qwen4_moe/engine.hpp` (+12): private
+- `include/extensa/models/qwen4_moe/engine.hpp` (+17): private
   `GdnVerifyGraphEntry { gdn_idx, batch, branch_split, warmed, exec }`,
-  `std::vector<GdnVerifyGraphEntry> gdn_verify_graphs_`, and
-  `bool gdn_graph_dead_{false}`.
+  `std::vector<GdnVerifyGraphEntry> gdn_verify_graphs_`,
+  `bool gdn_graph_dead_{false}`, and capture/replay/fallback/parity counters.
 - `src/models/qwen4_moe/engine.cpp`: `<cstdlib>` include for `std::getenv`,
-  env helper, release cleanup, and GDN verify block wrapping in `run_gdn_ops`
-  with the graph state machine. `cuda_graph_exec_destroy` takes `void*`
-  (`include/extensa/core/memory.hpp:135`), matching the stored `exec` type.
+  env helpers, release cleanup/diagnostics, and GDN verify block wrapping in
+  `run_gdn_ops` with the graph state machine. `cuda_graph_exec_destroy` takes
+  `void*` (`include/extensa/core/memory.hpp:135`), matching stored `exec`.
 - Kernel code is unchanged: the patch only wraps the existing `q6_proj`,
   `ops::gemv_bf16_pair_batch`, and `kernels::gdn_*_window` calls in a lambda
   and schedules them through the existing graph helpers.
@@ -171,11 +173,11 @@ Opt-in and default behavior:
   `gdn_graph_dead_` is true, none of the graph blocks execute. The same GDN
   lambda runs eagerly as before, so default behavior and allocation are
   unchanged.
-- Graph entry key is `(gdn_idx, batch, branch_split)`. All device pointers in
-  the captured launches are engine-owned and fixed for a given key: weights
-  and layer buffers for `gdn_idx`, verify slices for `gdn_idx`, and batch
-  shape for `batch`/`branch_split`. `branch_split` is included because the
-  GDN window kernels take it as a behavior flag.
+- Graph eligibility is limited to `branch_split == 0` (non-tree verify).
+  Tree Branch-B shapes (`branch_split > 0`) stay eager to bound cache
+  cardinality and VRAM; non-tree shapes key by `(gdn_idx, batch)`, also
+  including `branch_split` in the stored key. The cache is capped at 512
+  entries.
 - State machine per key:
   - First sight allocates an entry, runs `run_gdn_ops()` eagerly, and marks
     `warmed = true`. This also forces one-time lazy scratch allocation
@@ -188,35 +190,59 @@ Opt-in and default behavior:
   - Any capture or launch failure sets `gdn_graph_dead_ = true`; the entry is
     not reused and the code falls back to eager `run_gdn_ops()` for the
     current and later calls.
-- Cleanup: `Qwen4Engine::release()` destroys every stored graph exec,
-  clears the vector, and resets `gdn_graph_dead_ = false`. `init()` calls
-  `release()` first, so re-init with new weights/streams cannot reuse stale
-  graphs.
+- Diagnostic env `EXTENSA_MTP_GDN_GRAPH_PARITY=1` (alias
+  `SM61_MTP_GDN_GRAPH_PARITY=1`) runs `run_gdn_ops()` eagerly once at capture
+  time, compares `d_b_block_out_` bit-for-bit (`memcmp`) against the graph
+  launch on the same inputs, and reports counters at `release()`.
+- Cleanup: `Qwen4Engine::release()` prints graph counters, destroys every
+  stored graph exec, clears the vector, and resets dead/counter state.
+  `init()` calls `release()` first, so re-init with new weights/streams cannot
+  reuse stale graphs.
 
-### Verification, parity plan, and known uncertainty
+### Verification, parity, and measured results (2026-12-18)
 
-- Verified now: `git -C /home/arco/apps/extensa apply --check
-  patches/ds4-sm61/pr1411-gdn-cudagraph-mtp.patch` passes. No full CMake or
-  nvcc compile of patched Extensa was run in Wave 2, and no GPU execution was
-  done.
-- Wave 2 parity gate: build Extensa with CUDA 12.8 for sm_61, run identical
-  MTP verify inputs with the env unset and with `EXTENSA_MTP_GDN_GRAPH=1`,
-  and compare verify logits/argmax/accepted lengths and post-commit GDN
-  state/history bit-for-bit. Replay uses the same kernels and captured
-  arguments, so bit-identical output is expected, but this must be observed.
-  Throughput gains are unknown and must not be assumed before measurement.
-- Static risks to watch in that gate:
-  - The code was not compiled in this wave; it was checked against the
-    current Extensa headers and `memory.cu` signatures only.
-  - The graph cache is capped at 64 `(gdn_idx, batch, branch_split)` entries;
-    any further new shape stays eager instead of growing graph/device memory.
-  - `cuda_stream_sync` before capture stalls once per new key. This is only
-    in the opt-in path.
-  - If future engine changes reuse graph keys with different weight or state
-    pointers without `release()`, entries must be invalidated; current code
-    has fixed engine-owned pointers per key.
-  - Profiling (`profile_`) disables this feature to avoid event sync during
-    capture and measurement skew.
+- Built `/home/arco/apps/extensa` at `6e01452` with
+  `/home/arco/cuda-12.8/bin/nvcc` (`V12.8.61`, `-gencode
+  arch=compute_61,code=sm_61`) and `/usr/bin/ninja`: build succeeded
+  (`build/extensa`, `build/extensa-test`).
+- `build/extensa-test`: **82 PASS, 3 SKIP, ALL EXTENSA UNIT TESTS PASSED**.
+- Live runs: model `/mnt/ssd/qwen4-nvme/extensa/qwen4-35b-a3b-nvfp4` +
+  DFlash2 drafter, `EXTENSA_CPU_THREADS=4 EXTENSA_DISABLE_THP_PIN=1`,
+  `--temp 0 --seed 42 --max-tokens 256`, fresh copy of the warm profile per
+  run, prompts 3,751 tokens (`--ctx 4096`) and 32,237 tokens (`--ctx 32768`).
+- Graph activation (env=1): entries 210-270, captures 210-240, replays
+  1,290-1,650 per run, **fallbacks=0** in all runs.
+- Bitwise graph-vs-eager GDN sub-block parity: **240 checks / 0 mismatches**
+  at 4K and **210 checks / 0 mismatches** at 32K (separate parity-enabled
+  runs, same binary and seed/temp flags).
+- End-to-end greedy output parity across processes is **not reproducible in
+  current Extensa even baseline-vs-baseline**: e.g. 4K baseline hashes differ
+  after 304 chars and 32K baseline hashes differ after 222 chars. Root cause
+  is pre-existing non-deterministic FP32 `atomicAdd` ordering in grouped MoE
+  down accumulation (`src/ops/gemv.cu:2475-2476` and sibling accum kernels),
+  outside this patch. Same-process graph parity proves the captured GDN
+  kernels reproduce eager bits; full token-stream determinism needs a
+  separate deterministic MoE accumulation change.
+- ABBA tok/s and VRAM (mean of two runs per arm; desktop load average
+  ~2.5-3.8 caused high CPU-arm noise, `miss_cpu` 2.2-6.6 s):
+
+| Context | Arm | Prefill tok/s | Decode tok/s | Peak VRAM | Slots (warm) | Prefill hit | Decode hit |
+|---|---|---:|---:|---:|---|---:|---:|
+| 4K (ctx 4096) | env=0 | 475.4 / 470.0 | 38.15 / 35.96 | 8,047 MiB | 3,420/10,240 (3,420) | 74.5 % | 79.0 / 80.5 % |
+| 4K (ctx 4096) | env=1 | 472.0 / 472.8 | 32.66 / 47.04 | 8,085 MiB | 3,420/10,240 (3,420) | 74.5 % | 78.4 / 77.2 % |
+| 32K (ctx 32768) | env=0 | 455.3 / 453.2 | 23.86 / 35.56 | 8,047 MiB | 3,420/10,240 (3,420) | 70.5 % | 84.5 / 84.6 % |
+| 32K (ctx 32768) | env=1 | 452.6 / 452.8 | 26.37 / 29.66 | 8,087 MiB | 3,420/10,240 (3,420) | 70.5 % | 84.2 / 84.4 % |
+
+- Means: 4K decode 37.06 -> 39.85 tok/s (+7.5 %, inside noise), 32K decode
+  29.71 -> 28.02 tok/s (-5.7 %, inside noise); prefill -0.1 % / -0.3 %.
+  Peak VRAM +38-40 MiB (8,047 -> 8,085/8,087 MiB; ~105 MiB left under 8,192),
+  no slot loss or eviction signal (resident/warm slots 3,420 identical,
+  prefill hit identical, decode hit within 0.2-1.6 pts of different
+  nondeterministic token trajectories). No clear speedup is demonstrated;
+  keep the patch opt-in/off by default.
+- Remaining risks: 512-entry cache can grow VRAM by ~60-80 MiB for many
+  batch shapes; `cuda_stream_sync` stalls once per new key; graph keys assume
+  fixed engine-owned pointers per key; `profile_` disables capture.
 
 ## 5. PR #1421 audit for sm_61
 
@@ -333,10 +359,10 @@ Observed verification results (this workspace):
 
 ### Static audit versus actual compile
 
-Everything above is static inspection plus tiny synthetic PTX tests. No full
-`nvcc` translation-unit compile, full `ptxas` pass, CMake build, GPU
-execution, or benchmark was performed. The checker's preprocessor tracker does
-not expand macros (`DS4_CUDA_HAVE_MXF4`, includes, templates), so it produces
-policy hits for macro-gated code and cannot prove a full translation unit
-compiles. Wave 2 must run the real CUDA 12.8 `sm_61` build and parity tests
-for Extensa and for any adopted PR #1421 pieces.
+The checker/preprocessor findings remain static inspection plus tiny synthetic
+PTX tests; PR #1421 was not compiled or GPU-tested. Extensa was subsequently
+compiled, unit-tested, and A/B run as recorded under Section 4. The checker's
+preprocessor tracker does not expand macros (`DS4_CUDA_HAVE_MXF4`, includes,
+templates), so it produces policy hits for macro-gated code and cannot prove a
+translation unit compiles; a real CUDA 12.8 `sm_61` build and parity tests are
+still required for any adopted PR #1421 pieces.

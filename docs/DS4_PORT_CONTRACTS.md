@@ -262,7 +262,13 @@ runtime behavior change is opt-in via environment variables.
   `L2::256B`/`no_allocate`/`ld.global.nc` constructs in PR #1421.
 - Patch artifact target: Extensa `Qwen4Engine::forward_chunk` GDN verify block
   (`engine.cpp:2726-2782`) with opt-in `EXTENSA_MTP_GDN_GRAPH=1`, graph cache
-  keyed by `(gdn_idx, batch, branch_split)`, reuse `memory.cu:398-425`,
+  keyed by `(gdn_idx, batch, branch_split)`, capped at 512 entries, capturing
+  non-tree verify (`branch_split == 0`) only, reuse `memory.cu:398-425`,
   fallback eager on failure, destroy graphs in destructor/release, no kernel
-  changes. Patch must be a plain git diff kept in
-  `patches/ds4-sm61/pr1411-gdn-cudagraph-mtp.patch` (never apply in Wave 2).
+  changes. Diagnostic `EXTENSA_MTP_GDN_GRAPH_PARITY=1` compares each captured
+  graph with eager bit-for-bit. Patch is a plain git diff kept in
+  `patches/ds4-sm61/pr1411-gdn-cudagraph-mtp.patch` (not committed to the
+  Extensa engine source by the stack repo). Later validation: Extensa built
+  with CUDA 12.8 `sm_61`, unit suite 82 PASS / 3 SKIP, 240/240 and 210/210
+  graph bitwise parity checks, zero fallbacks, but no clear A/B tok/s gain and
+  +38-40 MiB peak VRAM; keep opt-in off.

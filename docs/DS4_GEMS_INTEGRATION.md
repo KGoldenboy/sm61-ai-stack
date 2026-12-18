@@ -218,10 +218,25 @@ layers under MTP verify. Extensa was the only gap: its GDN verify sub-block
 in `Qwen4Engine::forward_chunk` runs eagerly while DFlash2 drafting is graphed.
 The patch wraps only that sub-block with opt-in
 `EXTENSA_MTP_GDN_GRAPH=1` (alias `SM61_MTP_GDN_GRAPH=1`), keyed by
-`(gdn_idx, batch, branch_split)`, capped at 64 graph entries, with eager warm
-pass, capture/replay, eager fallback, and graph cleanup in `release()`. The
-patch includes `<cstdlib>` for `std::getenv` and stores `void*` matching
-`cuda_graph_exec_destroy(void*)`. Default behavior is unchanged.
+`(gdn_idx, batch, branch_split)`, capped at 512 graph entries, with eager warm
+pass, capture/replay, eager fallback, and graph cleanup in `release()`. Only
+non-tree verify (`branch_split == 0`) is captured; tree Branch-B shapes stay
+eager to bound cache cardinality and VRAM. The patch includes `<cstdlib>` for
+`std::getenv` and stores `void*` matching `cuda_graph_exec_destroy(void*)`.
+Default behavior is unchanged. Diagnostic env
+`EXTENSA_MTP_GDN_GRAPH_PARITY=1` compares each newly captured graph against
+eager on identical inputs bit-for-bit.
+
+Built on 2026-12-18 with CUDA 12.8 `sm_61`: compile OK, unit suite 82 PASS /
+3 SKIP. Live 4K/32K A/B (`--temp 0 --seed 42`, 256 tokens) ran with zero graph
+fallbacks; graph-vs-eager GDN sub-block parity was 240/0 and 210/0 mismatches.
+End-to-end greedy token streams still vary across separate runs because
+Extensa's existing MoE `atomicAdd` accumulation order varies; baseline-vs-
+baseline hashes differ, so end-to-end bit-exactness is blocked by pre-existing
+engine nondeterminism, not graph replay. Mean decode tok/s was 37.06 -> 39.85
+at 4K (+7.5 %, noisy) and 29.71 -> 28.02 at 32K (-5.7 %, noisy), prefill
+neutral (-0.1 % / -0.3 %), peak VRAM 8,047 -> 8,085/8,087 MiB, resident
+slots unchanged at 3,420/10,240. No clear speedup; keep opt-in/off by default.
 
 PR #1421 findings: the new `ds4_mistral5_cuda.cuh` (Shortcut MoE, MXFP4, GDP)
 is scalar FP32/FP4 compatible on sm_61; `ds4_mmq.cu` and `ds4_rocm.cu` scan
@@ -234,9 +249,12 @@ fallback before adopting Mistral 5 on Pascal. Synthetic PTX checks confirm
 `__nv_bfloat16` conversion and `__syncwarp()` compile on sm_61, which does not
 make BF16 cuBLAS GEMM work.
 
-Status: patch `git apply --check` passes; no full Extensa compile, no GPU
-parity run, and no PR #1411 benchmark was performed. Treat the patch as
-optional and unvalidated at runtime until built with CUDA 12.8 and A/B checked.
+Status: Extensa compiled and passed unit tests, live graph activation, and
+graph-vs-eager bitwise GDN sub-block parity. End-to-end `--temp 0 --seed 42`
+cross-run parity is not achievable while Extensa's existing MoE `atomicAdd`
+order varies between runs; performance A/B was CPU-noise dominated with no
+clear gain and +38-40 MiB peak VRAM. Keep the patch opt-in/off by default
+until a clean idle benchmark shows a benefit.
 
 ## 5. Verification and safety checks
 
