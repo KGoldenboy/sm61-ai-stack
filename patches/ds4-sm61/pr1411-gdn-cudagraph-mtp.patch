@@ -1,0 +1,226 @@
+diff --git a/include/extensa/models/qwen4_moe/engine.hpp b/include/extensa/models/qwen4_moe/engine.hpp
+index 70edd1a..73982da 100644
+--- a/include/extensa/models/qwen4_moe/engine.hpp
++++ b/include/extensa/models/qwen4_moe/engine.hpp
+@@ -491,6 +491,18 @@ private:
+     int32_t* d_pen_ids_{nullptr};
+     uint32_t* d_pen_counts_{nullptr};
+ 
++    // Opt-in MTP verify GDN sub-block CUDA graphs (EXTENSA_MTP_GDN_GRAPH=1, alias SM61_MTP_GDN_GRAPH=1).
++    // Keyed by (gdn_idx, batch, branch_split); first sight warms eagerly, second captures, later replays.
++    struct GdnVerifyGraphEntry {
++        uint32_t gdn_idx{0};
++        uint32_t batch{0};
++        uint32_t branch_split{0};
++        bool warmed{false};
++        void* exec{nullptr};
++    };
++    std::vector<GdnVerifyGraphEntry> gdn_verify_graphs_;
++    bool gdn_graph_dead_{false};
++
+     // Grouped GPU MoE scratch (Stage 4 R2+R5: kMaxPrefillBatch 32->16, d_w_bf16_scratch_ borrowed during GPU prefill!)
+     float* d_b_moe_inter_{nullptr};         // [16 * 8, 512]
+     const uint8_t** d_g_unique_slots_{nullptr};
+diff --git a/src/models/qwen4_moe/engine.cpp b/src/models/qwen4_moe/engine.cpp
+index 9b536f1..c5289de 100644
+--- a/src/models/qwen4_moe/engine.cpp
++++ b/src/models/qwen4_moe/engine.cpp
+@@ -17,6 +17,14 @@
+ 
+ namespace extensa::models::qwen4_moe {
+ 
++static bool gdn_verify_graph_env_on() {
++    auto on = [](const char* v) {
++        return v != nullptr && (std::strcmp(v, "1") == 0 || std::strcmp(v, "true") == 0 ||
++                                std::strcmp(v, "TRUE") == 0 || std::strcmp(v, "yes") == 0);
++    };
++    return on(std::getenv("EXTENSA_MTP_GDN_GRAPH")) || on(std::getenv("SM61_MTP_GDN_GRAPH"));
++}
++
+ void compute_ple_row_ids(int32_t tok,
+                          int32_t prev1,
+                          int32_t prev2,
+@@ -72,6 +80,11 @@ void Qwen4Engine::release() {
+     vision_.release();
+     cpu_pool_.shutdown();
+     blas_.release();
++    for (auto& g : gdn_verify_graphs_) {
++        if (g.exec != nullptr) cuda_graph_exec_destroy(g.exec);
++    }
++    gdn_verify_graphs_.clear();
++    gdn_graph_dead_ = false;
+     deferred_active_slots_ = 0xFFFFFFFFu;
+     deferred_prompt_hits_.clear();
+     if (ev_a_) { cuda_event_destroy(ev_a_); ev_a_ = nullptr; }
+@@ -2729,55 +2742,127 @@ bool Qwen4Engine::forward_chunk(const int32_t* token_ids,
+             float* gdn_conv_in = verify_mode
+                 ? (d_verify_gdn_conv_in_ + static_cast<size_t>(gdn_idx) * kMaxVerifyWindow * S::kGdnQkvDim)
+                 : d_b_tmp8192_;
+-            if (!q6_proj(lw.gdn_qkv, d_b_mixed_, gdn_conv_in)) return false;
+-            if (!q6_proj(lw.gdn_z, d_b_mixed_, d_b_tmp4096_)) return false;
+-            for (uint32_t off = 0u; off < batch; off += 8u) {
+-                const uint32_t b = std::min<uint32_t>(8u, batch - off);
+-                if (!ops::gemv_bf16_pair_batch(lw.gdn_in_a, lw.gdn_in_b,
+-                                               d_b_mixed_ + static_cast<size_t>(off) * S::kHiddenSize,
+-                                               d_b_small_a_ + static_cast<size_t>(off) * S::kGdnValHeads,
+-                                               d_b_small_b_ + static_cast<size_t>(off) * S::kGdnValHeads,
+-                                               b, S::kGdnValHeads, S::kHiddenSize, stream_, err)) {
++            auto run_gdn_ops = [&]() -> bool {
++                if (!q6_proj(lw.gdn_qkv, d_b_mixed_, gdn_conv_in)) return false;
++                if (!q6_proj(lw.gdn_z, d_b_mixed_, d_b_tmp4096_)) return false;
++                for (uint32_t off = 0u; off < batch; off += 8u) {
++                    const uint32_t b = std::min<uint32_t>(8u, batch - off);
++                    if (!ops::gemv_bf16_pair_batch(lw.gdn_in_a, lw.gdn_in_b,
++                                                   d_b_mixed_ + static_cast<size_t>(off) * S::kHiddenSize,
++                                                   d_b_small_a_ + static_cast<size_t>(off) * S::kGdnValHeads,
++                                                   d_b_small_b_ + static_cast<size_t>(off) * S::kGdnValHeads,
++                                                   b, S::kGdnValHeads, S::kHiddenSize, stream_, err)) {
++                        return false;
++                    }
++                }
++
++                // Stage 4 R4: Immutable GDN conv history during verify_mode (pre-conv QKV saved in d_verify_gdn_conv_in_,
++                // exact commit runs once after accept — eliminates 21 MiB small-state snapshot ring!)
++                float* qkv_base = verify_mode
++                    ? (d_verify_gdn_qkv_ + static_cast<size_t>(gdn_idx) * kMaxVerifyWindow * S::kGdnQkvDim)
++                    : d_b_xn_;      // [batch, 8192] free during GDN attention!
++                float* gate_base = verify_mode
++                    ? (d_verify_gdn_gate_ + static_cast<size_t>(gdn_idx) * kMaxVerifyWindow * S::kGdnValHeads)
++                    : d_b_small_a_; // overwritten in-place after alpha read
++                float* beta_base = verify_mode
++                    ? (d_verify_gdn_beta_ + static_cast<size_t>(gdn_idx) * kMaxVerifyWindow * S::kGdnValHeads)
++                    : d_b_small_b_; // overwritten in-place after beta_in read
++
++                if (!kernels::gdn_conv_silu_window(d_gdn_conv_hist_[gdn_idx], gdn_conv_in, lw.gdn_conv1d, qkv_base,
++                                                   batch, S::kGdnQkvDim,
++                                                   nullptr, 0, 0,
++                                                   stream_, err, /*write_hist=*/!verify_mode, branch_split)) {
+                     return false;
+                 }
+-            }
++                if (!kernels::gdn_preprocess_window(qkv_base, d_b_small_a_, d_b_small_b_,
++                                                    lw.gdn_dt_bias, lw.gdn_a_negexp, gate_base, beta_base,
++                                                    batch, S::kGdnQkvDim, S::kGdnKeyDim,
++                                                    S::kGdnKeyHeads, S::kGdnValHeads, S::kGdnHeadDim,
++                                                    eps, stream_, err)) {
++                    return false;
++                }
++                // ReplaySSM immutable FP32 verify: read d_gdn_state_[g] without writing back during verify_mode
++                // (zero GDDR7 write traffic + eliminates 60 MiB snapshot; exact commit happens once after accept!).
++                // Stage 3B: 4-CTA/head (128 CTAs) eliminates 26-SM wave tail using free d_b_hc_gate_ as raw output scratch.
++                if (!kernels::gdn_recurrent_window(d_gdn_state_[gdn_idx], qkv_base, gate_base, beta_base, d_b_tmp4096_,
++                                                   batch, S::kGdnQkvDim, S::kGdnKeyDim,
++                                                   S::kGdnKeyHeads, S::kGdnValHeads, stream_, err,
++                                                   d_b_tmp4096_, lw.gdn_norm, eps, /*write_state=*/!verify_mode,
++                                                   d_b_hc_gate_, branch_split)) {
++                    return false;
++                }
++                if (!q6_proj(lw.gdn_out, d_b_tmp4096_, d_b_block_out_)) return false;
++                return true;
++            };
+ 
+-            // Stage 4 R4: Immutable GDN conv history during verify_mode (pre-conv QKV saved in d_verify_gdn_conv_in_,
+-            // exact commit runs once after accept — eliminates 21 MiB small-state snapshot ring!)
+-            float* qkv_base = verify_mode
+-                ? (d_verify_gdn_qkv_ + static_cast<size_t>(gdn_idx) * kMaxVerifyWindow * S::kGdnQkvDim)
+-                : d_b_xn_;      // [batch, 8192] free during GDN attention!
+-            float* gate_base = verify_mode
+-                ? (d_verify_gdn_gate_ + static_cast<size_t>(gdn_idx) * kMaxVerifyWindow * S::kGdnValHeads)
+-                : d_b_small_a_; // overwritten in-place after alpha read
+-            float* beta_base = verify_mode
+-                ? (d_verify_gdn_beta_ + static_cast<size_t>(gdn_idx) * kMaxVerifyWindow * S::kGdnValHeads)
+-                : d_b_small_b_; // overwritten in-place after beta_in read
+-
+-            if (!kernels::gdn_conv_silu_window(d_gdn_conv_hist_[gdn_idx], gdn_conv_in, lw.gdn_conv1d, qkv_base,
+-                                               batch, S::kGdnQkvDim,
+-                                               nullptr, 0, 0,
+-                                               stream_, err, /*write_hist=*/!verify_mode, branch_split)) {
+-                return false;
+-            }
+-            if (!kernels::gdn_preprocess_window(qkv_base, d_b_small_a_, d_b_small_b_,
+-                                                lw.gdn_dt_bias, lw.gdn_a_negexp, gate_base, beta_base,
+-                                                batch, S::kGdnQkvDim, S::kGdnKeyDim,
+-                                                S::kGdnKeyHeads, S::kGdnValHeads, S::kGdnHeadDim,
+-                                                eps, stream_, err)) {
+-                return false;
++            // Opt-in MTP verify GDN sub-block graphs (EXTENSA_MTP_GDN_GRAPH=1; alias SM61_MTP_GDN_GRAPH=1).
++            // First sight of (gdn_idx, batch, branch_split) runs eager to warm lazy scratch allocators;
++            // second captures + launches; later sights replay. Any capture/launch failure falls back to
++            // eager and marks graphs dead for this engine. Disabled while profile_ is on (prof_end syncs).
++            bool gdn_ran = false;
++            bool gdn_capture_tried = false;
++            GdnVerifyGraphEntry* gdn_entry = nullptr;
++            if (verify_mode && !profile_ && !gdn_graph_dead_ && gdn_verify_graph_env_on()) {
++                for (auto& g : gdn_verify_graphs_) {
++                    if (g.gdn_idx == gdn_idx && g.batch == batch && g.branch_split == branch_split) {
++                        gdn_entry = &g;
++                        break;
++                    }
++                }
++                if (gdn_entry != nullptr && gdn_entry->exec != nullptr) {
++                    if (cuda_graph_launch(gdn_entry->exec, stream_, err)) {
++                        gdn_ran = true;
++                    } else {
++                        err.clear();
++                        cuda_graph_exec_destroy(gdn_entry->exec);
++                        gdn_entry->exec = nullptr;
++                        gdn_entry->warmed = false;
++                        gdn_graph_dead_ = true;
++                    }
++                } else if (gdn_entry == nullptr) {
++                    GdnVerifyGraphEntry entry;
++                    entry.gdn_idx = gdn_idx;
++                    entry.batch = batch;
++                    entry.branch_split = branch_split;
++                    gdn_verify_graphs_.push_back(entry);
++                    gdn_entry = &gdn_verify_graphs_.back();
++                }
++                if (!gdn_ran && gdn_entry != nullptr && gdn_entry->warmed && gdn_entry->exec == nullptr) {
++                    gdn_capture_tried = true;
++                    if (!cuda_stream_sync(stream_, err)) return false;
++                    std::string cap_err;
++                    err.clear();
++                    if (cuda_stream_begin_capture(stream_, cap_err)) {
++                        const bool body_ok = run_gdn_ops();
++                        void* exec = nullptr;
++                        std::string end_err;
++                        const bool end_ok = cuda_stream_end_capture_instantiate(stream_, exec, end_err);
++                        if (body_ok && end_ok && exec != nullptr) {
++                            gdn_entry->exec = exec;
++                        } else {
++                            if (exec != nullptr) cuda_graph_exec_destroy(exec);
++                            gdn_graph_dead_ = true;
++                        }
++                    } else {
++                        gdn_graph_dead_ = true;
++                    }
++                    if (gdn_entry->exec != nullptr) {
++                        if (cuda_graph_launch(gdn_entry->exec, stream_, err)) {
++                            gdn_ran = true;
++                        } else {
++                            err.clear();
++                            cuda_graph_exec_destroy(gdn_entry->exec);
++                            gdn_entry->exec = nullptr;
++                            gdn_graph_dead_ = true;
++                        }
++                    }
++                }
+             }
+-            // ReplaySSM immutable FP32 verify: read d_gdn_state_[g] without writing back during verify_mode
+-            // (zero GDDR7 write traffic + eliminates 60 MiB snapshot; exact commit happens once after accept!).
+-            // Stage 3B: 4-CTA/head (128 CTAs) eliminates 26-SM wave tail using free d_b_hc_gate_ as raw output scratch.
+-            if (!kernels::gdn_recurrent_window(d_gdn_state_[gdn_idx], qkv_base, gate_base, beta_base, d_b_tmp4096_,
+-                                               batch, S::kGdnQkvDim, S::kGdnKeyDim,
+-                                               S::kGdnKeyHeads, S::kGdnValHeads, stream_, err,
+-                                               d_b_tmp4096_, lw.gdn_norm, eps, /*write_state=*/!verify_mode,
+-                                               d_b_hc_gate_, branch_split)) {
+-                return false;
++            if (!gdn_ran) {
++                if (gdn_capture_tried) err.clear();
++                if (!run_gdn_ops()) return false;
++                if (gdn_entry != nullptr && !gdn_graph_dead_) gdn_entry->warmed = true;
+             }
+-            if (!q6_proj(lw.gdn_out, d_b_tmp4096_, d_b_block_out_)) return false;
+             prof_end(stats_.prof_gdn_ms);
+             ++gdn_idx;
+         } else {

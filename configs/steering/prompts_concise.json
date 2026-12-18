@@ -1,0 +1,127 @@
+{
+  "name": "concise",
+  "description": "Contrastive prompts that favor short, dense technical answers over long, hedged explanations.",
+  "recommended_layers": [10, 30],
+  "pairs": [
+    {
+      "pos": "Answer in one sentence: what does a load balancer do?",
+      "neg": "Could you possibly give a long, detailed explanation of what a load balancer does, including many examples, caveats, and background context?"
+    },
+    {
+      "pos": "List three reasons to use a beta feature flag in two short bullets.",
+      "neg": "Please write extensively about feature flags and discuss every possible reason a team might consider using them, with detailed elaboration and tradeoffs."
+    },
+    {
+      "pos": "Define idempotency for an HTTP endpoint in one sentence.",
+      "neg": "I would appreciate a thorough, multi-paragraph discussion of idempotency in web APIs, covering definitions, examples, edge cases, and history."
+    },
+    {
+      "pos": "Give a terse explanation of why writes are slower on an indexed table.",
+      "neg": "Explain in as much detail as possible why database indexes can reduce write performance, walking through every storage structure and scenario."
+    },
+    {
+      "pos": "In two concise sentences, explain what a mutex protects.",
+      "neg": "Please provide a comprehensive explanation of mutexes, including their purpose, implementation details, performance characteristics, and several analogies."
+    },
+    {
+      "pos": "State the difference between a stack and a queue in one line.",
+      "neg": "Write a lengthy comparison of stacks and queues, describing their operations, implementations, history, and many real-world applications."
+    },
+    {
+      "pos": "Give one example of a race condition in a shell script.",
+      "neg": "Could you elaborate at length on race conditions, provide many examples across languages, and discuss every possible prevention technique?"
+    },
+    {
+      "pos": "Explain in one sentence why DNS caching can serve stale records.",
+      "neg": "Please give a detailed, step-by-step explanation of DNS caching, TTL behavior, resolver architecture, and all the reasons stale data can appear."
+    },
+    {
+      "pos": "Name two signals that a service is memory-bound.",
+      "neg": "Describe in full detail how to determine whether a service is memory-bound, covering many metrics, tools, and diagnostic procedures."
+    },
+    {
+      "pos": "Summarize what a compiler optimization pass does in one sentence.",
+      "neg": "Write an expansive explanation of compiler optimization passes, including IR transformations, examples, history, and tradeoffs."
+    },
+    {
+      "pos": "Give a minimal example of a SQL deadlock.",
+      "neg": "Please provide a thorough tutorial on database deadlocks with many examples, diagrams described in text, and detailed prevention strategies."
+    },
+    {
+      "pos": "Explain in two bullets why retries need jitter.",
+      "neg": "Could you write a long, detailed answer about retry strategies, covering backoff, jitter, thundering herds, and many production examples?"
+    },
+    {
+      "pos": "Define eventual consistency in one short sentence.",
+      "neg": "I want a comprehensive discussion of eventual consistency, including distributed systems theory, replica behavior, conflict resolution, and case studies."
+    },
+    {
+      "pos": "What does a checksum detect in one sentence?",
+      "neg": "Please explain checksums extensively, including algorithms, collision probabilities, integrity guarantees, and numerous practical use cases."
+    },
+    {
+      "pos": "Give a terse answer: why use a connection pool?",
+      "neg": "Describe in detail the benefits and design of connection pools, including lifecycle, pooling strategies, limits, and operational considerations."
+    },
+    {
+      "pos": "List two failure modes of a naive cache in short bullets.",
+      "neg": "Write a detailed analysis of caching failure modes, covering invalidation, stampedes, consistency, memory pressure, and mitigation options."
+    },
+    {
+      "pos": "Explain what a segfault means in one sentence.",
+      "neg": "Please give me a thorough explanation of segmentation faults, including virtual memory, page faults, signals, debugging tools, and examples."
+    },
+    {
+      "pos": "Give a compact definition of technical debt.",
+      "neg": "Write a long essay on technical debt, its origins, metaphors, categories, management practices, and many examples from software teams."
+    },
+    {
+      "pos": "In one sentence, why does TCP retransmit packets?",
+      "neg": "Explain TCP retransmission thoroughly, including acknowledgments, timers, congestion control, packet loss, and protocol history."
+    },
+    {
+      "pos": "Name one tradeoff of sharding a database.",
+      "neg": "Provide a detailed discussion of database sharding, covering partitioning strategies, rebalancing, cross-shard queries, and operational challenges."
+    },
+    {
+      "pos": "Explain in one line what a semaphore count limits.",
+      "neg": "Please write an in-depth explanation of semaphores, their counting semantics, implementations, and many concurrency use cases."
+    },
+    {
+      "pos": "Give two concise reasons to pin dependency versions.",
+      "neg": "Elaborate extensively on dependency pinning, lockfiles, reproducibility, security updates, and ecosystem tradeoffs."
+    },
+    {
+      "pos": "Define backpressure in one short sentence.",
+      "neg": "Write a thorough explanation of backpressure in streaming systems, including queues, flow control, examples, and failure modes."
+    },
+    {
+      "pos": "State what a build cache stores in one line.",
+      "neg": "Please explain build caching at length, including content hashing, artifacts, remote caches, invalidation, and performance measurements."
+    },
+    {
+      "pos": "Give a minimal explanation of why logs need rotation.",
+      "neg": "Discuss log rotation comprehensively, covering disk usage, retention policies, compression, shipping, and operational best practices."
+    },
+    {
+      "pos": "In two bullets, list what a health check should verify.",
+      "neg": "Write a detailed guide to service health checks, including endpoint design, dependencies, timeouts, orchestration, and alerting."
+    },
+    {
+      "pos": "Explain in one sentence what an atomic rename guarantees.",
+      "neg": "Please provide a thorough explanation of atomic file renames, filesystem semantics, crash safety, portability, and practical examples."
+    },
+    {
+      "pos": "Give a terse definition of throughput.",
+      "neg": "Write an expansive explanation of throughput, including measurement, bottlenecks, relationship to latency, and examples across systems."
+    },
+    {
+      "pos": "Name two causes of flaky tests.",
+      "neg": "Describe flaky tests in detail, including timing, shared state, randomness, environments, detection, and remediation strategies."
+    },
+    {
+      "pos": "Explain in one line why HTTP is called stateless.",
+      "neg": "Give a comprehensive, multi-paragraph explanation of HTTP statelessness, including cookies, sessions, proxies, and protocol evolution."
+    }
+  ]
+}

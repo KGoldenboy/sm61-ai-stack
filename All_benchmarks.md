@@ -290,7 +290,7 @@ ASR numbers are pre-x16/unspecified until the post-x16 run is tagged.
 Binary: `sd.cpp-sm61/build-sm61/bin/sd-cli` (défaut depuis 2026-12-10 ; rollback `TTV_BIN_DIR=$HOME/apps/TTI/sd.cpp/build-cuda/bin`). GPU idle, fan 75 %, seed 42. Le sampling de `fast` a varié de 11 à 23 s : le run à 23 s avait un step 1 à 16,3 s/it (page faults `--mmap` après éviction du page cache par RelayVSR/VACE), pas un throttling — le VAE juste après était à 71,4 s.
 
 | Profile | Mode | Frames / size | Steps | Total | Breakdown | Output |
-|---|---|---|---|---:|---:|---|---|
+|---|---|---|---|---:|---:|---|
 | `fast` | T2V | 33f, 640×384, 16 fps | 3 | **53 s** (Winograd) ; 84–97 s avant | sampling 11,0 s, VAE 38,7 s (Winograd) ; avant VAE 70,8–72,1 s | — |
 | `i2v` | I2V | 33f, 640×384, 16 fps | 3 | **~55 s estimé** | même VAE Winograd que `fast` ; non re-mesuré | — |
 | `fast-tae` | I2V | 33f, 640×384, 16 fps | 3 | **14–15 s** raw / **12 s** `--i8` | sampling 11.1 s raw / 8.0 s i8 ; TAE ~0.8 s | — |
@@ -325,7 +325,49 @@ Run: `$HOME/apps/TTI/run_vid.sh <profile> "prompt"`
 
 ---
 
-## 4. Known gaps
+## 4. DS4 gem port checks (2026-12-18)
+
+CPU-only live checks on the merged ports. No GPU engine benchmark, full CUDA
+build, or live steering vector run was performed.
+
+### 4.1 PLE page-cache residency (`scripts/ple-pagecache-audit.py`)
+
+`qwen4-engram-ple-iq4.gguf` (`10,986.57 MiB` total), probed with `mmap` +
+`mincore` without reading mapped bytes: **resident 0.0 MiB (0.0 %)**,
+`MemAvailable 23,524.14 MiB`, `Cached 17,549.00 MiB`, `warn=false`.
+
+### 4.2 Expert profile Pareto coverage (`scripts/expert-hotlist-tool.py`)
+
+| Profile | Format | 2,315 slots | 3,233 slots | Coverage basis |
+|---|---|---:|---:|---|
+| `obliteratus/expert-profile.bin` | `strata` STRP | 22.61 % (0.226074) | 31.57 % (0.315723) | rank-only `K/n_ranked` (no routing counts) |
+| `obliteratus/poly-expert-profile.bin` | `polystrata` text | 67.30 % (0.673049) | 75.96 % (0.759579) | sum top-K counts / total counts (10,465 entries, layer 40 included) |
+| `extensa/qwen4-35b-a3b-nvfp4/.extensa-warm-cache.bin` | `extensa` EXWP0001 | 66.64 % (0.666363) | 77.04 % (0.770434) | sum top-K scores / positive scores (10,222 nonzero entries, `total_samples=281851200`) |
+
+### 4.3 KV trace proxy live smoke (`:8009`)
+
+3 sequential turns through a local mock upstream (`cold_session=1`, `hit=1`,
+`system_mutated=1`), streaming turns 1-2 and non-stream turn 3:
+hit rate 33.33 %, mean `prefix_hit_ratio` 0.3333, proxy `latency_ms`
+41.30 / 42.28 / 2.68 ms (SSE mock includes 40 ms of sleeps), extracted
+`cached_tokens` 6 / 6 / 0, `prompt_ms` 12.5 / 12.5 / 10.0,
+`predicted_per_second` 42.0 / 42.0 / 40.0.
+
+### 4.4 Steering and CUDA PR checks
+
+- `run-steering-vector.sh --dry-run` validated on `Aurum-2B-Q8_0.gguf`; no
+  `llama-cvector-generator` binary is built and qwen4exp extraction is
+  unsupported (no `l_out`), so no live vector steering was measured.
+- `check-sm61-ptx.sh` on PR #1421: `ds4_cuda.cu` 7 unguarded hits
+  (`14525 mma.sync`, `14539/14544/14548 cp.async`,
+  `29800/29907/29908 __nv_bfloat16`); `ds4_mistral5_cuda.cuh`,
+  `cuda/mmq/ds4_mmq.cu`, `ds4_rocm.cu` 0 hits. PR #1411 worktree
+  `ds4_cuda.cu` 7 hits (shifted lines), `ds4_qwen4_cuda.cuh` 1 hit (line 364);
+  PR #1411 changes only `ds4.c`.
+- Extensa opt-in patch: `git apply --check` passed only; no compile or GPU
+  A/B was run.
+
+## 5. Known gaps
 
 - Extensa 16K/32K post-x16 measured 2026-12-11 (provisional). Inco DFlash2 is
   the candidate drafter; `ec6aa0a` is not adoptable until its
@@ -339,7 +381,7 @@ Run: `$HOME/apps/TTI/run_vid.sh <profile> "prompt"`
 - Kindi unverified (engine removed 2026-12-09).
 - TTV has no sm_61 INT8 path yet.
 
-## 5. Sources
+## 6. Sources
 
 - `MANIFEST.md` — versions/tags.
 - `strata_poly_kindi_configs.md` — Strata/PolyStrata change log and rejected levers.
