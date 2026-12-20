@@ -1,0 +1,206 @@
+diff --git a/src/models/qwen4_moe/engine_decode.cpp b/src/models/qwen4_moe/engine_decode.cpp
+index 1dc67c6..f7ea901 100644
+--- a/src/models/qwen4_moe/engine_decode.cpp
++++ b/src/models/qwen4_moe/engine_decode.cpp
+@@ -2769,6 +2769,11 @@ bool Qwen4Engine::speculative_step(int32_t anchor_tok,
+     using Clock = std::chrono::steady_clock;
+     out_tokens.clear();
+     if (max_new_tokens == 0) return true;
++    if (w_->lm_head.bf16_ref != nullptr) {
++        // EXTENSA_DENSE_BF16=1 keeps no packed dense weights for the batched verify kernels.
++        err = "speculative decode requires packed dense weights; unset EXTENSA_DENSE_BF16 or drop --dflash";
++        return false;
++    }
+ 
+     // Cross-request suffix cache lifecycle: flush previous request's generated output on reset/rewind.
+     if (suffix_req_last_pos_ >= 0 && pos_ < suffix_req_last_pos_ && !suffix_req_buf_.empty()) {
+diff --git a/src/models/qwen4_moe/engine_prefill.cpp b/src/models/qwen4_moe/engine_prefill.cpp
+index 9bf1251..f1a2836 100644
+--- a/src/models/qwen4_moe/engine_prefill.cpp
++++ b/src/models/qwen4_moe/engine_prefill.cpp
+@@ -3717,6 +3717,16 @@ bool Qwen4Engine::forward_batch(const int32_t* token_ids,
+         return false;
+     }
+ 
++    // EXTENSA_DENSE_BF16=1 keeps packed dense weights null; route batched prefill through the
++    // per-token path (gemv_bf16 fallbacks) instead of batched quantized kernels.
++    if (w_->lm_head.bf16_ref != nullptr) {
++        for (uint32_t i = 0u; i < count; ++i) {
++            if (check_cancelled()) return false;
++            if (!forward_token(token_ids[i], (i + 1u == count) && compute_last_logits, err)) return false;
++        }
++        return true;
++    }
++
+     // Auto-select full 248K draft vocab for non-ASCII / multilingual prompts, 40960 + dynamic 1024-token supplement otherwise!
+     if (drafter_) {
+         uint32_t high_toks = 0;
+@@ -4167,6 +4177,11 @@ bool Qwen4Engine::forward_multimodal_batch(const int32_t* token_ids,
+         err = "KV cache context limit (" + std::to_string(max_ctx_) + ") exceeded";
+         return false;
+     }
++    if (w_->lm_head.bf16_ref != nullptr) {
++        // EXTENSA_DENSE_BF16=1 keeps no packed dense weights for the batched multimodal path.
++        err = "forward_multimodal_batch requires packed dense weights; unset EXTENSA_DENSE_BF16";
++        return false;
++    }
+     if (full_pos3d.size() < static_cast<size_t>(pos_) + count) {
+         err = "full_pos3d shorter than target KV range";
+         return false;
+diff --git a/src/ops/gemv_fp8_bf16.cu b/src/ops/gemv_fp8_bf16.cu
+index c9c963f..b18d19a 100644
+--- a/src/ops/gemv_fp8_bf16.cu
++++ b/src/ops/gemv_fp8_bf16.cu
+@@ -2086,6 +2086,10 @@ bool hc_read_fused_fp8_batch(const Fp8Matrix& down,
+                              std::string& err,
+                              const uint16_t* block_inject_bf16,
+                              float* inject_out_dev) {
++    if (down.bf16_ref != nullptr || down.data == nullptr || up.bf16_ref != nullptr || up.data == nullptr) {
++        err = "hc_read_fused_fp8_batch: packed FP8 weights unavailable (EXTENSA_DENSE_BF16=1)";
++        return false;
++    }
+     if (batch == 0 || batch > 8u || down.rows != 256u || down.cols != 8192u || up.rows != 8192u || up.cols != 256u) {
+         err = "hc_read_fused_fp8_batch: invalid dimensions or batch";
+         return false;
+@@ -2263,6 +2267,11 @@ bool shared_expert_fused_fp8_batch(const Fp8Matrix& gate_w,
+                                    uint32_t batch,
+                                    void* stream,
+                                    std::string& err) {
++    if (gate_w.bf16_ref != nullptr || gate_w.data == nullptr || up_w.bf16_ref != nullptr ||
++        up_w.data == nullptr || down_w.bf16_ref != nullptr || down_w.data == nullptr) {
++        err = "shared_expert_fused_fp8_batch: packed FP8 weights unavailable (EXTENSA_DENSE_BF16=1)";
++        return false;
++    }
+     if (batch == 0) return true;
+     if (batch > 8u || (gate_w.cols & 63u) != 0 || (gate_w.rows & 63u) != 0 || down_w.rows != gate_w.cols || down_w.cols != gate_w.rows) {
+         err = "shared_expert_fused_fp8_batch: invalid shape or batch > 8";
+diff --git a/src/ops/gemv_q6.cu b/src/ops/gemv_q6.cu
+index 6352450..5b09f5a 100644
+--- a/src/ops/gemv_q6.cu
++++ b/src/ops/gemv_q6.cu
+@@ -8849,6 +8849,10 @@ bool gemv_q6_gather_batch(const Q6Matrix& w,
+                           uint32_t batch,
+                           void* stream,
+                           std::string& err) {
++    if (w.bf16_ref != nullptr || w.blocks == nullptr) {
++        err = "gemv_q6_gather_batch: packed Q6 weights unavailable (EXTENSA_DENSE_BF16=1)";
++        return false;
++    }
+     if (batch == 0 || max_rows == 0) return true;
+     if ((w.cols & 1023u) != 0) {
+         err = "gemv_q6_gather_batch requires cols % 1024 == 0";
+@@ -8906,6 +8910,10 @@ bool gemv_q6_lmhead_argmax_batch(const Q6Matrix& w,
+                                  int32_t* out_ids_dev,
+                                  void* stream,
+                                  std::string& err) {
++    if (w.bf16_ref != nullptr || w.blocks == nullptr) {
++        err = "gemv_q6_lmhead_argmax_batch: packed Q6 weights unavailable (EXTENSA_DENSE_BF16=1)";
++        return false;
++    }
+     if (batch == 0) return true;
+     if (batch > 8u || (w.cols & 1023u) != 0 || !scratch_dev) {
+         err = "gemv_q6_lmhead_argmax_batch invalid args";
+@@ -8956,6 +8964,10 @@ bool gemv_q6_lmhead_topk_batch(const Q6Matrix& w,
+                                float* out_vals_dev,
+                                void* stream,
+                                std::string& err) {
++    if (w.bf16_ref != nullptr || w.blocks == nullptr) {
++        err = "gemv_q6_lmhead_topk_batch: packed Q6 weights unavailable (EXTENSA_DENSE_BF16=1)";
++        return false;
++    }
+     if (batch == 0) return true;
+     if (batch > 8u || top_k == 0u || top_k > 64u || (w.cols & 1023u) != 0 || !scratch_dev) {
+         err = "gemv_q6_lmhead_topk_batch invalid args";
+@@ -9322,6 +9334,10 @@ bool hc_read_fused_q6_fp8_batch(const Q6Matrix& down,
+                                 const uint16_t* block_inject_bf16,
+                                 float* inject_out_dev,
+                                 uint16_t* mixed_f16_dev) {
++    if (down.bf16_ref != nullptr || down.blocks == nullptr || up.bf16_ref != nullptr || up.data == nullptr) {
++        err = "hc_read_fused_q6_fp8_batch: packed Q6/FP8 weights unavailable (EXTENSA_DENSE_BF16=1)";
++        return false;
++    }
+     if (batch == 0 || batch > 8u || down.rows != 256u || down.cols != 8192u || up.rows != 8192u || up.cols != 256u) {
+         err = "hc_read_fused_q6_fp8_batch: invalid dimensions or batch";
+         return false;
+diff --git a/tests/test_common.hpp b/tests/test_common.hpp
+index 485e15f..a74d49b 100644
+--- a/tests/test_common.hpp
++++ b/tests/test_common.hpp
+@@ -117,6 +117,7 @@ void test_phase10_indexer_128k();
+ void test_phase11_gpu_rep_penalty_philox_and_verify_ple();
+ #endif
+ #ifdef EXTENSA_MODEL_QWEN4_MOE
++void test_p0_bf16_ref_batched_guards();
+ void test_stage2_stochastic_gpu_and_block_verify();
+ void test_track_bc_stoch_tree_tvd_cpu();
+ void test_track_bc_stoch_tree_gpu_parity();
+diff --git a/tests/test_main.cpp b/tests/test_main.cpp
+index 3d3f0f1..8c27529 100644
+--- a/tests/test_main.cpp
++++ b/tests/test_main.cpp
+@@ -50,6 +50,7 @@ int main(int argc, char** argv) {
+ #ifdef EXTENSA_MODEL_QWEN4_MOE
+     test_stage2_stochastic_gpu_and_block_verify();
+     test_track_bc_stoch_tree_gpu_parity();
++    test_p0_bf16_ref_batched_guards();
+     test_stage3_serial_gpu_kernels();
+     test_stage4_r4_immutable_conv_ple_and_blas_ws();
+     test_stage5_cpu_moe_and_device_plan();
+diff --git a/tests/test_qwen4_kernels.cpp b/tests/test_qwen4_kernels.cpp
+index 80e4357..5ac7af3 100644
+--- a/tests/test_qwen4_kernels.cpp
++++ b/tests/test_qwen4_kernels.cpp
+@@ -18,6 +18,53 @@ bool moe_router_top8_fast(const float* logits_dev,
+ }  // namespace extensa::ops
+ 
+ #ifdef EXTENSA_MODEL_QWEN4_MOE
++// P0: EXTENSA_DENSE_BF16=1 loads only BF16 references (packed pointers null); the 6 remaining
++// batched quantized ops must reject cleanly on host instead of launching on null device pointers.
++// The 7 ops that upstream now route to BF16 fallbacks are intentionally not asserted here.
++void test_p0_bf16_ref_batched_guards() {
++    using namespace extensa;
++    static uint16_t dummy_bf16 = 0;  // never dereferenced: every guard fires before any launch
++    ops::Q6Matrix q6{};
++    q6.rows = 256u; q6.cols = 2048u; q6.bf16_ref = &dummy_bf16;
++    ops::Q6Matrix hc_down{};
++    hc_down.rows = 256u; hc_down.cols = 8192u; hc_down.bf16_ref = &dummy_bf16;
++    ops::Fp8Matrix f8{};
++    f8.rows = 256u; f8.cols = 2048u; f8.bf16_ref = &dummy_bf16;
++    ops::Fp8Matrix hc_up{};
++    hc_up.rows = 8192u; hc_up.cols = 256u; hc_up.bf16_ref = &dummy_bf16;
++    float x[1] = {0.f};
++    float y[1] = {0.f};
++    int32_t ids[1] = {0};
++    uint16_t h16[1] = {0};
++    uint32_t n_rows = 1u;
++    int32_t row_ids[1] = {0};
++    int fails = 0;
++    auto expect_reject = [&](const char* name, bool ok, const std::string& err) {
++        if (ok || err.empty()) {
++            std::printf("  [FAIL] %s did not reject null packed weights (ok=%d err=%s)\n",
++                        name, static_cast<int>(ok), err.c_str());
++            ++fails;
++        }
++    };
++    std::string err;
++    err.clear(); expect_reject("gemv_q6_gather_batch",
++                               ops::gemv_q6_gather_batch(q6, row_ids, &n_rows, 1u, x, y, 1u, nullptr, err), err);
++    err.clear(); expect_reject("gemv_q6_lmhead_argmax_batch",
++                               ops::gemv_q6_lmhead_argmax_batch(q6, x, 1u, h16, ids, nullptr, err), err);
++    err.clear(); expect_reject("gemv_q6_lmhead_topk_batch",
++                               ops::gemv_q6_lmhead_topk_batch(q6, x, 1u, 4u, h16, ids, y, nullptr, err), err);
++    err.clear(); expect_reject("hc_read_fused_fp8_batch",
++                               ops::hc_read_fused_fp8_batch(f8, f8, x, y, y, 1u, nullptr, err, nullptr, nullptr), err);
++    err.clear(); expect_reject("hc_read_fused_q6_fp8_batch",
++                               ops::hc_read_fused_q6_fp8_batch(hc_down, hc_up, x, y, y, 1u, nullptr, err, nullptr, nullptr),
++                               err);
++    err.clear(); expect_reject("shared_expert_fused_fp8_batch",
++                               ops::shared_expert_fused_fp8_batch(f8, f8, f8, h16, x, h16, h16, y, y, 1u, nullptr, err),
++                               err);
++    EXTENSA_ASSERT(fails == 0);
++    std::printf("[PASS] p0_bf16_ref_batched_guards (6 remaining batched ops reject null packed weights)\n");
++}
++
+ void test_real_expert_store_parity() {
+ #ifdef _WIN32
+     std::printf("[SKIP] real expert store parity (--expert-store mmap is Linux-only)\n");

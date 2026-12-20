@@ -1,0 +1,85 @@
+{
+  "generated_at_utc": "2026-12-20T11:30:00Z",
+  "v1_commit_sha": "956f241",
+  "repos": {
+    "extensa": {
+      "upstream_repo": "dialectmaterial/extensa",
+      "mirror_path": ".upstream-cache/extensa",
+      "head_sha": "5aef5e8805ac0b4ed5921d6af3af43902453ba33",
+      "default_branch": "main",
+      "submodule_target": "none",
+      "submodule_head_sha": null,
+      "inventory_ids": [
+        "SM61-026",
+        "SM61-027",
+        "SM61-028",
+        "SM61-029",
+        "SM61-030",
+        "SM61-031",
+        "SM61-032"
+      ]
+    },
+    "dunno-engine": {
+      "upstream_repo": "lotar/dunno-engine",
+      "mirror_path": ".upstream-cache/dunno-engine",
+      "head_sha": "6323823d8fd3c90dbba56d0841fc599a3bcc8aa0",
+      "default_branch": "main",
+      "submodule_target": "none",
+      "submodule_head_sha": null,
+      "inventory_ids": [
+        "SM61-085"
+      ]
+    },
+    "sd-cpp": {
+      "upstream_repo": "leejet/stable-diffusion.cpp",
+      "mirror_path": ".upstream-cache/stable-diffusion.cpp",
+      "head_sha": "3bde50d5f0dc2b148b37b8bd154fb72930a9beb8",
+      "default_branch": "master",
+      "submodule_target": "ggml",
+      "submodule_path": ".upstream-cache/stable-diffusion.cpp/ggml",
+      "submodule_head_sha": "a40bdf1511f543cf722e34be2378e80351c90835",
+      "inventory_ids": [
+        "SM61-056",
+        "SM61-058",
+        "SM61-059",
+        "SM61-060",
+        "SM61-062",
+        "SM61-063"
+      ],
+      "secondary_cross_check_ids": [
+        "SM61-058",
+        "SM61-059",
+        "SM61-060"
+      ]
+    },
+    "parakeet": {
+      "upstream_repo": "mudler/parakeet.cpp",
+      "mirror_path": ".upstream-cache/parakeet.cpp",
+      "head_sha": "01abde80dd018570f7590bf59fcb46a495e8c0c2",
+      "default_branch": "master",
+      "submodule_target": "third_party/ggml",
+      "submodule_path": ".upstream-cache/parakeet.cpp/third_party/ggml",
+      "submodule_head_sha": "e705c5fed490514458bdd2eaddc43bd098fcce9b",
+      "inventory_ids": [
+        "SM61-040",
+        "SM61-041",
+        "SM61-042",
+        "SM61-043",
+        "SM61-044",
+        "SM61-045",
+        "SM61-046"
+      ]
+    },
+    "audio-cpp": {
+      "upstream_repo": "0xShug0/audio.cpp",
+      "mirror_path": ".upstream-cache/audio.cpp",
+      "head_sha": "d6a633d1fdc0c5f88f9df385750b305dadf95528",
+      "default_branch": "main",
+      "submodule_target": "none",
+      "submodule_head_sha": null,
+      "inventory_ids": [
+        "SM61-050"
+      ]
+    }
+  }
+}

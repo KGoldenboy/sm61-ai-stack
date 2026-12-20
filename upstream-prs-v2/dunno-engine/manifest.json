@@ -1,0 +1,26 @@
+{
+  "upstream_repo": "lotar/dunno-engine",
+  "upstream_base_sha": "6323823d8fd3c90dbba56d0841fc599a3bcc8aa0",
+  "submodule_target": "none",
+  "submodule_base_sha": null,
+  "items": [
+    {
+      "pack_id": "DUN-01",
+      "source_inventory_ids": [
+        "SM61-085"
+      ],
+      "disposition": "PR_DIRECT",
+      "title": "proxy: canonicalize tools key order when list order matches",
+      "related_upstream_issues": [
+        "PR #11 adjacent/hunk-conflict watch: https://github.com/lotar/dunno-engine/pull/11"
+      ],
+      "patch_file": "01-canonicalize-tools-key-order.patch",
+      "patch_target": "root",
+      "draft_file": "PR-01-canonicalize-tools-key-order.md",
+      "changes_defaults": true,
+      "opt_in_flag": null,
+      "requires_human_confirmation": true,
+      "commit_footer_rule": "standard"
+    }
+  ]
+}

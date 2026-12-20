@@ -1,0 +1,215 @@
+diff --git a/src/tdt.cpp b/src/tdt.cpp
+index 5914434..ae9bf65 100644
+--- a/src/tdt.cpp
++++ b/src/tdt.cpp
+@@ -1,5 +1,6 @@
+ #include "tdt.hpp"
+ #include "decode_common.hpp"
++#include "transducer_batch.hpp"
+ #include <algorithm>
+ #include <cassert>
+ #include <cmath>
+@@ -37,6 +38,21 @@ std::vector<int32_t> tdt_greedy(const PredictionNet& pred, const Joint& joint,
+     // per-utterance graph dispatches).
+     std::vector<float> enc_proj;   // row-major [T, joint_hidden]
+     joint.precompute_enc_proj(enc, T, enc_hidden, enc_proj);
++
++    {
++        std::vector<std::vector<float>> ep1(1);
++        ep1[0].swap(enc_proj);
++        std::vector<int> T1 = { T };
++        std::vector<std::vector<int32_t>> ids1;
++        std::vector<std::vector<TokenInfo>> toks1;
++        if (try_gpu_transducer_greedy_batch(pred, joint, ep1, T1, durations,
++                                            blank_id, max_symbols, ids1,
++                                            tokens ? &toks1 : nullptr)) {
++            if (tokens) *tokens = std::move(toks1[0]);
++            return std::move(ids1[0]);
++        }
++        enc_proj.swap(ep1[0]); // fallback restores enc_proj
++    }
+     const int H = joint.joint_hidden();
+ 
+     // Scratch reused across inner steps.
+diff --git a/src/transducer_batch.cpp b/src/transducer_batch.cpp
+index 8b09252..6a49260 100644
+--- a/src/transducer_batch.cpp
++++ b/src/transducer_batch.cpp
+@@ -1,4 +1,12 @@
+ #include "transducer_batch.hpp"
++#include "backend.hpp"
++#include "backend_pool.hpp"
++#include "ggml_graph.hpp"
++#include "ggml.h"
++#include <algorithm>
++#include <cstdlib>
++#include <cstring>
++#include <stdexcept>
+ #include "decode_common.hpp"
+ #include <cassert>
+ #include <cstring>
+@@ -54,6 +62,11 @@ void transducer_greedy_batch(
+         joint.precompute_enc_proj(encs[n], T[n], enc_hidden, ep[n]);
+     }
+ 
++    if (try_gpu_transducer_greedy_batch(pred, joint, ep, T, durations,
++                                        blank_id, max_symbols, ids, toks)) {
++        return;
++    }
++
+     // Outputs.
+     ids.assign(N, {});
+     if (toks) toks->assign(N, {});
+@@ -215,4 +228,129 @@ void transducer_greedy_batch(
+     }
+ }
+ 
++static bool use_gpu_tdt() {
++    static const bool on = [] {
++        const char* v = std::getenv("PARAKEET_NO_GPU_TDT");
++        return v == nullptr || std::strcmp(v, "0") == 0;
++    }();
++    return on;
++}
++static void pk_tdt_gpu_cpu_abort(ggml_tensor*, int, int, void*) {
++    throw std::runtime_error("pk_tdt_greedy_q8 is GPU-only (CUDA backend)");
++}
++
++bool try_gpu_transducer_greedy_batch(
++        const PredictionNet& pred, const Joint& joint,
++        const std::vector<std::vector<float>>& enc_projs,
++        const std::vector<int>& T,
++        const std::vector<int32_t>& durations,
++        int blank_id, int max_symbols,
++        std::vector<std::vector<int32_t>>& ids,
++        std::vector<std::vector<TokenInfo>>* toks) {
++    if (!use_gpu_tdt()) return false;
++    if (pk::current_route() != nullptr || !pk::global_backend().is_cuda()) return false;
++
++    const ModelLoader& ml = joint.loader();
++    pk::ensure_weights_realized(ml);
++    ggml_tensor* lstm_w  = ml.tensor("decoder.prediction.dec_rnn.lstm.weight_split_q8");
++    ggml_tensor* lstm_b  = ml.tensor("decoder.prediction.dec_rnn.lstm.bias_sum");
++    ggml_tensor* jpred_w = ml.tensor("joint.pred.weight_split_q8");
++    ggml_tensor* jout_w  = ml.tensor("joint.joint_net.2.weight_split_q8");
++    if (!lstm_w || !lstm_b || !jpred_w || !jout_w) return false;
++    if (jpred_w->type != GGML_TYPE_I8 || jout_w->type != GGML_TYPE_I8) return false;
++    if (durations.size() > 16 || joint.joint_hidden() > 1024 || pred.hidden_size() > 1024) return false;
++
++    const int N  = (int)enc_projs.size();
++    const int Hj = joint.joint_hidden();
++    ids.assign(N, {});
++    if (toks) toks->assign(N, {});
++    if (N == 0) return true;
++
++    constexpr int kMaxSlice = 4; // matches kMaxBatch=4 (0-spill sm_61 template)
++    for (int off = 0; off < N; off += kMaxSlice) {
++        const int B = std::min(kMaxSlice, N - off);
++        int T_total = 0, T_max = 0;
++        std::vector<int32_t> meta;
++        meta.reserve(5 + 2 * B + durations.size());
++        meta.push_back(B);
++        meta.push_back(blank_id);
++        meta.push_back(max_symbols);
++        meta.push_back((int32_t)durations.size());
++        meta.push_back(toks ? 1 : 0);
++        for (int b = 0; b < B; ++b) {
++            const int tb = T[off + b];
++            meta.push_back(tb);
++            T_total += tb;
++            if (tb > T_max) T_max = tb;
++        }
++        int cur_off = 0;
++        for (int b = 0; b < B; ++b) {
++            meta.push_back(cur_off);
++            cur_off += T[off + b];
++        }
++        for (int32_t d : durations) meta.push_back(d);
++
++        if (T_total == 0) continue;
++
++        std::vector<float> ep_concat((size_t)T_total * (size_t)Hj);
++        size_t pos = 0;
++        for (int b = 0; b < B; ++b) {
++            const size_t n = (size_t)T[off + b] * (size_t)Hj;
++            if (n > 0) {
++                std::memcpy(ep_concat.data() + pos, enc_projs[off + b].data(), n * sizeof(float));
++                pos += n;
++            }
++        }
++
++        const int max_emits = T_max * (max_symbols > 0 ? max_symbols : 1);
++        std::vector<float> raw_out;
++        const bool ok = pk::run_graph(0, 0, [&](ggml_context* ctx) -> ggml_tensor* {
++            int64_t ep_ne[2] = { Hj, T_total };
++            ggml_tensor* ep_t = pk::graph_input_tensor(ctx, GGML_TYPE_F32, 2, ep_ne,
++                                    ep_concat.data(), ep_concat.size() * sizeof(float));
++            int64_t m_ne[1] = { (int64_t)meta.size() };
++            ggml_tensor* m_t = pk::graph_input_tensor(ctx, GGML_TYPE_I32, 1, m_ne,
++                                   meta.data(), meta.size() * sizeof(int32_t));
++            ggml_tensor* args[9] = {
++                ep_t,
++                m_t,
++                pk::clone_weight(ctx, ml, "decoder.prediction.embed.weight"),
++                lstm_w,
++                lstm_b,
++                jpred_w,
++                pk::clone_weight(ctx, ml, "joint.pred.bias"),
++                jout_w,
++                pk::clone_weight(ctx, ml, "joint.joint_net.2.bias"),
++            };
++            ggml_tensor* dst = ggml_custom_4d(ctx, GGML_TYPE_F32, 4, max_emits + 1, B, 1,
++                                              args, 9, pk_tdt_gpu_cpu_abort, 1, nullptr);
++            ggml_set_name(dst, "pk_tdt_greedy_q8");
++            return dst;
++        }, raw_out);
++        if (!ok) return false;
++
++        auto f2i = [](float f) -> int32_t {
++            int32_t i; std::memcpy(&i, &f, sizeof(i)); return i;
++        };
++        for (int b = 0; b < B; ++b) {
++            const float* base = raw_out.data() + (size_t)b * (size_t)(max_emits + 1) * 4;
++            int cnt = f2i(base[0]);
++            if (cnt < 0) cnt = 0;
++            if (cnt > max_emits) cnt = max_emits;
++            ids[off + b].reserve((size_t)cnt);
++            if (toks) (*toks)[off + b].reserve((size_t)cnt);
++            for (int kk = 0; kk < cnt; ++kk) {
++                const float* row = base + (size_t)(kk + 1) * 4;
++                const int32_t id    = f2i(row[0]);
++                const int32_t frame = f2i(row[1]);
++                const float   conf  = row[2];
++                const int32_t span  = f2i(row[3]);
++                ids[off + b].push_back(id);
++                if (toks) (*toks)[off + b].push_back(TokenInfo{id, frame, conf, span});
++            }
++        }
++    }
++    return true;
++}
++
+ } // namespace pk
+diff --git a/src/transducer_batch.hpp b/src/transducer_batch.hpp
+index 6794186..aca9119 100644
+--- a/src/transducer_batch.hpp
++++ b/src/transducer_batch.hpp
+@@ -26,4 +26,18 @@ void transducer_greedy_batch(
+     int blank_id, int max_symbols,
+     std::vector<std::vector<int32_t>>& ids,            // OUT [N][.]
+     std::vector<std::vector<TokenInfo>>* toks);         // OUT [N][.] or nullptr
++
++// Attempt the GPU-resident cooperative Q8_0 TDT/RNNT greedy decode for N items.
++// Returns true on success (ids and optional toks filled); false when the active
++// backend is not CUDA (CPU, Metal, Vulkan, ROCm), when PARAKEET_NO_GPU_TDT=1 is
++// set, or when the packed Q8 weights are absent, so the caller falls back to
++// the host loop.
++bool try_gpu_transducer_greedy_batch(
++    const PredictionNet& pred, const Joint& joint,
++    const std::vector<std::vector<float>>& enc_projs,
++    const std::vector<int>& T,
++    const std::vector<int32_t>& durations,
++    int blank_id, int max_symbols,
++    std::vector<std::vector<int32_t>>& ids,
++    std::vector<std::vector<TokenInfo>>* toks);
+ } // namespace pk

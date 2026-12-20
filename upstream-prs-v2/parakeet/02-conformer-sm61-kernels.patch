@@ -1,0 +1,1056 @@
+diff --git a/src/ggml-cuda/pk-conformer-sm61.cu b/src/ggml-cuda/pk-conformer-sm61.cu
+new file mode 100644
+index 0000000..bea35a0
+--- /dev/null
++++ b/src/ggml-cuda/pk-conformer-sm61.cu
+@@ -0,0 +1,1036 @@
++#include "pk-conformer-sm61.cuh"
++#include "pk-tdt-sm61.cuh"
++
++#include <cmath>
++#include <cstdint>
++#include <cstring>
++
++namespace {
++
++// Fused Conformer conv core:
++//   y         : [2*D, T, B]  contiguous F32  (ne0 = 2*D fastest)
++//   dww       : [K,   1, D]  contiguous F32  (dww[c*K + k])
++//   bn_scale  : [D]          contiguous F32
++//   bn_shift  : [D]          contiguous F32
++//   valid_lens: [B]          contiguous I32  (nullable -> T)
++//   dwb       : [D]          contiguous F32  (nullable)
++//   out       : [D,   T, B]  contiguous F32
++//
++// Each CTA handles TILE_C=32 consecutive channels (1 warp = 128 B coalesced)
++// x TILE_T=64 time frames across WARPS=8 warps (256 threads).
++// SMEM = (TILE_T + K - 1) * 32 * 4 bytes (9.0 KiB for K=9, 0 bank conflicts).
++template <int K_FIXED>
++__launch_bounds__(256, 4)
++__global__ void pk_conformer_conv_fused_f32_kernel(
++        const float * __restrict__ y,
++        const float * __restrict__ dww,
++        const float * __restrict__ bn_scale,
++        const float * __restrict__ bn_shift,
++        const int32_t * __restrict__ valid_lens,
++        const float * __restrict__ dwb,
++        float * __restrict__ out,
++        int D, int T, int K_rt, int pad_left) {
++    constexpr int TILE_C = 32;
++    constexpr int WARPS  = 8;
++    constexpr int TILE_T = 64;
++
++    const int K     = (K_FIXED > 0) ? K_FIXED : K_rt;
++    const int tid_c = threadIdx.x;                  // 0..31
++    const int tid_w = threadIdx.y;                  // 0..7
++    const int c     = blockIdx.x * TILE_C + tid_c;
++    const int t0    = blockIdx.y * TILE_T;
++    const int b     = blockIdx.z;
++
++    const int vlen_raw = valid_lens ? valid_lens[b] : T;
++    const int vlen     = (vlen_raw < T) ? vlen_raw : T;
++    const int smem_rows = TILE_T + K - 1;
++
++    extern __shared__ float smem[]; // [smem_rows, 32]
++
++    const float * y_b = y + (size_t)b * (size_t)T * (size_t)(2 * D);
++
++    // Phase 1: coalesced load + GLU + pad mask into SMEM.
++    if (c < D) {
++        for (int row = tid_w; row < smem_rows; row += WARPS) {
++            const int t_in = t0 + row - pad_left;
++            float gval = 0.0f;
++            if (t_in >= 0 && t_in < vlen) {
++                const float * yp = y_b + (size_t)t_in * (size_t)(2 * D);
++                const float a = yp[c];
++                const float g = yp[c + D];
++                gval = a / (1.0f + expf(-g));
++            }
++            smem[row * TILE_C + tid_c] = gval;
++        }
++    }
++    __syncthreads();
++
++    if (c >= D) return;
++
++    // Phase 2: depthwise conv + bias + folded BN + SiLU, coalesced store.
++    const float sc = bn_scale[c];
++    const float sh = bn_shift[c];
++    const float db = dwb ? dwb[c] : 0.0f;
++    const float * wc = dww + (size_t)c * (size_t)K;
++    float * out_b = out + (size_t)b * (size_t)T * (size_t)D;
++
++    if constexpr (K_FIXED == 9) {
++        const float w0 = wc[0], w1 = wc[1], w2 = wc[2], w3 = wc[3], w4 = wc[4];
++        const float w5 = wc[5], w6 = wc[6], w7 = wc[7], w8 = wc[8];
++        #pragma unroll 1
++        for (int step = 0; step < TILE_T / WARPS; ++step) {
++            const int r = tid_w + step * WARPS;
++            const int t_out = t0 + r;
++            if (t_out < T) {
++                const float * sp = smem + r * TILE_C + tid_c;
++                float acc = w0 * sp[0 * TILE_C];
++                acc = fmaf(w1, sp[1 * TILE_C], acc);
++                acc = fmaf(w2, sp[2 * TILE_C], acc);
++                acc = fmaf(w3, sp[3 * TILE_C], acc);
++                acc = fmaf(w4, sp[4 * TILE_C], acc);
++                acc = fmaf(w5, sp[5 * TILE_C], acc);
++                acc = fmaf(w6, sp[6 * TILE_C], acc);
++                acc = fmaf(w7, sp[7 * TILE_C], acc);
++                acc = fmaf(w8, sp[8 * TILE_C], acc);
++                acc += db;
++                const float v = fmaf(acc, sc, sh);
++                out_b[(size_t)t_out * (size_t)D + c] = v / (1.0f + expf(-v));
++            }
++        }
++    } else {
++        #pragma unroll 1
++        for (int step = 0; step < TILE_T / WARPS; ++step) {
++            const int r = tid_w + step * WARPS;
++            const int t_out = t0 + r;
++            if (t_out < T) {
++                const float * sp = smem + r * TILE_C + tid_c;
++                float acc = 0.0f;
++                for (int k = 0; k < K; ++k) {
++                    acc = fmaf(wc[k], sp[k * TILE_C], acc);
++                }
++                acc += db;
++                const float v = fmaf(acc, sc, sh);
++                out_b[(size_t)t_out * (size_t)D + c] = v / (1.0f + expf(-v));
++            }
++        }
++    }
++}
++
++void launch_conformer_conv_fused(ggml_backend_cuda_context & ctx, ggml_tensor * dst, bool causal) {
++    const ggml_tensor * y        = dst->src[0];
++    const ggml_tensor * dww      = dst->src[1];
++    const ggml_tensor * bn_scale = dst->src[2];
++    const ggml_tensor * bn_shift = dst->src[3];
++    const ggml_tensor * vl_t     = dst->src[4];
++    const ggml_tensor * dwb      = dst->src[5]; // optional
++
++    const int D = (int)dst->ne[0];
++    const int T = (int)dst->ne[1];
++    const int B = (int)dst->ne[2];
++    const int K = (int)dww->ne[0];
++
++    GGML_ASSERT(y->type == GGML_TYPE_F32 && dst->type == GGML_TYPE_F32);
++    GGML_ASSERT(dww->type == GGML_TYPE_F32 && bn_scale->type == GGML_TYPE_F32 && bn_shift->type == GGML_TYPE_F32);
++    GGML_ASSERT(ggml_is_contiguous(y) && ggml_is_contiguous(dww) && ggml_is_contiguous(dst));
++    GGML_ASSERT(y->ne[0] == 2 * D && y->ne[1] == T && y->ne[2] == B);
++    GGML_ASSERT(dww->ne[1] == 1 && dww->ne[2] == D);
++    GGML_ASSERT(!vl_t || (vl_t->type == GGML_TYPE_I32 && vl_t->ne[0] == B));
++    GGML_ASSERT(!dwb || (dwb->type == GGML_TYPE_F32 && dwb->ne[0] == D));
++
++    const int pad_left = causal ? (K - 1) : ((K - 1) / 2);
++    const dim3 block(32, 8, 1);
++    const dim3 grid((D + 31) / 32, (T + 63) / 64, B);
++    const size_t smem_bytes = (size_t)(64 + K - 1) * 32 * sizeof(float);
++    GGML_ASSERT(smem_bytes <= 48 * 1024);
++
++    const float * y_d   = (const float *)y->data;
++    const float * dww_d = (const float *)dww->data;
++    const float * sc_d  = (const float *)bn_scale->data;
++    const float * sh_d  = (const float *)bn_shift->data;
++    const int32_t * vl_d = vl_t ? (const int32_t *)vl_t->data : nullptr;
++    const float * dwb_d = dwb ? (const float *)dwb->data : nullptr;
++    float * out_d       = (float *)dst->data;
++
++    cudaStream_t stream = ctx.stream();
++    if (K == 9) {
++        pk_conformer_conv_fused_f32_kernel<9><<<grid, block, smem_bytes, stream>>>(
++            y_d, dww_d, sc_d, sh_d, vl_d, dwb_d, out_d, D, T, 9, pad_left);
++    } else {
++        pk_conformer_conv_fused_f32_kernel<0><<<grid, block, smem_bytes, stream>>>(
++            y_d, dww_d, sc_d, sh_d, vl_d, dwb_d, out_d, D, T, K, pad_left);
++    }
++    CUDA_CHECK(cudaGetLastError());
++}
++
++} // namespace
++
++// ---------------------------------------------------------------------------
++// W3.4: fused Flash-RelPos-Attention (exact FP32).
++//
++// Inputs:
++//   src[0] q         : [D, T, B]     F32 contiguous (D = H * DK)
++//   src[1] k         : [D, T, B]     F32 contiguous
++//   src[2] v         : [D, T, B]     F32 contiguous
++//   src[3] p         : [D, 2*T - 1]  F32 contiguous (shared across B)
++//   src[4] bu        : [DK, H]       F32 contiguous (pos_bias_u)
++//   src[5] bv        : [DK, H]       F32 contiguous (pos_bias_v)
++//   src[6] valid_len : [B]           I32 contiguous (nullable -> T)
++// Output:
++//   dst    merged    : [D, T, B]     F32 contiguous (padded query rows zeroed)
++//
++// Replaces per layer: 8 CONT + 3 F32 MUL_MAT + 1 PAD + 1 SOFT_MAX + 3 ADD +
++// the host [T,T,1,B] mask build/upload + qmask. p_idx(q,k) = (T-1) + k - q.
++// ---------------------------------------------------------------------------
++template <int DK>
++struct __align__(16) RelPosSmem {
++    float Q[DK][32];          // 16 KiB (DK=128) or 8 KiB (DK=64)
++    float S[32][65];          // 8.125 KiB (+1 pad avoids bank conflicts)
++    float uK[64];             // 256 B
++    float vP[96];             // 384 B
++    union {
++        struct {
++            float K[8][64];   // 2 KiB
++            float P[8][96];   // 3 KiB (95 active rows: 31 + 64)
++        } kp;
++        float V[8][DK];       // 4 KiB (DK=128) or 2 KiB (DK=64)
++    } scratch;
++};
++
++__device__ __forceinline__ float sub8_sum(float x) {
++    x += __shfl_xor_sync(0xffffffffu, x, 4);
++    x += __shfl_xor_sync(0xffffffffu, x, 2);
++    x += __shfl_xor_sync(0xffffffffu, x, 1);
++    return x;
++}
++
++__device__ __forceinline__ float sub8_max(float x) {
++    x = fmaxf(x, __shfl_xor_sync(0xffffffffu, x, 4));
++    x = fmaxf(x, __shfl_xor_sync(0xffffffffu, x, 2));
++    x = fmaxf(x, __shfl_xor_sync(0xffffffffu, x, 1));
++    return x;
++}
++
++template <int DK>
++__launch_bounds__(256, 3)
++__global__ void pk_relpos_attn_f32_kernel_v1(
++        const float * __restrict__ q,
++        const float * __restrict__ k,
++        const float * __restrict__ v,
++        const float * __restrict__ p,
++        const float * __restrict__ bu,
++        const float * __restrict__ bv,
++        const int32_t * __restrict__ valid_lens,
++        float * __restrict__ out,
++        int H, int T, float scale) {
++    static_assert(DK == 128 || DK == 64, "DK must be 64 or 128");
++    constexpr int BR      = 32;
++    constexpr int BC      = 64;
++    constexpr int M_PAIRS = DK / 16; // 8 (DK=128) or 4 (DK=64)
++
++    const int tid     = threadIdx.x;        // 0..255
++    const int q_start = blockIdx.x * BR;
++    const int h       = blockIdx.y;
++    const int b       = blockIdx.z;
++    const int D       = H * DK;
++    const int P_len   = 2 * T - 1;
++
++    const int vlen_raw = valid_lens ? valid_lens[b] : T;
++    const int vlen     = (vlen_raw < T) ? vlen_raw : T;
++
++    // Softmax / AV thread mapping: 32 rows x 8 threads per row.
++    const int qr = tid >> 3;                // 0..31 (query row in tile)
++    const int dg = tid & 7;                 // 0..7  (dim group / 8-lane subwarp)
++
++    const size_t bh_off = ((size_t)b * (size_t)T * (size_t)H + (size_t)h) * (size_t)DK;
++    const float * q_bh  = q   + bh_off;
++    const float * k_bh  = k   + bh_off;
++    const float * v_bh  = v   + bh_off;
++    float *       o_bh  = out + bh_off;
++    const float * p_h   = p   + (size_t)h * (size_t)DK;
++    const float * u_h   = bu  + (size_t)h * (size_t)DK;
++    const float * v_h   = bv  + (size_t)h * (size_t)DK;
++
++    // Entire CTA lies in padded query tail: zero output and exit cleanly.
++    if (q_start >= vlen) {
++        const int qi = q_start + qr;
++        if (qi < T) {
++            float * out_row = o_bh + (size_t)qi * (size_t)D;
++            #pragma unroll
++            for (int m = 0; m < M_PAIRS; ++m) {
++                *reinterpret_cast<float2 *>(out_row + m * 16 + dg * 2) = make_float2(0.0f, 0.0f);
++            }
++        }
++        return;
++    }
++
++    __shared__ RelPosSmem<DK> sm;
++
++    // Load Q[q_start..q_start+31] once into SMEM transposed [DK][32].
++    {
++        const int qi = q_start + qr;
++        const float * q_row = (qi < vlen) ? (q_bh + (size_t)qi * (size_t)D) : nullptr;
++        for (int d_blk = 0; d_blk < DK; d_blk += 8) {
++            const int d = d_blk + dg;
++            sm.Q[d][qr] = q_row ? q_row[d] : 0.0f;
++        }
++    }
++    __syncthreads();
++
++    // Score matmul thread mapping: 16 row pairs x 16 col quads = 256 threads.
++    const int r_grp = tid >> 4;             // 0..15 -> queries r0, r0+1
++    const int c_grp = tid & 15;             // 0..15 -> keys c0..c0+3
++    const int r0    = r_grp * 2;
++    const int c0    = c_grp * 4;
++    // p_idx(r, c) = p_base + 31 - r + c, so for (r0, c0) it is p_off + 1.
++    const int p_off = 30 - r0 + c0;         // always even, in [0..90]
++
++    // Running online-softmax state and output accumulator (registers).
++    float m_i = -INFINITY;
++    float l_i = 0.0f;
++    float o_acc[2 * M_PAIRS];
++    #pragma unroll
++    for (int i = 0; i < 2 * M_PAIRS; ++i) o_acc[i] = 0.0f;
++
++    // Loop over key/value blocks of BC=64 frames up to vlen.
++    for (int k_start = 0; k_start < vlen; k_start += BC) {
++        const int bc     = (vlen - k_start < BC) ? (vlen - k_start) : BC;
++        const int p_base = (T - 1) + k_start - (q_start + (BR - 1));
++
++        // --- Phase 1: Q*K^T + Q*P^T + u*K^T + v*P^T (streamed in 8 dims) ---
++        float acc00 = 0.0f, acc01 = 0.0f, acc02 = 0.0f, acc03 = 0.0f;
++        float acc10 = 0.0f, acc11 = 0.0f, acc12 = 0.0f, acc13 = 0.0f;
++        float uk0 = 0.0f, uk1 = 0.0f;
++        float vp0 = 0.0f, vp1 = 0.0f, vp2 = 0.0f;
++
++        #pragma unroll 1
++        for (int d_base = 0; d_base < DK; d_base += 8) {
++            const int d   = d_base + dg;
++            const float u_d = u_h[d];
++            const float v_d = v_h[d];
++
++            // K rows k_start..k_start+63 (8-thread exact 32B sectors).
++            const int gk0 = k_start + qr;
++            const float kv0 = (gk0 < vlen) ? k_bh[(size_t)gk0 * (size_t)D + d] : 0.0f;
++            sm.scratch.kp.K[dg][qr] = kv0;
++            uk0 = fmaf(u_d, kv0, uk0);
++
++            const int gk1 = k_start + qr + 32;
++            const float kv1 = (gk1 < vlen) ? k_bh[(size_t)gk1 * (size_t)D + d] : 0.0f;
++            sm.scratch.kp.K[dg][qr + 32] = kv1;
++            uk1 = fmaf(u_d, kv1, uk1);
++
++            // P rows p_base..p_base+94.
++            const int gp0 = p_base + qr;
++            const float pv0 = (gp0 >= 0 && gp0 < P_len) ? p_h[(size_t)gp0 * (size_t)D + d] : 0.0f;
++            sm.scratch.kp.P[dg][qr] = pv0;
++            vp0 = fmaf(v_d, pv0, vp0);
++
++            const int gp1 = p_base + qr + 32;
++            const float pv1 = (gp1 >= 0 && gp1 < P_len) ? p_h[(size_t)gp1 * (size_t)D + d] : 0.0f;
++            sm.scratch.kp.P[dg][qr + 32] = pv1;
++            vp1 = fmaf(v_d, pv1, vp1);
++
++            if (qr < 31) {
++                const int gp2 = p_base + qr + 64;
++                const float pv2 = (gp2 >= 0 && gp2 < P_len) ? p_h[(size_t)gp2 * (size_t)D + d] : 0.0f;
++                sm.scratch.kp.P[dg][qr + 64] = pv2;
++                vp2 = fmaf(v_d, pv2, vp2);
++            }
++            __syncthreads();
++
++            // 2x4 register micro-tile: 16 FMAs from 5 aligned LDS ops per d.
++            #pragma unroll
++            for (int dl = 0; dl < 8; ++dl) {
++                const float2 qv = *reinterpret_cast<const float2 *>(&sm.Q[d_base + dl][r0]);
++                const float4 kv = *reinterpret_cast<const float4 *>(&sm.scratch.kp.K[dl][c0]);
++                const float2 pa = *reinterpret_cast<const float2 *>(&sm.scratch.kp.P[dl][p_off]);
++                const float2 pb = *reinterpret_cast<const float2 *>(&sm.scratch.kp.P[dl][p_off + 2]);
++                const float  pc = sm.scratch.kp.P[dl][p_off + 4];
++
++                acc00 = fmaf(qv.x, kv.x, acc00);
++                acc01 = fmaf(qv.x, kv.y, acc01);
++                acc02 = fmaf(qv.x, kv.z, acc02);
++                acc03 = fmaf(qv.x, kv.w, acc03);
++                acc10 = fmaf(qv.y, kv.x, acc10);
++                acc11 = fmaf(qv.y, kv.y, acc11);
++                acc12 = fmaf(qv.y, kv.z, acc12);
++                acc13 = fmaf(qv.y, kv.w, acc13);
++
++                acc00 = fmaf(qv.x, pa.y, acc00);
++                acc01 = fmaf(qv.x, pb.x, acc01);
++                acc02 = fmaf(qv.x, pb.y, acc02);
++                acc03 = fmaf(qv.x, pc,   acc03);
++                acc10 = fmaf(qv.y, pa.x, acc10);
++                acc11 = fmaf(qv.y, pa.y, acc11);
++                acc12 = fmaf(qv.y, pb.x, acc12);
++                acc13 = fmaf(qv.y, pb.y, acc13);
++            }
++            __syncthreads();
++        }
++
++        // Finalize 1D u*K and v*P sums across 8 lanes -> SMEM.
++        uk0 = sub8_sum(uk0);
++        uk1 = sub8_sum(uk1);
++        vp0 = sub8_sum(vp0);
++        vp1 = sub8_sum(vp1);
++        vp2 = sub8_sum(vp2);
++        if (dg == 0) {
++            sm.uK[qr]      = uk0;
++            sm.uK[qr + 32] = uk1;
++            sm.vP[qr]      = vp0;
++            sm.vP[qr + 32] = vp1;
++            if (qr < 31) sm.vP[qr + 64] = vp2;
++        }
++        __syncthreads();
++
++        // Add biases, scale, mask invalid keys -> sm.S[32][65].
++        {
++            const float uk_0 = sm.uK[c0 + 0], uk_1 = sm.uK[c0 + 1],
++                        uk_2 = sm.uK[c0 + 2], uk_3 = sm.uK[c0 + 3];
++            const float vp_0 = sm.vP[p_off + 0], vp_1 = sm.vP[p_off + 1],
++                        vp_2 = sm.vP[p_off + 2], vp_3 = sm.vP[p_off + 3],
++                        vp_4 = sm.vP[p_off + 4];
++            sm.S[r0 + 0][c0 + 0] = (c0 + 0 < bc) ? (acc00 + uk_0 + vp_1) * scale : -INFINITY;
++            sm.S[r0 + 0][c0 + 1] = (c0 + 1 < bc) ? (acc01 + uk_1 + vp_2) * scale : -INFINITY;
++            sm.S[r0 + 0][c0 + 2] = (c0 + 2 < bc) ? (acc02 + uk_2 + vp_3) * scale : -INFINITY;
++            sm.S[r0 + 0][c0 + 3] = (c0 + 3 < bc) ? (acc03 + uk_3 + vp_4) * scale : -INFINITY;
++            sm.S[r0 + 1][c0 + 0] = (c0 + 0 < bc) ? (acc10 + uk_0 + vp_0) * scale : -INFINITY;
++            sm.S[r0 + 1][c0 + 1] = (c0 + 1 < bc) ? (acc11 + uk_1 + vp_1) * scale : -INFINITY;
++            sm.S[r0 + 1][c0 + 2] = (c0 + 2 < bc) ? (acc12 + uk_2 + vp_2) * scale : -INFINITY;
++            sm.S[r0 + 1][c0 + 3] = (c0 + 3 < bc) ? (acc13 + uk_3 + vp_3) * scale : -INFINITY;
++        }
++        __syncthreads();
++
++        // --- Phase 2: online softmax over row qr (8 threads/row) ---
++        {
++            float m_loc = -INFINITY;
++            #pragma unroll
++            for (int u = 0; u < 8; ++u) {
++                const int c = dg + u * 8;
++                if (c < bc) m_loc = fmaxf(m_loc, sm.S[qr][c]);
++            }
++            const float m_tile = sub8_max(m_loc);
++            const float m_new  = fmaxf(m_i, m_tile);
++            const float alpha  = (m_i == -INFINITY) ? 0.0f : expf(m_i - m_new);
++
++            #pragma unroll
++            for (int i = 0; i < 2 * M_PAIRS; ++i) o_acc[i] *= alpha;
++            l_i *= alpha;
++
++            float l_loc = 0.0f;
++            #pragma unroll
++            for (int u = 0; u < 8; ++u) {
++                const int c = dg + u * 8;
++                float pv = 0.0f;
++                if (c < bc) {
++                    pv = expf(sm.S[qr][c] - m_new);
++                    l_loc += pv;
++                }
++                sm.S[qr][c] = pv;
++            }
++            l_i += sub8_sum(l_loc);
++            m_i  = m_new;
++        }
++        __syncthreads();
++
++        // --- Phase 3: P * V accumulation (streamed in 8-key chunks) ---
++        for (int kb = 0; kb < bc; kb += 8) {
++            if constexpr (DK == 128) {
++                const int vr = tid >> 5;            // 0..7
++                const int vc = (tid & 31) * 4;      // 0, 4, ..., 124
++                const int gk = k_start + kb + vr;
++                const float4 vv = (gk < vlen)
++                    ? *reinterpret_cast<const float4 *>(v_bh + (size_t)gk * (size_t)D + vc)
++                    : make_float4(0.0f, 0.0f, 0.0f, 0.0f);
++                *reinterpret_cast<float4 *>(&sm.scratch.V[vr][vc]) = vv;
++            } else {
++                const int vr = tid >> 5;
++                const int vc = (tid & 31) * 2;
++                const int gk = k_start + kb + vr;
++                const float2 vv = (gk < vlen)
++                    ? *reinterpret_cast<const float2 *>(v_bh + (size_t)gk * (size_t)D + vc)
++                    : make_float2(0.0f, 0.0f);
++                *reinterpret_cast<float2 *>(&sm.scratch.V[vr][vc]) = vv;
++            }
++            __syncthreads();
++
++            const int u_lim = (bc - kb < 8) ? (bc - kb) : 8;
++            for (int u = 0; u < u_lim; ++u) {
++                const float w = sm.S[qr][kb + u];
++                #pragma unroll
++                for (int m = 0; m < M_PAIRS; ++m) {
++                    const float2 vv = *reinterpret_cast<const float2 *>(&sm.scratch.V[u][m * 16 + dg * 2]);
++                    o_acc[2 * m + 0] = fmaf(w, vv.x, o_acc[2 * m + 0]);
++                    o_acc[2 * m + 1] = fmaf(w, vv.y, o_acc[2 * m + 1]);
++                }
++            }
++            __syncthreads();
++        }
++    }
++
++    // Final normalization and coalesced float2 store (padded query rows -> 0).
++    const int qi = q_start + qr;
++    if (qi < T) {
++        float * out_row = o_bh + (size_t)qi * (size_t)D;
++        if (qi < vlen) {
++            const float inv_l = 1.0f / l_i;
++            #pragma unroll
++            for (int m = 0; m < M_PAIRS; ++m) {
++                const float2 res = make_float2(o_acc[2 * m + 0] * inv_l, o_acc[2 * m + 1] * inv_l);
++                *reinterpret_cast<float2 *>(out_row + m * 16 + dg * 2) = res;
++            }
++        } else {
++            #pragma unroll
++            for (int m = 0; m < M_PAIRS; ++m) {
++                *reinterpret_cast<float2 *>(out_row + m * 16 + dg * 2) = make_float2(0.0f, 0.0f);
++            }
++        }
++    }
++}
++
++void launch_relpos_attn_f32(ggml_backend_cuda_context & ctx, ggml_tensor * dst) {
++    const ggml_tensor * q    = dst->src[0];
++    const ggml_tensor * k    = dst->src[1];
++    const ggml_tensor * v    = dst->src[2];
++    const ggml_tensor * p    = dst->src[3];
++    const ggml_tensor * bu   = dst->src[4];
++    const ggml_tensor * bv   = dst->src[5];
++    const ggml_tensor * vl_t = dst->src[6];
++
++    const int dk = (int)bu->ne[0];
++    const int H  = (int)bu->ne[1];
++    const int D  = H * dk;
++    const int T  = (int)dst->ne[1];
++    const int B  = (int)dst->ne[2];
++
++    GGML_ASSERT(q->type == GGML_TYPE_F32 && k->type == GGML_TYPE_F32 &&
++                v->type == GGML_TYPE_F32 && p->type == GGML_TYPE_F32 &&
++                bu->type == GGML_TYPE_F32 && bv->type == GGML_TYPE_F32 &&
++                dst->type == GGML_TYPE_F32);
++    GGML_ASSERT(ggml_is_contiguous(q) && ggml_is_contiguous(k) &&
++                ggml_is_contiguous(v) && ggml_is_contiguous(p) &&
++                ggml_is_contiguous(bu) && ggml_is_contiguous(bv) &&
++                ggml_is_contiguous(dst));
++    GGML_ASSERT(H * dk == D && (dk == 128 || dk == 64));
++    GGML_ASSERT(dst->ne[0] == D && dst->ne[1] == T && dst->ne[2] == B);
++    GGML_ASSERT(q->ne[0] == D && q->ne[1] == T && q->ne[2] == B);
++    GGML_ASSERT(k->ne[0] == D && k->ne[1] == T && k->ne[2] == B);
++    GGML_ASSERT(v->ne[0] == D && v->ne[1] == T && v->ne[2] == B);
++    GGML_ASSERT(p->ne[0] == D && p->ne[1] == 2 * T - 1);
++    GGML_ASSERT(!vl_t || (vl_t->type == GGML_TYPE_I32 && vl_t->ne[0] == B));
++
++    const float scale = 1.0f / std::sqrt((float)dk);
++    cudaStream_t stream = ctx.stream();
++
++    const float *   q_d  = (const float *)q->data;
++    const float *   k_d  = (const float *)k->data;
++    const float *   v_d  = (const float *)v->data;
++    const float *   p_d  = (const float *)p->data;
++    const float *   bu_d = (const float *)bu->data;
++    const float *   bv_d = (const float *)bv->data;
++    const int32_t * vl_d = vl_t ? (const int32_t *)vl_t->data : nullptr;
++    float *         o_d  = (float *)dst->data;
++    static const bool use_sgemm = [] {
++        const char * e = std::getenv("PARAKEET_ATTN_SGEMM");
++        return e == nullptr || std::strcmp(e, "0") != 0;
++    }();
++
++    if (use_sgemm) {
++        const int P_len = 2 * T - 1;
++        const size_t n_qkv = (size_t)B * (size_t)H * (size_t)T * (size_t)dk;
++        const size_t n_p   = (size_t)H * (size_t)P_len * (size_t)dk;
++        const size_t n_ac  = (size_t)B * (size_t)H * (size_t)T * (size_t)T;
++        const size_t n_bd  = (size_t)H * (size_t)B * (size_t)T * (size_t)P_len;
++        const size_t total_floats = 4 * n_qkv + n_p + n_ac + n_bd;
++        if (total_floats * sizeof(float) <= (size_t)512 * 1024 * 1024) {
++            extern void launch_relpos_attn_sgemm_f32(
++                ggml_backend_cuda_context & ctx,
++                const float * q_d, const float * k_d, const float * v_d, const float * p_d,
++                const float * bu_d, const float * bv_d, const int32_t * vl_d, float * o_d,
++                int H, int dk, int T, int B, float scale, size_t total_floats);
++            launch_relpos_attn_sgemm_f32(ctx, q_d, k_d, v_d, p_d, bu_d, bv_d, vl_d, o_d,
++                                         H, dk, T, B, scale, total_floats);
++            return;
++        }
++    }
++
++    const dim3 block(256, 1, 1);
++    const dim3 grid((T + 31) / 32, H, B);
++    if (dk == 128) {
++        pk_relpos_attn_f32_kernel_v1<128><<<grid, block, 0, stream>>>(
++            q_d, k_d, v_d, p_d, bu_d, bv_d, vl_d, o_d, H, T, scale);
++    } else {
++        pk_relpos_attn_f32_kernel_v1<64><<<grid, block, 0, stream>>>(
++            q_d, k_d, v_d, p_d, bu_d, bv_d, vl_d, o_d, H, T, scale);
++    }
++    CUDA_CHECK(cudaGetLastError());
++}
++
++namespace {
++
++__device__ __forceinline__ float pk_warp_sum(float v) {
++    #pragma unroll
++    for (int off = 16; off > 0; off >>= 1) v += __shfl_xor_sync(0xffffffffu, v, off);
++    return v;
++}
++
++__device__ __forceinline__ float pk_warp_max(float v) {
++    #pragma unroll
++    for (int off = 16; off > 0; off >>= 1) v = fmaxf(v, __shfl_xor_sync(0xffffffffu, v, off));
++    return v;
++}
++
++__global__ void pk_relpos_pack_qkv_kernel(
++    const float4 * __restrict__ q4,
++    const float4 * __restrict__ k4,
++    const float4 * __restrict__ v4,
++    const float4 * __restrict__ bu4,
++    const float4 * __restrict__ bv4,
++    const int32_t * __restrict__ valid_lens,
++    float4 * __restrict__ Qu4,
++    float4 * __restrict__ Qv4,
++    float4 * __restrict__ K4,
++    float4 * __restrict__ V4,
++    int H, int DK4, int T, int B)
++{
++    const int t   = blockIdx.x;
++    const int b   = blockIdx.y;
++    const int D4  = H * DK4;
++    const int vlen_raw = valid_lens ? valid_lens[b] : T;
++    const int vlen     = (vlen_raw < T) ? vlen_raw : T;
++    const bool valid   = (t < vlen);
++    const size_t src_row = ((size_t)b * (size_t)T + (size_t)t) * (size_t)D4;
++
++    for (int i4 = threadIdx.x; i4 < D4; i4 += blockDim.x) {
++        const int h  = i4 / DK4;
++        const int d4 = i4 - h * DK4;
++        const size_t bh_off  = (((size_t)b * (size_t)H + (size_t)h) * (size_t)T + (size_t)t) * (size_t)DK4 + (size_t)d4;
++        const size_t hbt_off = (((size_t)h * (size_t)B + (size_t)b) * (size_t)T + (size_t)t) * (size_t)DK4 + (size_t)d4;
++        if (valid) {
++            const float4 qv  = q4[src_row + i4];
++            const float4 kv  = k4[src_row + i4];
++            const float4 vv  = v4[src_row + i4];
++            const float4 buv = bu4[i4];
++            const float4 bvv = bv4[i4];
++            Qu4[bh_off]  = make_float4(qv.x + buv.x, qv.y + buv.y, qv.z + buv.z, qv.w + buv.w);
++            Qv4[hbt_off] = make_float4(qv.x + bvv.x, qv.y + bvv.y, qv.z + bvv.z, qv.w + bvv.w);
++            K4[bh_off]   = kv;
++            V4[bh_off]   = vv;
++        } else {
++            const float4 z = make_float4(0.f, 0.f, 0.f, 0.f);
++            Qu4[bh_off]  = z;
++            Qv4[hbt_off] = z;
++            K4[bh_off]   = z;
++            V4[bh_off]   = z;
++        }
++    }
++}
++
++__global__ void pk_relpos_pack_p_kernel(
++    const float4 * __restrict__ p4,
++    float4 * __restrict__ P4,
++    int H, int DK4, int P_len)
++{
++    const int t  = blockIdx.x;
++    const int D4 = H * DK4;
++    const size_t src_row = (size_t)t * (size_t)D4;
++    for (int i4 = threadIdx.x; i4 < D4; i4 += blockDim.x) {
++        const int h  = i4 / DK4;
++        const int d4 = i4 - h * DK4;
++        P4[((size_t)h * (size_t)P_len + (size_t)t) * (size_t)DK4 + (size_t)d4] = p4[src_row + i4];
++    }
++}
++
++__global__ void pk_relpos_add_softmax_kernel(
++    float * __restrict__ S_ac,
++    const float * __restrict__ S_bd,
++    const int32_t * __restrict__ valid_lens,
++    int H, int T, int B, int P_len)
++{
++    const int warp = threadIdx.x >> 5;
++    const int lane = threadIdx.x & 31;
++    const int qi   = blockIdx.x * 8 + warp;
++    const int h    = blockIdx.y;
++    const int b    = blockIdx.z;
++    if (qi >= T) return;
++
++    const int vlen_raw = valid_lens ? valid_lens[b] : T;
++    const int vlen     = (vlen_raw < T) ? vlen_raw : T;
++    float * ac_row = S_ac + (((size_t)b * (size_t)H + (size_t)h) * (size_t)T + (size_t)qi) * (size_t)T;
++
++    if (qi >= vlen) {
++        for (int ki = lane; ki < T; ki += 32) ac_row[ki] = 0.0f;
++        return;
++    }
++
++    const float * bd_row = S_bd + (((size_t)h * (size_t)B + (size_t)b) * (size_t)T + (size_t)qi) * (size_t)P_len + (T - 1 - qi);
++
++    float m_loc = -INFINITY;
++    for (int ki = lane; ki < vlen; ki += 32) {
++        const float s = ac_row[ki] + bd_row[ki];
++        ac_row[ki] = s;
++        m_loc = fmaxf(m_loc, s);
++    }
++    for (int ki = vlen + lane; ki < T; ki += 32) {
++        ac_row[ki] = 0.0f;
++    }
++    const float m = pk_warp_max(m_loc);
++
++    float sum_loc = 0.0f;
++    for (int ki = lane; ki < vlen; ki += 32) {
++        const float p = expf(ac_row[ki] - m);
++        ac_row[ki] = p;
++        sum_loc += p;
++    }
++    const float sum = pk_warp_sum(sum_loc);
++    const float inv = (sum > 0.0f) ? (1.0f / sum) : 0.0f;
++    for (int ki = lane; ki < vlen; ki += 32) {
++        ac_row[ki] *= inv;
++    }
++}
++
++__global__ void pk_relpos_unpack_o_kernel(
++    const float4 * __restrict__ O4,
++    const int32_t * __restrict__ valid_lens,
++    float4 * __restrict__ out4,
++    int H, int DK4, int T, int B)
++{
++    const int qi = blockIdx.x;
++    const int b  = blockIdx.y;
++    const int D4 = H * DK4;
++    const int vlen_raw = valid_lens ? valid_lens[b] : T;
++    const int vlen     = (vlen_raw < T) ? vlen_raw : T;
++    const bool valid   = (qi < vlen);
++    const size_t dst_row = ((size_t)b * (size_t)T + (size_t)qi) * (size_t)D4;
++
++    for (int i4 = threadIdx.x; i4 < D4; i4 += blockDim.x) {
++        const int h  = i4 / DK4;
++        const int d4 = i4 - h * DK4;
++        out4[dst_row + i4] = valid
++            ? O4[(((size_t)b * (size_t)H + (size_t)h) * (size_t)T + (size_t)qi) * (size_t)DK4 + (size_t)d4]
++            : make_float4(0.f, 0.f, 0.f, 0.f);
++    }
++}
++
++__global__ void pk_layernorm_f32_d1024_kernel(
++    const float4 * __restrict__ x4,
++    const float4 * __restrict__ gamma4,
++    const float4 * __restrict__ beta4,
++    float4 * __restrict__ out4,
++    float eps, int N)
++{
++    const int tok = blockIdx.x;
++    if (tok >= N) return;
++    const int tid = threadIdx.x; // 256 -> 1 float4 per thread = 1024 floats
++    const float4 v = x4[(size_t)tok * 256 + tid];
++
++    const float ss1 = pk_warp_sum(v.x + v.y + v.z + v.w);
++    __shared__ float s_buf[8];
++    if ((tid & 31) == 0) s_buf[tid >> 5] = ss1;
++    __syncthreads();
++    if (tid == 0) {
++        float t = 0.0f;
++        #pragma unroll
++        for (int w = 0; w < 8; ++w) t += s_buf[w];
++        s_buf[0] = t * (1.0f / 1024.0f);
++    }
++    __syncthreads();
++    const float mean = s_buf[0];
++
++    const float d0 = v.x - mean, d1 = v.y - mean, d2 = v.z - mean, d3 = v.w - mean;
++    const float sv = pk_warp_sum(d0 * d0 + d1 * d1 + d2 * d2 + d3 * d3);
++    __shared__ float s_var[8];
++    if ((tid & 31) == 0) s_var[tid >> 5] = sv;
++    __syncthreads();
++    if (tid == 0) {
++        float t = 0.0f;
++        #pragma unroll
++        for (int w = 0; w < 8; ++w) t += s_var[w];
++        s_var[0] = rsqrtf(t * (1.0f / 1024.0f) + eps);
++    }
++    __syncthreads();
++    const float inv_std = s_var[0];
++
++    const float4 g = gamma4[tid];
++    const float4 b = beta4[tid];
++    out4[(size_t)tok * 256 + tid] = make_float4(
++        fmaf(d0 * inv_std, g.x, b.x),
++        fmaf(d1 * inv_std, g.y, b.y),
++        fmaf(d2 * inv_std, g.z, b.z),
++        fmaf(d3 * inv_std, g.w, b.w));
++}
++
++__global__ void pk_layernorm_f32_generic_kernel(
++    const float * __restrict__ x,
++    const float * __restrict__ gamma,
++    const float * __restrict__ beta,
++    float * __restrict__ out,
++    float eps, int D, int N)
++{
++    const int tok = blockIdx.x;
++    if (tok >= N) return;
++    const int tid = threadIdx.x; // 256
++    const float * row = x + (size_t)tok * (size_t)D;
++    float * dst = out + (size_t)tok * (size_t)D;
++
++    float sum_loc = 0.0f;
++    for (int c = tid; c < D; c += 256) sum_loc += row[c];
++    sum_loc = pk_warp_sum(sum_loc);
++    __shared__ float s_buf[8];
++    if ((tid & 31) == 0) s_buf[tid >> 5] = sum_loc;
++    __syncthreads();
++    if (tid == 0) {
++        float t = 0.0f;
++        #pragma unroll
++        for (int w = 0; w < 8; ++w) t += s_buf[w];
++        s_buf[0] = t / (float)D;
++    }
++    __syncthreads();
++    const float mean = s_buf[0];
++
++    float var_loc = 0.0f;
++    for (int c = tid; c < D; c += 256) {
++        const float d = row[c] - mean;
++        var_loc += d * d;
++    }
++    var_loc = pk_warp_sum(var_loc);
++    __shared__ float s_var[8];
++    if ((tid & 31) == 0) s_var[tid >> 5] = var_loc;
++    __syncthreads();
++    if (tid == 0) {
++        float t = 0.0f;
++        #pragma unroll
++        for (int w = 0; w < 8; ++w) t += s_var[w];
++        s_var[0] = rsqrtf(t / (float)D + eps);
++    }
++    __syncthreads();
++    const float inv_std = s_var[0];
++
++    for (int c = tid; c < D; c += 256) {
++        dst[c] = fmaf((row[c] - mean) * inv_std, gamma[c], beta[c]);
++    }
++}
++
++__global__ void pk_bias_silu_f32_vec4_kernel(
++    const float4 * __restrict__ x4,
++    const float4 * __restrict__ b4,
++    float4 * __restrict__ out4,
++    int D4, size_t total4)
++{
++    const size_t idx4 = (size_t)blockIdx.x * blockDim.x + threadIdx.x;
++    if (idx4 >= total4) return;
++    const int c4 = (int)(idx4 % (size_t)D4);
++    float4 v = x4[idx4];
++    if (b4) {
++        const float4 bv = b4[c4];
++        v.x += bv.x; v.y += bv.y; v.z += bv.z; v.w += bv.w;
++    }
++    out4[idx4] = make_float4(
++        v.x / (1.0f + expf(-v.x)),
++        v.y / (1.0f + expf(-v.y)),
++        v.z / (1.0f + expf(-v.z)),
++        v.w / (1.0f + expf(-v.w)));
++}
++
++__global__ void pk_bias_silu_f32_kernel(
++    const float * __restrict__ x,
++    const float * __restrict__ b,
++    float * __restrict__ out,
++    int D, size_t total)
++{
++    const size_t idx = (size_t)blockIdx.x * blockDim.x + threadIdx.x;
++    if (idx >= total) return;
++    const float v = x[idx] + (b ? b[idx % (size_t)D] : 0.0f);
++    out[idx] = v / (1.0f + expf(-v));
++}
++
++__global__ void pk_bias_half_add_f32_vec4_kernel(
++    const float4 * __restrict__ res4,
++    const float4 * __restrict__ x4,
++    const float4 * __restrict__ b4,
++    float4 * __restrict__ out4,
++    int D4, size_t total4)
++{
++    const size_t idx4 = (size_t)blockIdx.x * blockDim.x + threadIdx.x;
++    if (idx4 >= total4) return;
++    const int c4 = (int)(idx4 % (size_t)D4);
++    const float4 r = res4[idx4];
++    const float4 v = x4[idx4];
++    const float4 bv = b4 ? b4[c4] : make_float4(0.f, 0.f, 0.f, 0.f);
++    out4[idx4] = make_float4(
++        fmaf(0.5f, v.x + bv.x, r.x),
++        fmaf(0.5f, v.y + bv.y, r.y),
++        fmaf(0.5f, v.z + bv.z, r.z),
++        fmaf(0.5f, v.w + bv.w, r.w));
++}
++
++__global__ void pk_bias_half_add_f32_kernel(
++    const float * __restrict__ res,
++    const float * __restrict__ x,
++    const float * __restrict__ b,
++    float * __restrict__ out,
++    int D, size_t total)
++{
++    const size_t idx = (size_t)blockIdx.x * blockDim.x + threadIdx.x;
++    if (idx >= total) return;
++    const float bv = b ? b[idx % (size_t)D] : 0.0f;
++    out[idx] = fmaf(0.5f, x[idx] + bv, res[idx]);
++}
++
++void launch_layernorm_f32(ggml_backend_cuda_context & ctx, ggml_tensor * dst) {
++    const ggml_tensor * x = dst->src[0];
++    const ggml_tensor * g = dst->src[1];
++    const ggml_tensor * b = dst->src[2];
++    const int D = (int)dst->ne[0];
++    const int N = (int)(dst->ne[1] * dst->ne[2] * dst->ne[3]);
++    GGML_ASSERT(x->type == GGML_TYPE_F32 && g->type == GGML_TYPE_F32 && b->type == GGML_TYPE_F32 && dst->type == GGML_TYPE_F32);
++    GGML_ASSERT(ggml_is_contiguous(x) && ggml_is_contiguous(dst));
++    cudaStream_t stream = ctx.stream();
++    if (D == 1024 && ((((uintptr_t)x->data | (uintptr_t)g->data | (uintptr_t)b->data | (uintptr_t)dst->data) & 15) == 0)) {
++        pk_layernorm_f32_d1024_kernel<<<N, 256, 0, stream>>>(
++            (const float4 *)x->data, (const float4 *)g->data, (const float4 *)b->data,
++            (float4 *)dst->data, 1e-5f, N);
++    } else {
++        pk_layernorm_f32_generic_kernel<<<N, 256, 0, stream>>>(
++            (const float *)x->data, (const float *)g->data, (const float *)b->data,
++            (float *)dst->data, 1e-5f, D, N);
++    }
++    CUDA_CHECK(cudaGetLastError());
++}
++
++void launch_bias_silu_f32(ggml_backend_cuda_context & ctx, ggml_tensor * dst) {
++    const ggml_tensor * x = dst->src[0];
++    const ggml_tensor * b = dst->src[1];
++    const int D = (int)dst->ne[0];
++    const size_t total = (size_t)ggml_nelements(dst);
++    GGML_ASSERT(x->type == GGML_TYPE_F32 && dst->type == GGML_TYPE_F32 && ggml_is_contiguous(x) && ggml_is_contiguous(dst));
++    GGML_ASSERT(!b || (b->type == GGML_TYPE_F32 && b->ne[0] == D));
++    cudaStream_t stream = ctx.stream();
++    if ((D & 3) == 0 && ((((uintptr_t)x->data | (uintptr_t)dst->data | (b ? (uintptr_t)b->data : 0)) & 15) == 0)) {
++        const size_t total4 = total >> 2;
++        pk_bias_silu_f32_vec4_kernel<<<(int)((total4 + 255) / 256), 256, 0, stream>>>(
++            (const float4 *)x->data, b ? (const float4 *)b->data : nullptr, (float4 *)dst->data, D >> 2, total4);
++    } else {
++        pk_bias_silu_f32_kernel<<<(int)((total + 255) / 256), 256, 0, stream>>>(
++            (const float *)x->data, b ? (const float *)b->data : nullptr, (float *)dst->data, D, total);
++    }
++    CUDA_CHECK(cudaGetLastError());
++}
++
++void launch_bias_half_add_f32(ggml_backend_cuda_context & ctx, ggml_tensor * dst) {
++    const ggml_tensor * r = dst->src[0];
++    const ggml_tensor * x = dst->src[1];
++    const ggml_tensor * b = dst->src[2];
++    const int D = (int)dst->ne[0];
++    const size_t total = (size_t)ggml_nelements(dst);
++    GGML_ASSERT(r->type == GGML_TYPE_F32 && x->type == GGML_TYPE_F32 && dst->type == GGML_TYPE_F32);
++    GGML_ASSERT(ggml_is_contiguous(r) && ggml_is_contiguous(x) && ggml_is_contiguous(dst));
++    GGML_ASSERT(!b || (b->type == GGML_TYPE_F32 && b->ne[0] == D));
++    cudaStream_t stream = ctx.stream();
++    if ((D & 3) == 0 && ((((uintptr_t)r->data | (uintptr_t)x->data | (uintptr_t)dst->data | (b ? (uintptr_t)b->data : 0)) & 15) == 0)) {
++        const size_t total4 = total >> 2;
++        pk_bias_half_add_f32_vec4_kernel<<<(int)((total4 + 255) / 256), 256, 0, stream>>>(
++            (const float4 *)r->data, (const float4 *)x->data, b ? (const float4 *)b->data : nullptr,
++            (float4 *)dst->data, D >> 2, total4);
++    } else {
++        pk_bias_half_add_f32_kernel<<<(int)((total + 255) / 256), 256, 0, stream>>>(
++            (const float *)r->data, (const float *)x->data, b ? (const float *)b->data : nullptr,
++            (float *)dst->data, D, total);
++    }
++    CUDA_CHECK(cudaGetLastError());
++}
++
++} // namespace
++
++void launch_relpos_attn_sgemm_f32(
++    ggml_backend_cuda_context & ctx,
++    const float * q_d, const float * k_d, const float * v_d, const float * p_d,
++    const float * bu_d, const float * bv_d, const int32_t * vl_d, float * o_d,
++    int H, int dk, int T, int B, float scale, size_t total_floats)
++{
++    const int DK4   = dk >> 2;
++    const int P_len = 2 * T - 1;
++    const size_t n_qkv = (size_t)B * (size_t)H * (size_t)T * (size_t)dk;
++    const size_t n_p   = (size_t)H * (size_t)P_len * (size_t)dk;
++    const size_t n_ac  = (size_t)B * (size_t)H * (size_t)T * (size_t)T;
++
++    ggml_cuda_pool_alloc<float> ws(ctx.pool(), total_floats);
++    float * Qu = ws.get();
++    float * K  = Qu + n_qkv;
++    float * V  = K  + n_qkv;
++    float * Qv = V  + n_qkv;
++    float * P  = Qv + n_qkv;
++    float * S_ac = P + n_p;
++    float * S_bd = S_ac + n_ac;
++
++    cudaStream_t stream = ctx.stream();
++    cublasHandle_t cublas = ctx.cublas_handle();
++    CUBLAS_CHECK(cublasSetStream(cublas, stream));
++    CUBLAS_CHECK(cublasSetAtomicsMode(cublas, CUBLAS_ATOMICS_NOT_ALLOWED));
++
++    pk_relpos_pack_qkv_kernel<<<dim3(T, B), 256, 0, stream>>>(
++        (const float4 *)q_d, (const float4 *)k_d, (const float4 *)v_d,
++        (const float4 *)bu_d, (const float4 *)bv_d, vl_d,
++        (float4 *)Qu, (float4 *)Qv, (float4 *)K, (float4 *)V, H, DK4, T, B);
++    pk_relpos_pack_p_kernel<<<P_len, 256, 0, stream>>>(
++        (const float4 *)p_d, (float4 *)P, H, DK4, P_len);
++
++    const float zero = 0.0f, one = 1.0f;
++    // S_ac^T [T, T] = K^T [T, dk] * Qu [dk, T], batch = B * H
++    CUBLAS_CHECK(cublasSgemmStridedBatched(
++        cublas, CUBLAS_OP_T, CUBLAS_OP_N, T, T, dk, &scale,
++        K, dk, (long long)T * dk,
++        Qu, dk, (long long)T * dk,
++        &zero, S_ac, T, (long long)T * T, B * H));
++    // S_bd^T [P_len, B*T] = P^T [P_len, dk] * Qv [dk, B*T], batch = H
++    CUBLAS_CHECK(cublasSgemmStridedBatched(
++        cublas, CUBLAS_OP_T, CUBLAS_OP_N, P_len, B * T, dk, &scale,
++        P, dk, (long long)P_len * dk,
++        Qv, dk, (long long)B * T * dk,
++        &zero, S_bd, P_len, (long long)P_len * B * T, H));
++
++    pk_relpos_add_softmax_kernel<<<dim3((T + 7) / 8, H, B), 256, 0, stream>>>(
++        S_ac, S_bd, vl_d, H, T, B, P_len);
++
++    // O^T [dk, T] = V^T [dk, T] * S_ac^T [T, T], written into Qu
++    CUBLAS_CHECK(cublasSgemmStridedBatched(
++        cublas, CUBLAS_OP_N, CUBLAS_OP_N, dk, T, T, &one,
++        V, dk, (long long)T * dk,
++        S_ac, T, (long long)T * T,
++        &zero, Qu, dk, (long long)T * dk, B * H));
++
++    pk_relpos_unpack_o_kernel<<<dim3(T, B), 256, 0, stream>>>(
++        (const float4 *)Qu, vl_d, (float4 *)o_d, H, DK4, T, B);
++    CUDA_CHECK(cudaGetLastError());
++}
++
++bool pk_cuda_is_custom_op(const ggml_tensor * op) {
++    if (!op || op->op != GGML_OP_CUSTOM) return false;
++    return std::strcmp(op->name, "pk_conv_fused_sym") == 0 ||
++           std::strcmp(op->name, "pk_conv_fused_causal") == 0 ||
++           std::strcmp(op->name, "pk_relpos_attn_f32") == 0 ||
++           std::strcmp(op->name, "pk_layernorm_f32") == 0 ||
++           std::strcmp(op->name, "pk_bias_silu_f32") == 0 ||
++           std::strcmp(op->name, "pk_bias_half_add_f32") == 0 ||
++           std::strcmp(op->name, "pk_tdt_greedy_q8") == 0;
++}
++
++void pk_cuda_compute_custom(ggml_backend_cuda_context & ctx, ggml_tensor * dst) {
++    if (std::strcmp(dst->name, "pk_conv_fused_sym") == 0) {
++        launch_conformer_conv_fused(ctx, dst, /*causal=*/false);
++    } else if (std::strcmp(dst->name, "pk_conv_fused_causal") == 0) {
++        launch_conformer_conv_fused(ctx, dst, /*causal=*/true);
++    } else if (std::strcmp(dst->name, "pk_relpos_attn_f32") == 0) {
++        launch_relpos_attn_f32(ctx, dst);
++    } else if (std::strcmp(dst->name, "pk_layernorm_f32") == 0) {
++        launch_layernorm_f32(ctx, dst);
++    } else if (std::strcmp(dst->name, "pk_bias_silu_f32") == 0) {
++        launch_bias_silu_f32(ctx, dst);
++    } else if (std::strcmp(dst->name, "pk_bias_half_add_f32") == 0) {
++        launch_bias_half_add_f32(ctx, dst);
++    } else if (std::strcmp(dst->name, "pk_tdt_greedy_q8") == 0) {
++        launch_tdt_greedy_q8(ctx, dst);
++    } else {
++        GGML_ABORT("pk_cuda_compute_custom: unknown op %s", dst->name);
++    }
++}
+diff --git a/src/ggml-cuda/pk-conformer-sm61.cuh b/src/ggml-cuda/pk-conformer-sm61.cuh
+new file mode 100644
+index 0000000..b718a48
+--- /dev/null
++++ b/src/ggml-cuda/pk-conformer-sm61.cuh
+@@ -0,0 +1,8 @@
++#pragma once
++#include "common.cuh"
++
++// sm_61 fused Conformer conv core (see pk-conformer-sm61.cu): GLU -> pad-mask
++// -> DepthwiseConv1D -> bias -> folded BatchNorm -> SiLU in one kernel, exposed
++// as a GGML_OP_CUSTOM named "pk_conv_fused_sym" / "pk_conv_fused_causal".
++bool pk_cuda_is_custom_op(const ggml_tensor * op);
++void pk_cuda_compute_custom(ggml_backend_cuda_context & ctx, ggml_tensor * dst);

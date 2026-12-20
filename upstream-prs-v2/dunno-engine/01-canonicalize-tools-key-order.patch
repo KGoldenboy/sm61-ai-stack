@@ -1,0 +1,43 @@
+diff --git a/proxy/dunno_proxy.py b/proxy/dunno_proxy.py
+index 8098614..ae5239f 100755
+--- a/proxy/dunno_proxy.py
++++ b/proxy/dunno_proxy.py
+@@ -2060,9 +2060,9 @@ def canonicalize_request(body: Dict[str, Any]) -> Tuple[Dict[str, Any], bool]:
+         canon_tools.sort(
+             key=lambda t: str((t.get("function") or {}).get("name") if isinstance(t, dict) else "")
+         )
++        body = dict(body)
++        body["tools"] = canon_tools
+         if canon_tools != tools:
+-            body = dict(body)
+-            body["tools"] = canon_tools
+             changed = True
+ 
+     msgs = body.get("messages")
+diff --git a/proxy/test_dunno_proxy.py b/proxy/test_dunno_proxy.py
+index d9b72cc..d86c6e8 100755
+--- a/proxy/test_dunno_proxy.py
++++ b/proxy/test_dunno_proxy.py
+@@ -598,6 +598,22 @@ class TestKVPrefixInvariance(unittest.TestCase):
+         self.assertEqual([t["function"]["name"] for t in canon["tools"]], ["a_tool", "z_tool"])
+         self.assertEqual(canon["messages"][0]["tool_calls"][0]["function"]["arguments"], '{"a":1,"b":2}')
+ 
++    def test_151_canonicalize_tools_key_order_when_list_order_matches(self):
++        raw_body = {
++            "model": "Inkling",
++            "tools": [
++                {"type": "function", "function": {"name": "a_tool", "parameters": {"b": 1, "a": 2}}},
++                {"type": "function", "function": {"name": "z_tool", "parameters": {"y": 1, "x": 2}}},
++            ],
++        }
++        canon, changed = dp.canonicalize_request(raw_body)
++        self.assertFalse(changed)
++        self.assertEqual([t["function"]["name"] for t in canon["tools"]], ["a_tool", "z_tool"])
++        self.assertEqual(list(canon["tools"][0]["function"]["parameters"].keys()), ["a", "b"])
++        self.assertEqual(list(canon["tools"][1]["function"]["parameters"].keys()), ["x", "y"])
++        self.assertEqual(json.dumps(canon["tools"][0]["function"]["parameters"]), '{"a": 2, "b": 1}')
++        self.assertEqual(json.dumps(canon["tools"][1]["function"]["parameters"]), '{"x": 2, "y": 1}')
++
+ 
+ # ---------------------------------------------------------------------------
+ # 4. Tier-0 Suppression & Tier-1 Escalation Tests

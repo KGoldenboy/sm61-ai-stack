@@ -1,0 +1,120 @@
+{
+  "upstream_repo": "dialectmaterial/extensa",
+  "upstream_base_sha": "5aef5e8805ac0b4ed5921d6af3af43902453ba33",
+  "submodule_target": "none",
+  "submodule_base_sha": null,
+  "items": [
+    {
+      "pack_id": "EXT-01",
+      "source_inventory_ids": [
+        "SM61-026"
+      ],
+      "disposition": "PR_DIRECT",
+      "title": "Harden deferred tail-slot restore, cross-chunk prompt hits, and pageable/mmap H2D bounce",
+      "related_upstream_issues": [],
+      "patch_file": "01-deferred-tail-slot-restore-hardening.patch",
+      "patch_target": "root",
+      "draft_file": "PR-01-deferred-tail-slot-restore-hardening.md",
+      "changes_defaults": true,
+      "opt_in_flag": null,
+      "requires_human_confirmation": true,
+      "commit_footer_rule": "standard"
+    },
+    {
+      "pack_id": "EXT-02",
+      "source_inventory_ids": [
+        "SM61-027"
+      ],
+      "disposition": "PR_DIRECT",
+      "title": "Guard remaining dense-BF16 batched ops and batched engine entry points",
+      "related_upstream_issues": [],
+      "patch_file": "02-dense-bf16-batched-guards.patch",
+      "patch_target": "root",
+      "draft_file": "PR-02-dense-bf16-batched-guards.md",
+      "changes_defaults": true,
+      "opt_in_flag": null,
+      "requires_human_confirmation": true,
+      "commit_footer_rule": "standard"
+    },
+    {
+      "pack_id": "EXT-03",
+      "source_inventory_ids": [
+        "SM61-028"
+      ],
+      "disposition": "ALREADY_UPSTREAM",
+      "title": "P0 guard code already upstream (optional test-only follow-up)",
+      "related_upstream_issues": [],
+      "patch_file": null,
+      "patch_target": "root",
+      "draft_file": null,
+      "changes_defaults": false,
+      "opt_in_flag": null,
+      "requires_human_confirmation": true,
+      "commit_footer_rule": "standard"
+    },
+    {
+      "pack_id": "EXT-04",
+      "source_inventory_ids": [
+        "SM61-029"
+      ],
+      "disposition": "NEEDS_REBENCH",
+      "title": "SM61 FP8-to-per-row INT8 __dp4a re-port and re-benchmark",
+      "related_upstream_issues": [],
+      "patch_file": null,
+      "patch_target": "root",
+      "draft_file": "ISSUE-03-extensa-sm61-fp8-int8-dp4a.md",
+      "changes_defaults": false,
+      "opt_in_flag": "EXTENSA_SM61_FP8_INT8",
+      "requires_human_confirmation": true,
+      "commit_footer_rule": "standard"
+    },
+    {
+      "pack_id": "EXT-05",
+      "source_inventory_ids": [
+        "SM61-030"
+      ],
+      "disposition": "NEEDS_REBENCH",
+      "title": "SM61 SMEM-tiled Q6 __dp4a and V=1 routes re-port and re-benchmark",
+      "related_upstream_issues": [],
+      "patch_file": null,
+      "patch_target": "root",
+      "draft_file": "ISSUE-04-extensa-sm61-q6-smem-dp4a.md",
+      "changes_defaults": false,
+      "opt_in_flag": "EXTENSA_SM61_Q6_SMEM_DP4A",
+      "requires_human_confirmation": true,
+      "commit_footer_rule": "standard"
+    },
+    {
+      "pack_id": "EXT-06",
+      "source_inventory_ids": [
+        "SM61-031"
+      ],
+      "disposition": "NEEDS_REBENCH",
+      "title": "QSA sparse indexer SGEMM re-port into ops_qsa.cu and re-benchmark",
+      "related_upstream_issues": [],
+      "patch_file": null,
+      "patch_target": "root",
+      "draft_file": "ISSUE-05-extensa-qsa-indexer-sgemm.md",
+      "changes_defaults": false,
+      "opt_in_flag": "EXTENSA_INDEXER_GEMM",
+      "requires_human_confirmation": true,
+      "commit_footer_rule": "standard"
+    },
+    {
+      "pack_id": "EXT-07",
+      "source_inventory_ids": [
+        "SM61-032"
+      ],
+      "disposition": "NEEDS_REBENCH",
+      "title": "SM61 register-tiled prefill MoE re-port and re-benchmark",
+      "related_upstream_issues": [],
+      "patch_file": null,
+      "patch_target": "root",
+      "draft_file": "ISSUE-06-extensa-sm61-tiled-prefill-moe.md",
+      "changes_defaults": false,
+      "opt_in_flag": "EXTENSA_SM61_MOE_TILED",
+      "requires_human_confirmation": true,
+      "commit_footer_rule": "standard"
+    }
+  ]
+}

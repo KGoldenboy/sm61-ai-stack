@@ -1,101 +1,109 @@
-# Upstream Contribution Plan — `sm61-ai-stack` → `llama.cpp`, `Strata`, `PolyStrata`
+# Upstream Contribution Plan v2 — High-ROI `WRONG_REPO_ROUTE` Repos (`Extensa`, `DUNNO`, `sd.cpp`, `parakeet.cpp`, `audio.cpp`)
 
 ## Execution Protocol — MANDATORY
 
-1. **Orchestrate, don't hoard**: You are the Principal Orchestrator (DeepSeek). You MUST delegate independent scopes to OpenCode subagents via the `task` / `subagent` tool (`explore` for read-only analysis/audits, `general` for file writes and scoped command execution) instead of executing everything sequentially in your own context window.
-2. **Parallelize per Wave**: For every Wave containing multiple independent scopes, dispatch ALL scopes in parallel by emitting their subagent calls in a single batched turn. Wait until **every** scope in Wave $N$ completes and passes verification before starting Wave $N+1$.
-3. **Strict Scope & File Isolation**: In each subagent prompt, supply ONLY that scope's context, exact shared contracts, and its **closed allowlist of writable files**. Subagents MUST NEVER create/edit any file outside their allowlist, anticipate another Wave, or modify any upstream repository working tree directly.
-4. **Main Agent Responsibilities**: Reserve your main session for cross-Wave coordination, resolving integration mismatches, executing shared commands (shallow upstream fetches into `.upstream-cache/`, global audits, final verification), and running the final `git add` + `git commit` inside `sm61-ai-stack`.
-5. **Hard Upstream Safety Gate**: NEVER execute `git push`, `gh pr create`, `gh pr comment`, `gh pr review`, `gh issue create`, or `gh issue comment` on any upstream repository. Produce local, human-reviewable patch packs and PR drafts ONLY. Human oversight and approval are mandatory before any public submission (explicitly enforced by `ggml-org/llama.cpp/AGENTS.md` — violation risks a maintainer ban).
+1. **Working Directory**: Execute ALL work inside `/home/arco/apps/sm61-ai-stack` (`$STACK`). Abort immediately if the current repository is not `sm61-ai-stack` (never touch `nvdriver-gp104-1080` or any other sibling directory).
+2. **Orchestrate, don't hoard**: You are the Principal Orchestrator (DeepSeek). You MUST delegate independent scopes to OpenCode subagents via the `task` / `subagent` tool (`explore` for read-only audits/research, `general` for file writes and scoped command execution) rather than executing all 5 repos sequentially in your main context window.
+3. **Parallelize per Wave**: For every Wave containing multiple independent scopes, dispatch ALL scopes in parallel by emitting their subagent calls in a **single batched turn**. Wait until **every** scope in Wave $N$ completes and passes verification before starting Wave $N+1$.
+4. **Strict Scope & File Isolation**: In each subagent prompt, supply ONLY that scope's context, exact shared contracts, and its **closed allowlist of writable files**. Subagents MUST NEVER create/edit any file outside their allowlist, anticipate another Wave, leave edits inside `.upstream-cache/`, or touch v1 artifacts (`PLAN.md`, `docs/upstream/`, `upstream-prs/`, `scripts/verify_upstream_packs.py`).
+5. **Main Agent Responsibilities**: Reserve your main session for cross-Wave coordination, resolving integration mismatches, cloning/fetching shared read-only mirrors in `.upstream-cache/`, global validation, generating `docs/upstream-v2/PR_ROADMAP_V2.md`, and running the final local `git add` + `git commit` inside `sm61-ai-stack`.
+6. **Hard Upstream Safety Gate & Privacy**:
+   - NEVER execute `git push`, `gh pr create`, `gh pr comment`, `gh pr review`, `gh issue create`, or `gh issue comment` on any upstream repository. Produce local, human-reviewable patch packs and drafts ONLY.
+   - NEVER commit `.upstream-cache/`, private paths (`/home/<user>/`, `/mnt/ssd/`), tokens, personal voice data, OCR images, or `Co-authored-by:` trailers. Use `$STACK` / `$HOME` / `$CUDA_HOME` everywhere inside `docs/upstream-v2/` and `upstream-prs-v2/`.
+   - Do NOT touch `~/apps/llama-qwen4` or run `scripts/build-all.sh` (local `llama-qwen4` has uncommitted `0002` edits on `bce709a` while `BASE_COMMIT.txt` moved to `80d05b1e`).
 
 ---
 
-## Verified Upstream Landscape Snapshot (Reference Only — Re-verify Live in Wave 1/2)
+## Verified v2 Upstream Targets (Re-verify Live in Wave 1/2)
 
-Use this baseline as search guidance when auditing local patches against upstream HEAD:
+These 5 repositories hold the **21 `WRONG_REPO_ROUTE` items** discovered by v1 (`9ea896a` / `956f241`):
 
-| Upstream Repo | Pascal (`sm_61`) / Build Constraints | Already Upstreamed / Baseline Features to Check First (Do NOT Duplicate) | Known Active Areas / Gaps Worth Cross-Checking | Strict Contribution Rules |
+| Target Repo | URL | Inventory IDs | Known Upstream State & Key Checks (Dec 2026) | Explicit Exclusions (Do NOT Package as PRs) |
 |---|---|---|---|---|
-| `ggml-org/llama.cpp` | CUDA 13 dropped offline `sm_60`/`sm_61` compilation; CUDA 12.x required (12.9 collides with glibc 2.41+ C23 `sinpi`/`cospi`/`rsqrt` `noexcept(true)`). | MoE GPU expert cache (`--moe-cache-mib`, PR #29887), `--moe-cache-cpu-share`, `--moe-cache-fit`, `scripts/moe-cache-tune.py`, `--ple`, `--spec-type draft-mtp`. | #30235 (`Q8_0` DP4A MMQ `I=64` vs `I=128` on `sm_61`), #30163 (per-device `--moe-cache-mib`), #31911 (`moe-cache-tune.py` free VRAM under-report with `-md`), #35042 (`--moe-cache-fit` + unrelated `-ot` OOM), #28338 (`ggml_cuda_op_top_k` VMM OOM on GTX 1080 Ti), #22032 / #19020 (Pascal Flash Attention bugs/slowdowns), #32718 / #32744 (`inkling2_loop`). | `CONTRIBUTING.md` + `AGENTS.md`: commit trailer MUST use `Assisted-by: <name>` (NEVER `Co-authored-by:`). Mandatory duplicate check before coding. Fill AI usage disclosure in PR template. End public text with `_Written with <name>_`. Small, focused PRs — no PR bursts. |
-| `Niko1221/Strata` | Build with `-DSTRATA_EXPERIMENTAL_SM60=ON` and CUDA 12.x (`docs/OLDER_GPUS.md`). Core Qwen3.8 engine + specialized binaries (`strata-dsv41`, `strata-q36`, `strata-inkling`, `qwen4` / `q4_lite`). | `STRATA_DEQUANT_WIDE` (default ON for `sm_61`/`sm_86`, bit-exact), `STRATA_SM61_TABLE` (default ON for `sm_61`: expert mode 8 + `native_mmvq_il`), `STRATA_DENSE_F32=1` (opt-in `cublasSgemm`), `STRATA_IQ_STAGE_TABLES=1` (opt-in), `STRATA_PDL_RESTRICT` / `kPdlPrefetch` fix below `sm_70` (#1469/#1470, `fbb3624`). | #4173 (`strata-dsv41` missing `sm_70` guard for `nvcuda::wmma` in `ds4_gguf.cu`/`ds4_iq.cu`), #3508 / #5268 (`strata-q36` / `qwen35moe` fixed expert cache & long-prompt decode drop on `sm_61`), #6769 (GTX 1080 Ti Gyro-M 0.1.64→0.1.66 regression), #8210 (GTX 1080 Ti `q4_lite` verify timeout), #2855 (`strata-vision` rebuild on GPU arch change), #3503 (`cuda12` Linux pkg missing `sm_60` / Dockerfile missing `git`), #5502 (`tune_knobs.py` missing per-arch switches), #1029 (`MULTI_GPU.md` vs `OLDER_GPUS.md` Pascal split), #2251 (`STRATA_GGML_DIR` newer `llama.cpp` MMQ API). | `CONTRIBUTING.md` + `AGENTS.md` + `docs/COMMUNITY_BENCHMARKS.md`: real measured numbers required (no claims without benchmarks). Get scope agreement (issue first) before refactors, architecture changes, or **default flips**. One problem per PR. Cross-backend build check (CUDA/HIP). Area prefix required (`[Engine]`, `[Benchmark]`, `[Docs]`, `[Other]`) or bot closes issue/PR. |
-| `simplexai-labs/PolyStrata` | Formerly `VecSzn/PolyStrata` (MIT). Keeps Strata's engine for Qwen3.8 + its own **`strata-poly`** engine (GLM 5.3 Flash, DeepSeek V4 Flash, LFM2.5, Qwen3.6, Qwen4-35B-A3B, Ornith 1.5, Gemma 4, Tiel Coder, MiniCPM-V). Supports `-DSTRATA_EXPERIMENTAL_SM60=ON` with CUDA 12.x. | Shares `STRATA_DEQUANT_WIDE` on `sm_61` (`docs/DETAILS.md`). Qwen3.8 fixes belong in **`Niko1221/Strata` first**, NOT duplicated here, unless `strata-poly`-specific. | #340 (prompt kernels vs MMQ perf on `sm_75`), #419 (`bell_serve()` doorbell sync abort), #188 (long-context low-bit KV cache in `strata-poly`), #516 (ready-made `strata-poly` build lookup), Pascal `sm_61` parity/ergonomics inside `src/poly/` & CUDA 12 setup. | `CONTRIBUTING.md` + `AGENTS.md`: same area-prefix + template bot rules (`[Engine]`, etc.). Keep `strata-poly` benchmarks separate from Strata benchmarks (`docs/COMMUNITY_BENCHMARKS.md`). |
+| `extensa` | `https://github.com/dialectmaterial/extensa` | `SM61-026..032` | C++20/CUDA, Pascal `sm_61` through Blackwell `sm_120a`. Modularized since `ec6aa0a` (`engine_{init,decode,prefill,cache}.cpp`, `gemv_*.cu`, `ops_*.cu`). `SM61_DP4A_REPORT.md`, PR #6 (`+1u` OOB), PR #7 (`18cdfbf`+`f69677e`) already upstream. Check `EXTENSA_DENSE_BF16` reject checks, 6 `flush_deferred_keep_err` abort leaks, `f32_shared_gate` bound, zombie-slot restore, and `extensa-test` failure (`run_prefill_misses` vs `run_grouped_misses`, `pa.is_partially_pinned()`). | `SM61-033` (`0003-p5a-negative.patch`: slower negative result), `SM61-034` (`pr1411-gdn-cudagraph-mtp.patch`: noisy/no clear gain, keep local opt-in). |
+| `dunno-engine` | `https://github.com/lotar/dunno-engine` | `SM61-085` | Apache-2.0, Release 1.0.2+, `proxy/dunno_proxy.py` (`PROXY_MINIMAL_MODE=1`). Upstream already added an **answer-phase loop guard** and `MIN_P_BV_GUARD=1`. Check deterministic `tools` JSON canonicalization bug (Python dict equality ignores key order -> busts KV prefix) AND whether `LOOP_GUARD` in minimal mode is superseded or still needed. | `SM61-086` (`run_with_dunno.sh`, local presets, `llama-swap` glue). |
+| `stable-diffusion.cpp` | `https://github.com/leejet/stable-diffusion.cpp` | `SM61-056`, `SM61-058..060`, `SM61-062`, `SM61-063` | Has `CONTRIBUTING.md`, `AGENTS.md`, `CLAUDE.md` (AI allowed with thorough human review & understanding every line). Open issue #611 on Winograd for `ggml_conv_2d`. Check `src/dgl/ops/ffmpeg.cpp` (`-vsync 1` -> `-fps_mode cfr`), `src/core/cuda/i8_gemm_sm61.*`, Winograd 3D/2D in `ggml` submodule, and `fattn-sm61-i8.cuh` (maskless non-causal fits diffusion!). Separate parent-repo vs `ggml`-submodule patches. | `sage_attention_sm61.cu` (1.66x slower draft), `op_prof.h` / `SD_I8_DEBUG` / `SD_PROFILE_*`, `SM61-061` (Pascal graphs dup of llama.cpp #27721), `SM61-064` archive. |
+| `parakeet.cpp` | `https://github.com/mudler/parakeet.cpp` | `SM61-040..046` | Has `AGENTS.md`; ships `cuda12/linux` release images (#52), `docs/batching.md` (`transcribe_16k_batch`). Check overlap between `SM61-044` and upstream batching, custom-op dispatch on `third_party/ggml`, fused Conformer, `pk-conformer-sm61` / `pk-tdt-sm61`, bench tests, and `SM61-046` (P0 GPU-only fused glue guard + mel fix). | `GGML_CUDA_OP_PROFILE` debug profiler hunks inside `0000-ggml-cuda-dispatch-profile.patch`. |
+| `audio.cpp` | `https://github.com/0xShug0/audio.cpp` | `SM61-050` | Apache-2.0, has `CONTRIBUTING.md`. Reverb-TTS is a **community model** (#1401, lighter review than core, still needs reproducible validation). Check `generator.h`, `generator.cpp`, `session.cpp` (split `target_main`/`target_polish` graphs, head row slices saving ~75% logits D2H, mask uploaded once). | `SM61-051..055` (`reverb_sm61` standalone CUDA engine & local A/B tools). |
 
 ---
 
 ## Target Output Layout & Shared Contracts (Frozen in Wave 1)
 
-All artifacts live exclusively inside `sm61-ai-stack` (never modify upstream clones):
+Preserve v1 files untouched. All v2 artifacts live in dedicated folders:
 
 ```text
-.upstream-cache/                  # GIT-IGNORED shallow read-only mirrors (NEVER commit)
-  llama.cpp/
-  Strata/
-  PolyStrata/
-docs/upstream/
-  LOCAL_INVENTORY.json            # Exact inventory of all sm61-ai-stack patches/forks/tweaks
-  UPSTREAM_RULES.md               # Live policy checklist extracted from each upstream repo
-  CONTRIBUTION_MATRIX.md          # Canonical routing table: local change -> upstream repo / drop / keep-local
-  PR_ROADMAP.md                   # Final prioritized, human-executed submission sequence
+.upstream-cache/                        # GIT-IGNORED shallow read-only mirrors (reused from v1)
+  extensa/
+  dunno-engine/
+  stable-diffusion.cpp/                 # + shallow ggml/ submodule if present
+  parakeet.cpp/                         # + shallow third_party/ggml/ submodule if present
+  audio.cpp/
+docs/upstream-v2/
+  UPSTREAM_RULES_V2.md                  # Live policy checklist per repo + HEAD SHAs
+  V2_TARGETS.json                       # Frozen mapping of the 21 v2 SM61-* items
+  V2_MATRIX.md                          # Canonical Wave 2 Gate routing table
+  PR_ROADMAP_V2.md                      # Final P0 -> P1 -> P2 human submission checklist
   audits/
-    llama-cpp-audit.md            # Scope A output (Wave 2)
-    strata-audit.md               # Scope B output (Wave 2)
-    polystrata-audit.md           # Scope C output (Wave 2)
-upstream-prs/
-  llama-cpp/                      # Scope D output (Wave 3): manifest.json, *.patch, PR-*.md, ISSUE-*.md, bench-plan.md
-  strata/                         # Scope E output (Wave 3): manifest.json, *.patch, PR-*.md, ISSUE-*.md, bench-plan.md
-  polystrata/                     # Scope F output (Wave 3): manifest.json, *.patch, PR-*.md, ISSUE-*.md, bench-plan.md
+    extensa-audit.md                    # Scope A (Wave 2)
+    dunno-audit.md                      # Scope B (Wave 2)
+    sd-cpp-audit.md                     # Scope C (Wave 2)
+    parakeet-audit.md                   # Scope D (Wave 2)
+    audio-cpp-audit.md                  # Scope E (Wave 2)
+upstream-prs-v2/
+  extensa/                              # Scope F (Wave 3)
+  dunno-engine/                         # Scope G (Wave 3)
+  sd-cpp/                               # Scope H (Wave 3)
+  parakeet/                             # Scope I (Wave 3)
+  audio-cpp/                            # Scope J (Wave 3)
 scripts/
-  verify_upstream_packs.py        # Created in Wave 1, executed globally in Wave 4
+  verify_upstream_packs_v2.py           # Created in Wave 1, executed globally in Wave 4
 ```
 
-### Canonical Routing Enum (`disposition`)
-Every inventoried local change MUST be assigned exactly one `disposition`:
-- `PR_DIRECT` — Focused, minimal bugfix/perf/docs change ready for a PR (keeps defaults unchanged or opt-in flag).
-- `ISSUE_FIRST` — Changes defaults, architecture, refactors, or crosses major boundaries; open a scope-agreement issue first.
-- `BENCH_REPORT` — No code change needed; submit reproducible hardware measurements per upstream benchmark format.
-- `ALREADY_UPSTREAM` — Superseded or already landed in upstream HEAD; drop from local patch stack after verification.
-- `WRONG_REPO_ROUTE` — Lives in a downstream fork here (e.g. `PolyStrata` copy of Strata engine) but must be submitted to the true owner (`Niko1221/Strata` or `ggml-org/llama.cpp`).
-- `KEEP_LOCAL` — Personal rig paths, hardcoded GPU IDs, private steering configs, or machine-specific workarounds.
+### Canonical `disposition` Enum (unchanged from v1)
+- `PR_DIRECT` — Focused, minimal bugfix / port / opt-in perf / docs PR ready to submit after stated verification.
+- `ISSUE_FIRST` — Large refactor, architecture/default change, numerical change needing scope agreement, or submodule routing decision (`ggml` vs parent repo).
+- `ALREADY_UPSTREAM` — Already landed or superseded at upstream HEAD; drop/archive locally.
+- `NEEDS_REBENCH` — Code gap still real, but local numbers were measured on an older base and MUST be re-measured before opening a PR (draft issue/PR prepared, flagged `NOT READY TO POST`).
+- `KEEP_LOCAL` — Debug profiler, negative result, or machine-specific workaround.
 
-### JSON Schema — `docs/upstream/LOCAL_INVENTORY.json`
+### JSON Schema — `docs/upstream-v2/V2_TARGETS.json`
 ```json
 {
   "generated_at_utc": "ISO-8601",
-  "repo_head_sha": "string",
-  "items": [
-    {
-      "id": "SM61-001",
-      "source_path": "relative/path/in/sm61-ai-stack",
-      "kind": "patch | submodule_diff | fork_file | script | config | kernel | doc | env_tuning",
-      "target_hint": "llama.cpp | Strata | PolyStrata | shared | local",
-      "base_commit_or_version": "string | null",
-      "summary": "one-line factual description",
-      "changes_default_behavior": false,
-      "has_measured_benchmark": false,
-      "touched_backends": ["cuda", "hip", "cpu", "python", "cmake", "docs"]
+  "v1_commit_sha": "956f241",
+  "repos": {
+    "extensa": {
+      "upstream_repo": "dialectmaterial/extensa",
+      "mirror_path": ".upstream-cache/extensa",
+      "head_sha": "40-hex-sha",
+      "inventory_ids": ["SM61-026", "SM61-027", "SM61-028", "SM61-029", "SM61-030", "SM61-031", "SM61-032"]
     }
-  ]
+  }
 }
 ```
 
-### JSON Schema — `upstream-prs/<repo>/manifest.json`
+### JSON Schema — `upstream-prs-v2/<repo>/manifest.json`
 ```json
 {
-  "upstream_repo": "ggml-org/llama.cpp | Niko1221/Strata | simplexai-labs/PolyStrata",
+  "upstream_repo": "owner/name",
   "upstream_base_sha": "40-hex-sha",
+  "submodule_target": "none | ggml | third_party/ggml",
+  "submodule_base_sha": "40-hex-sha | null",
   "items": [
     {
-      "pack_id": "STRATA-PR-01",
-      "source_inventory_ids": ["SM61-003"],
-      "disposition": "PR_DIRECT | ISSUE_FIRST | BENCH_REPORT | ALREADY_UPSTREAM | WRONG_REPO_ROUTE | KEEP_LOCAL",
-      "title": "[Area] concise title",
-      "related_upstream_issues": ["#4173"],
+      "pack_id": "EXT-01",
+      "source_inventory_ids": ["SM61-027"],
+      "disposition": "PR_DIRECT | ISSUE_FIRST | NEEDS_REBENCH | ALREADY_UPSTREAM | KEEP_LOCAL",
+      "title": "concise upstream-compliant title",
+      "related_upstream_issues": [],
       "patch_file": "01-slug.patch | null",
+      "patch_target": "root | ggml | third_party/ggml",
       "draft_file": "PR-01-slug.md | ISSUE-01-slug.md | null",
       "changes_defaults": false,
-      "opt_in_flag": "STRATA_FOO=1 | null",
+      "opt_in_flag": "ENV_VAR=1 | null",
       "requires_human_confirmation": true,
-      "commit_footer_rule": "Assisted-by: DeepSeek | standard"
+      "commit_footer_rule": "standard | Assisted-by: DeepSeek"
     }
   ]
 }
@@ -103,160 +111,231 @@ Every inventoried local change MUST be assigned exactly one `disposition`:
 
 ---
 
-## Wave 1 — Foundation, Local Inventory & Frozen Upstream Contracts
+## Wave 1 — Foundation, Shallow Mirrors & Frozen v2 Contracts
 
-Execute **sequentially** inside `[Main Agent]`. No parallel subagents until Wave 1 verification passes.
+Execute **sequentially** inside `[Main Agent]`. Do NOT launch Wave 2 until every Wave 1 verification passes.
 
-- [x] **Step 1.1 — Inspect `sm61-ai-stack` structure and ensure clean baseline**
+- [x] **Step 1.1 — Verify `sm61-ai-stack` baseline and preserve v1 artifacts**
+  > Fait : Aucun fichier modifié (lecture seule) | Vérif : baseline propre hors PLAN.md, `.upstream-cache/` ignoré, HEAD `5d6b389`
   - **Executor**: `[Main Agent]`
-  - **Files to create/modify**: None (read-only inspection). Ensure `.upstream-cache/` is ignored in `.gitignore` (modify `.gitignore` ONLY if `.upstream-cache/` is missing).
-  - **Read-only files**: `README.md`, `.gitmodules` (if present), all top-level directories, patch files, scripts, benchmark logs, and `git status` / `git log -n 20 --oneline`.
-  - **Pitfalls to avoid**: Do NOT modify any local inference code, submodules, or configs. Do NOT run any GPU builds or installs.
-  - **Verification**: `git status --short && grep -n '\.upstream-cache' .gitignore`
-  > Fait : `.gitignore` (ajout `.upstream-cache/`) | Verif : `.upstream-cache/` ignoré (ligne 83), seuls `PLAN.md` et le plan sont ajoutés
+  - **Files to create/modify**: None (read-only).
+  - **Read-only files**: `PLAN.md`, `docs/upstream/CONTRIBUTION_MATRIX.md`, `docs/upstream/LOCAL_INVENTORY.json`, `patches/README.md`, `patches/extensa/REBASE_NOTES.md`, `.gitignore`.
+  - **Pitfalls to avoid**: Do NOT modify `PLAN.md`, `docs/upstream/`, `upstream-prs/`, or `~/apps/llama-qwen4`. Confirm `.upstream-cache/` is ignored in `.gitignore`.
+  - **Verification**: `git status --short --branch && grep -n '\.upstream-cache' .gitignore && git log -n 2 --oneline`
 
-- [x] **Step 1.2 — Clone/update shallow read-only upstream mirrors**
+- [x] **Step 1.2 — Shallow-clone the 5 v2 upstream mirrors (plus shallow submodules where needed)**
+  > Fait : `.upstream-cache/{extensa,dunno-engine,stable-diffusion.cpp,parakeet.cpp,audio.cpp}/` + submodules `ggml/` et `third_party/ggml/` | Vérif : 5 HEAD + 2 submodule SHAs vérifiés, miroirs propres
   - **Executor**: `[Main Agent]`
-  - **Files to create/modify**: `.upstream-cache/llama.cpp/`, `.upstream-cache/Strata/`, `.upstream-cache/PolyStrata/` (git-ignored).
-  - **Actions**: Shallow-clone (`--depth 1`) `https://github.com/ggml-org/llama.cpp`, `https://github.com/Niko1221/Strata`, and `https://github.com/simplexai-labs/PolyStrata` into `.upstream-cache/` (or fetch `--depth 1` if already present). Record exact HEAD SHAs for all three repos. Also check whether `gh auth status` is available (read-only) to inform Wave 2 duplicate checks.
-  - **Pitfalls to avoid**: Never clone with write remotes or create branches/commits inside `.upstream-cache/`. Never copy local files into `.upstream-cache/`.
-  - **Verification**: `for d in llama.cpp Strata PolyStrata; do echo -n "$d: "; git -C ".upstream-cache/$d" rev-parse HEAD; done`
-  > Fait : `.upstream-cache/{llama.cpp,Strata,PolyStrata}` (clones shallow ignorés) | Verif : llama.cpp `80d05b1e`, Strata `1503ce9f`, PolyStrata `5f617bd2`
+  - **Files to create/modify**: `.upstream-cache/{extensa,dunno-engine,stable-diffusion.cpp,parakeet.cpp,audio.cpp}/` (git-ignored).
+  - **Actions**:
+    1. Shallow-clone (`--depth 1`) each of the 5 repos into `.upstream-cache/` (or fetch/reset if already present).
+    2. For `stable-diffusion.cpp` and `parakeet.cpp`, initialize ONLY the `ggml` / `third_party/ggml` submodule shallowly (`git submodule update --init --depth 1 <subpath>`), and record both parent and submodule HEAD SHAs. Skip unrelated submodules (`docs`, `assets`, etc.).
+    3. Verify read-only `gh auth status`.
+  - **Pitfalls to avoid**: Never create branches, commits, or write remotes inside `.upstream-cache/`. Never copy model weights.
+  - **Verification**:
+    ```bash
+    for d in extensa dunno-engine stable-diffusion.cpp parakeet.cpp audio.cpp; do
+      echo -n "$d: "; git -C ".upstream-cache/$d" rev-parse HEAD
+    done
+    test -d .upstream-cache/stable-diffusion.cpp/ggml/.git && git -C .upstream-cache/stable-diffusion.cpp/ggml rev-parse HEAD || echo "sd.cpp ggml submodule absent"
+    test -d .upstream-cache/parakeet.cpp/third_party/ggml/.git && git -C .upstream-cache/parakeet.cpp/third_party/ggml rev-parse HEAD || echo "parakeet third_party/ggml absent"
+    ```
 
-- [x] **Step 1.3 — Extract live upstream contribution rules**
+- [x] **Step 1.3 — Extract live contribution rules for all 5 repos**
+  > Fait : `docs/upstream-v2/UPSTREAM_RULES_V2.md` | Vérif : `RULES_V2_OK`
   - **Executor**: `[Main Agent]`
-  - **Files to create/modify**: `docs/upstream/UPSTREAM_RULES.md`.
-  - **Read-only files**: `.upstream-cache/{llama.cpp,Strata,PolyStrata}/{CONTRIBUTING.md,AGENTS.md,.github/pull_request_template.md}` (and `docs/COMMUNITY_BENCHMARKS.md` / `docs/OLDER_GPUS.md` where present).
-  - **Contract**: Produce one section per repo listing exact commit trailer rules (`Assisted-by:` vs banned `Co-authored-by:`), AI disclosure rules, area-prefix requirements, issue-first triggers, benchmark evidence rules, and exact HEAD SHA read.
-  - **Pitfalls to avoid**: Do NOT rely solely on memory — quote actual rules found in the fetched files and flag any rule changes since the snapshot table above.
-  - **Verification**: `test -s docs/upstream/UPSTREAM_RULES.md && grep -E 'HEAD|Assisted-by|Co-authored-by|COMMUNITY_BENCHMARKS' docs/upstream/UPSTREAM_RULES.md | head -n 20`
-  > Fait : `docs/upstream/UPSTREAM_RULES.md` | Verif : fichier non vide, 3 HEAD SHAs, trailers et règles benchmark présents
+  - **Files to create/modify**: `docs/upstream-v2/UPSTREAM_RULES_V2.md`.
+  - **Read-only files**: `.upstream-cache/{extensa,dunno-engine,stable-diffusion.cpp,parakeet.cpp,audio.cpp}/{CONTRIBUTING.md,.github/CONTRIBUTING.md,AGENTS.md,CLAUDE.md,.github/pull_request_template.md,README.md}` (whichever exist per repo).
+  - **Contract**: One section per repo recording exact HEAD SHA (and submodule SHA if any), license, default branch, commit/title conventions, AI usage/disclosure rules, required tests/checks, submodule routing policy (`sd.cpp` / `parakeet.cpp`), and community-model rules (`audio.cpp`). Quote actual files read; mark missing policy files as `NONE_AT_HEAD`.
+  - **Pitfalls to avoid**: Never copy rules from `llama.cpp` or `Strata` onto these repos unless their own docs say so.
+  - **Verification**: `test -s docs/upstream-v2/UPSTREAM_RULES_V2.md && for k in extensa dunno-engine stable-diffusion.cpp parakeet.cpp audio.cpp; do grep -q "$k" docs/upstream-v2/UPSTREAM_RULES_V2.md; done && echo RULES_V2_OK`
 
-- [x] **Step 1.4 — Build complete inventory of all `sm61-ai-stack` modifications**
+- [x] **Step 1.4 — Freeze `V2_TARGETS.json`**
+  > Fait : `docs/upstream-v2/V2_TARGETS.json` | Vérif : 22 IDs (7/1/6/7/1) + secondary cross-check, JSON OK
   - **Executor**: `[Main Agent]`
-  - **Files to create/modify**: `docs/upstream/LOCAL_INVENTORY.json`.
-  - **Read-only files**: Entire `sm61-ai-stack` repo (all `*.patch`, `*.diff`, forked C/C++/CUDA/Python/CMake/shell files, submodule dirty diffs, benchmark result files, docs, run configs).
-  - **Contract**: Strictly match the `LOCAL_INVENTORY.json` schema above. Every distinct logical modification gets a unique stable ID `SM61-001`, `SM61-002`, etc. Separate bundled multi-feature patches into logical items when possible (note parent patch path in `source_path` and hunk description in `summary`).
-  - **Pitfalls to avoid**: Do NOT assign final upstream `disposition` yet — that happens after Wave 2 parallel audits. Do NOT omit "small" env-var tuning docs or benchmark logs — they may qualify as `BENCH_REPORT` or `PR_DIRECT` docs fixes.
-  - **Verification**: `python3 -c "import json; d=json.load(open('docs/upstream/LOCAL_INVENTORY.json')); assert d['items']; assert len({x['id'] for x in d['items']})==len(d['items']); print('OK items:', len(d['items']))"`
-  > Fait : `docs/upstream/LOCAL_INVENTORY.json` | Verif : `OK items: 91` (IDs uniques)
+  - **Files to create/modify**: `docs/upstream-v2/V2_TARGETS.json`.
+  - **Read-only files**: `docs/upstream/CONTRIBUTION_MATRIX.md`, `docs/upstream/LOCAL_INVENTORY.json`.
+  - **Contract**: Match the `V2_TARGETS.json` schema exactly. Include ALL 21 `WRONG_REPO_ROUTE` IDs (`SM61-026..032`, `SM61-040..046`, `SM61-050`, `SM61-056`, `SM61-058..060`, `SM61-062..063`, `SM61-085`) — wait: double-check `SM61-058..060` (currently `llama.cpp` `ISSUE_FIRST` in v1) and `SM61-067..068` (`Kindi`, excluded here because unverified since 2026-12-08). Explicitly add `"secondary_cross_check_ids": ["SM61-058", "SM61-059", "SM61-060"]` under `sd-cpp` so Scope C audits them cleanly without silently duplicating v1! Record exact `head_sha` (and `submodule_head_sha` if present).
+  - **Pitfalls to avoid**: Do NOT modify `docs/upstream/LOCAL_INVENTORY.json` or `CONTRIBUTION_MATRIX.md`.
+  - **Verification**: `python3 -c "import json; d=json.load(open('docs/upstream-v2/V2_TARGETS.json')); assert set(d['repos'])=={'extensa','dunno-engine','sd-cpp','parakeet','audio-cpp'}; print({k:len(v['inventory_ids']) for k,v in d['repos'].items()})"`
 
-- [x] **Step 1.5 — Create automated pack validator script**
+- [x] **Step 1.5 — Create v2 automated pack validator**
+  > Fait : `scripts/verify_upstream_packs_v2.py` | Vérif : `VALIDATOR_V2_COMPILE_OK`
   - **Executor**: `[Main Agent]`
-  - **Files to create/modify**: `scripts/verify_upstream_packs.py`.
-  - **Contract**: Accept `--repo-root .` and validate:
-    1. All three `upstream-prs/{llama-cpp,strata,polystrata}/manifest.json` exist and match the manifest schema (`disposition` enum, valid `source_inventory_ids` referencing `LOCAL_INVENTORY.json`, required `requires_human_confirmation: true`).
-    2. No `Co-authored-by:` appears in any `*.md` draft or `*.patch` file under `upstream-prs/`.
-    3. Every `llama-cpp` PR/commit draft contains `Assisted-by:` and an AI usage disclosure line plus `_Written with ` footer.
-    4. Every `strata` and `polystrata` draft title starts with a valid `[Area]` prefix matching `UPSTREAM_RULES.md`.
-    5. Every listed `patch_file` exists, is non-empty, and passes `git -C .upstream-cache/<repo> apply --check <abs_patch_path>` (or report exact conflict reason with exit code 1 unless marked `ISSUE_FIRST` / `BENCH_REPORT` with `patch_file: null`).
-  - **Pitfalls to avoid**: Keep script stdlib-only (no `pip install`). Never modify any file during verification (strictly read-only).
-  - **Verification**: `python3 -m py_compile scripts/verify_upstream_packs.py`
-  > Fait : `scripts/verify_upstream_packs.py` | Verif : `py_compile` OK, stdlib-only en lecture seule
+  - **Files to create/modify**: `scripts/verify_upstream_packs_v2.py`.
+  - **Contract**: Stdlib-only read-only validator accepting `--repo-root .` that checks:
+    1. All 5 `upstream-prs-v2/{extensa,dunno-engine,sd-cpp,parakeet,audio-cpp}/manifest.json` exist and match the v2 schema (`disposition` enum, valid `source_inventory_ids` referencing `LOCAL_INVENTORY.json`, `requires_human_confirmation: true`, `patch_target` in `{"root","ggml","third_party/ggml"}`).
+    2. Zero `Co-authored-by:` in any `*.md` / `*.patch` under `upstream-prs-v2/`.
+    3. Zero private local path leaks (`/home/arco`, `/mnt/ssd`, `arco@`) in any file under `upstream-prs-v2/` AND `docs/upstream-v2/`.
+    4. Every `PR_DIRECT` item has both a non-empty `patch_file` and `draft_file`; every `patch_file` passes `git -C <target_dir> apply --check <abs_patch>` where `<target_dir>` is `.upstream-cache/<mirror>` for `root`, or `.upstream-cache/<mirror>/<patch_target>` for submodule patches!
+    5. Every `draft_file` exists, is non-empty, and never includes fabricated measurements or unflagged static-analysis claims.
+  - **Pitfalls to avoid**: Do NOT modify `scripts/verify_upstream_packs.py` (v1 validator stays untouched). Strictly read-only execution.
+  - **Verification**: `python3 -m py_compile scripts/verify_upstream_packs_v2.py && echo VALIDATOR_V2_COMPILE_OK`
 
 ---
 
-## Wave 2 — Parallel Upstream Audits (Read-Only `explore` Subagents)
+## Wave 2 — Parallel Upstream Audits (5 `explore` Subagents in ONE Turn)
 
-**Batch ALL THREE subagent calls (`Scope A`, `Scope B`, `Scope C`) in a single turn.** Each subagent runs with a clean context, read-only against `.upstream-cache/` and `sm61-ai-stack`, and writes ONLY its single assigned audit report.
+**Batch ALL FIVE subagent calls (`Scope A`..`Scope E`) in a single turn.** Each subagent runs read-only against its assigned mirror and local patches and returns its complete Markdown audit report (if `explore` cannot write files, `[Main Agent]` writes each returned report exclusively to its assigned path under `docs/upstream-v2/audits/`).
 
-- [x] **Step 2.1 — Audit local changes against `ggml-org/llama.cpp`**
-  - **Executor**: `[Subagent: explore | Scope: A — llama.cpp Audit]`
-  - **Files to create/modify (exclusive allowlist)**: `docs/upstream/audits/llama-cpp-audit.md` *(note: if `explore` is strictly read-only in your OpenCode config, return the full Markdown report to `[Main Agent]` to write this single file — do NOT touch any other file)*.
-  - **Read-only files**: `docs/upstream/LOCAL_INVENTORY.json`, `docs/upstream/UPSTREAM_RULES.md`, relevant `sm61-ai-stack` source/patch files for `llama.cpp`/`ggml` items, and `.upstream-cache/llama.cpp/`.
+- [x] **Step 2.1 — Audit `dialectmaterial/extensa`**
+  > Fait : `docs/upstream-v2/audits/extensa-audit.md` | Vérif : tokens SM61-026..032 présents, audit live OK
+  - **Executor**: `[Subagent: explore | Scope: A — Extensa Audit]`
+  - **Files to create/modify (exclusive allowlist)**: `docs/upstream-v2/audits/extensa-audit.md`.
+  - **Read-only files**: `docs/upstream-v2/{V2_TARGETS.json,UPSTREAM_RULES_V2.md}`, `patches/extensa/{0001-p0-hardening.patch,0002-p1-p4-perf.patch,README.md,REBASE_NOTES.md}`, `extensa/{README.md,SM61_DP4A_REPORT.md,SM61_OPT_V2.md}`, `.upstream-cache/extensa/`.
   - **Tasks**:
-    1. For every `SM61-*` item with `target_hint` in `{"llama.cpp", "shared"}` (plus any kernel/GGUF/MoE/build tweak that could belong in `ggml`/`llama.cpp`), compare hunk-by-hunk against `.upstream-cache/llama.cpp/` HEAD.
-    2. Check existing upstream issues/PRs (via read-only `gh search issues`/`gh pr list` if authenticated, otherwise mark `UNVERIFIED_OFFLINE`) — explicitly cross-check #30235, #30163, #31911, #35042, #28338, #22032, #19020, #32718, #32744.
-    3. Assign proposed `disposition`, exact target files in `llama.cpp`, whether changes break non-Pascal backends (`sm_70+`, CPU, Vulkan, Metal), whether `Assisted-by:` + duplicate check pass, and exact minimal split for **one problem per PR**.
-    4. Explicitly list any items that overlap with `Strata`/`PolyStrata` (flag as `WRONG_REPO_ROUTE` if they belong in Strata instead).
-  - **Pitfalls to avoid**: Do NOT audit `Strata` (`Scope B`) or `PolyStrata` (`Scope C`) internals. Do NOT write `.patch` files (Wave 3). Do NOT run `gh pr create` or post comments.
-  - **Verification**: `test -s docs/upstream/audits/llama-cpp-audit.md && grep -E 'SM61-|disposition' docs/upstream/audits/llama-cpp-audit.md | head -n 10`
-  > Fait : `docs/upstream/audits/llama-cpp-audit.md` | Verif : rapport Scope A complet (PR_DIRECT/ISSUE_FIRST/ALREADY_UPSTREAM, doublons #34201/#34930/#32847/#27721)
+    1. Map every hunk of `SM61-026`, `SM61-027`, `SM61-028` (P0) and `SM61-029..032` (P1–P4) onto the **modularized** HEAD files (`engine_{init,decode,prefill,cache}.cpp`, `gemv_*.cu`, `ops_*.cu`, `gemm.cu`, `tests/`).
+    2. Explicitly classify each P0 sub-item: already upstream vs still missing (`f32_shared_gate` bound, 6 `flush_deferred_keep_err` early-exit leaks, zombie-slot restore, 13 `EXTENSA_DENSE_BF16=1` reject checks + tests, `alignas(16)`/subnormal guards, async H2D `enqueue_gids_h2d`).
+    3. Check live open/closed issues & PRs via read-only `gh` (mark `UNVERIFIED_OFFLINE` on API error/limit), especially around `extensa-test` failures (`run_prefill_misses` vs `run_grouped_misses`, `pa.is_partially_pinned()`).
+    4. Assign `disposition` (`PR_DIRECT` / `ISSUE_FIRST` / `NEEDS_REBENCH` / `ALREADY_UPSTREAM` / `KEEP_LOCAL`), non-Pascal risk (`sm_75`..`sm_120a`), and minimal one-problem-per-PR split (P0 safety separated from P1/P2/P3/P4 perf!).
+  - **Pitfalls to avoid**: Explicitly exclude `SM61-033` (P5A negative) and `SM61-034` (`pr1411` noisy). Do NOT write patches yet.
+  - **Verification**: `test -s docs/upstream-v2/audits/extensa-audit.md && grep -E 'SM61-02[6-9]|SM61-03[0-2]' docs/upstream-v2/audits/extensa-audit.md | head -n 10`
 
-- [x] **Step 2.2 — Audit local changes against `Niko1221/Strata`**
-  - **Executor**: `[Subagent: explore | Scope: B — Strata Audit]`
-  - **Files to create/modify (exclusive allowlist)**: `docs/upstream/audits/strata-audit.md` *(same read-only fallback rule as Step 2.1 if `explore` cannot write)*.
-  - **Read-only files**: `docs/upstream/LOCAL_INVENTORY.json`, `docs/upstream/UPSTREAM_RULES.md`, relevant `sm61-ai-stack` source/patch files for `Strata`/`strata-*` items, and `.upstream-cache/Strata/`.
+- [x] **Step 2.2 — Audit `lotar/dunno-engine`**
+  > Fait : `docs/upstream-v2/audits/dunno-audit.md` | Vérif : tokens SM61-085/canonical présents, audit live OK
+  - **Executor**: `[Subagent: explore | Scope: B — DUNNO Audit]`
+  - **Files to create/modify (exclusive allowlist)**: `docs/upstream-v2/audits/dunno-audit.md`.
+  - **Read-only files**: `docs/upstream-v2/{V2_TARGETS.json,UPSTREAM_RULES_V2.md}`, `addons/dunno-proxy/scripts/prepare_sidecar.py`, `addons/dunno-proxy/{README.md,smoke.py}`, `.upstream-cache/dunno-engine/`.
   - **Tasks**:
-    1. Compare every `SM61-*` item with `target_hint` in `{"Strata", "shared"}` (AND check any `PolyStrata` patches that actually modify Strata's core Qwen3.8 engine!) against `.upstream-cache/Strata/` HEAD.
-    2. Explicitly detect already-upstreamed `sm_61` work: `STRATA_DEQUANT_WIDE`, `STRATA_SM61_TABLE`, `STRATA_DENSE_F32`, `STRATA_IQ_STAGE_TABLES`, `STRATA_PDL_RESTRICT` / `kPdlPrefetch` (< `sm_70`). Mark those `ALREADY_UPSTREAM`.
-    3. Cross-check known issues/PRs (read-only `gh` if available): #4173 (`strata-dsv41` `wmma` guard), #3508 / #5268 (`strata-q36` / `qwen35moe`), #6769, #8210, #2855, #3503, #5502 (`tune_knobs.py`), #1029 (`MULTI_GPU.md`), #2251 (`STRATA_GGML_DIR`).
-    4. Flag every item that changes defaults or flips switches on `sm_61` as `ISSUE_FIRST` (scope agreement required before PR). Verify HIP compat header impact for every CUDA change.
-    5. Verify whether each perf claim has reproducible paired A/B measurements matching `docs/COMMUNITY_BENCHMARKS.md`.
-  - **Pitfalls to avoid**: Do NOT audit `llama.cpp` core (`Scope A`) or `strata-poly`-only code (`Scope C`). Do NOT write patches yet (Wave 3).
-  - **Verification**: `test -s docs/upstream/audits/strata-audit.md && grep -E 'SM61-|ALREADY_UPSTREAM|ISSUE_FIRST|PR_DIRECT' docs/upstream/audits/strata-audit.md | head -n 10`
-  > Fait : `docs/upstream/audits/strata-audit.md` | Verif : rapport Scope B complet (ALREADY_UPSTREAM sm_61, outils candidats ISSUE_FIRST, gaps de preuve)
+    1. Inspect `proxy/dunno_proxy.py` (and tests) at HEAD vs `prepare_sidecar.py`'s **two** patches: (a) deterministic `tools` JSON canonicalization (Python dict equality ignores key order!), (b) opt-in `LOOP_GUARD` in minimal mode.
+    2. Verify whether upstream's existing answer-phase loop guard supersedes (b) or operates at a different layer (engine vs SSE proxy).
+    3. Check live open/closed PRs/issues via read-only `gh`.
+    4. Produce minimal 1-PR split (ideally canonicalization fix + unit test ONLY, zero `sm61` wrapper paths!).
+  - **Pitfalls to avoid**: Do NOT include `SM61-086` (`run_with_dunno.sh` / local presets). Do NOT write patches yet.
+  - **Verification**: `test -s docs/upstream-v2/audits/dunno-audit.md && grep -E 'SM61-085|canonical' docs/upstream-v2/audits/dunno-audit.md | head -n 8`
 
-- [x] **Step 2.3 — Audit local changes against `simplexai-labs/PolyStrata`**
-  - **Executor**: `[Subagent: explore | Scope: C — PolyStrata Audit]`
-  - **Files to create/modify (exclusive allowlist)**: `docs/upstream/audits/polystrata-audit.md` *(same read-only fallback rule as Step 2.1 if `explore` cannot write)*.
-  - **Read-only files**: `docs/upstream/LOCAL_INVENTORY.json`, `docs/upstream/UPSTREAM_RULES.md`, relevant `sm61-ai-stack` source/patch files for `PolyStrata`/`strata-poly` items, and `.upstream-cache/PolyStrata/`.
+- [x] **Step 2.3 — Audit `leejet/stable-diffusion.cpp`**
+  > Fait : `docs/upstream-v2/audits/sd-cpp-audit.md` | Vérif : tokens SM61-056/058..060/062/063/fps_mode/#611 présents
+  - **Executor**: `[Subagent: explore | Scope: C — sd.cpp Audit]`
+  - **Files to create/modify (exclusive allowlist)**: `docs/upstream-v2/audits/sd-cpp-audit.md`.
+  - **Read-only files**: `docs/upstream-v2/{V2_TARGETS.json,UPSTREAM_RULES_V2.md}`, `patches/sd.cpp/{ttv-cumulative.patch,ttv-ggml-cumulative.patch,head-bb5af6a/ttv-head-cumulative.patch,README.md}`, `docs/{TTI_SM61.md,TTI_TTV.md,REJECTED.md}`, `.upstream-cache/stable-diffusion.cpp/` (and its `ggml/` submodule).
   - **Tasks**:
-    1. Strictly separate **Strata-engine** changes (route to `Niko1221/Strata` as `WRONG_REPO_ROUTE`!) from **`strata-poly`-engine** changes (`src/poly/`, `include/strata/hip_compat`, PolyStrata-specific CMake/setup/docs/benchmarks).
-    2. Compare every `strata-poly` / PolyStrata-specific `SM61-*` item against `.upstream-cache/PolyStrata/` HEAD.
-    3. Cross-check known issues/PRs (read-only `gh` if available): #340 (prompt kernels vs MMQ), #419 (`bell_serve()` doorbell sync), #188 (long-context low-bit KV), #516 (ready-made build discovery).
-    4. Identify `BENCH_REPORT` opportunities for `PolyStrata/docs/COMMUNITY_BENCHMARKS.md` (remembering PolyStrata tracks `strata-poly` reports separately from Strata's).
-  - **Pitfalls to avoid**: Do NOT propose duplicating Qwen3.8/Strata core fixes inside `PolyStrata`. Do NOT touch `Scope A` or `Scope B` files.
-  - **Verification**: `test -s docs/upstream/audits/polystrata-audit.md && grep -E 'SM61-|strata-poly|WRONG_REPO_ROUTE' docs/upstream/audits/polystrata-audit.md | head -n 10`
-  > Fait : `docs/upstream/audits/polystrata-audit.md` | Verif : rapport Scope C complet (regle 0-byte, liens wrong-repo, candidat BENCH_REPORT)
+    1. Strictly separate **parent-repo** hunks (`src/dgl/ops/ffmpeg.cpp`, `src/core/cuda/i8_gemm_sm61.*`, `int8.cu`, `requantize.cu`, `registration.cu`, `ggml_extend*.{cpp,h}`) from **`ggml`-submodule** hunks (`conv3d.cu`, `conv2d.cu`, `fattn-sm61-i8.cuh`, `fattn.cu`, `common.cuh`).
+    2. Check `SM61-062` (`-vsync 1` -> `-fps_mode cfr`) at HEAD — highest-probability 1-line PR!
+    3. Audit `SM61-056` (strip `sage_attention_sm61.cu`, `op_prof.h`, `SD_I8_DEBUG`!), `SM61-058`/`059`/`060` (secondary cross-check: Winograd & maskless FA2 INT8 fit `sd.cpp` far better than `llama.cpp`!), and `SM61-063` (`bb5af6a` delta).
+    4. Cross-check open issue #611 (Winograd `ggml_conv_2d`) and recent `sd.cpp` PRs/issues via read-only `gh`. Confirm HIP/ROCm/Vulkan/Metal compile guard requirements per `CONTRIBUTING.md`.
+  - **Pitfalls to avoid**: Explicitly drop `sage_attention_sm61.cu`, `op_prof.h`, `SD_PROFILE_*`, `SM61-061` (Pascal graphs dup of `llama.cpp` #27721), and `patches/sd.cpp/archive/`.
+  - **Verification**: `test -s docs/upstream-v2/audits/sd-cpp-audit.md && grep -E 'SM61-0(56|58|59|60|62|63)|fps_mode|#611' docs/upstream-v2/audits/sd-cpp-audit.md | head -n 10`
 
-- [x] **Step 2.4 — Synthesize canonical `CONTRIBUTION_MATRIX.md` (Wave 2 Gate)**
+- [x] **Step 2.4 — Audit `mudler/parakeet.cpp`**
+  > Fait : `docs/upstream-v2/audits/parakeet-audit.md` | Vérif : tokens SM61-040..046/batching présents
+  - **Executor**: `[Subagent: explore | Scope: D — parakeet.cpp Audit]`
+  - **Files to create/modify (exclusive allowlist)**: `docs/upstream-v2/audits/parakeet-audit.md`.
+  - **Read-only files**: `docs/upstream-v2/{V2_TARGETS.json,UPSTREAM_RULES_V2.md}`, `patches/parakeet/{0000-ggml-cuda-dispatch-profile.patch,0001-fused-conformer.patch,0002-coop-tdt-batch.patch,0003-bench-tests.patch,0004-sm61-glue-mel-fix.patch}`, `docs/ASR.md`, `.upstream-cache/parakeet.cpp/` (and its `third_party/ggml/`).
+  - **Tasks**:
+    1. Audit `SM61-040..046` hunk-by-hunk against HEAD, separating `third_party/ggml` submodule hunks from parent-repo hunks.
+    2. Check overlap of `SM61-044` (coop TDT batch) with upstream `docs/batching.md` / `Model::transcribe_16k_batch` and verify #52 CUDA 12 Linux workflow impact.
+    3. Prioritize `SM61-046` (P0: GPU-only fused glue guard + mel fix) and verify whether `SM61-040` `pk-conformer-sm61` / `pk-tdt-sm61` kernels pass `sm_61` 0-stack/0-spill without breaking `sm_70+`, CPU, Metal, or Vulkan builds.
+    4. Cross-check live open/closed PRs/issues via read-only `gh`.
+  - **Pitfalls to avoid**: Strip `GGML_CUDA_OP_PROFILE` debug instrumentation from `SM61-040`. Do NOT write patches yet.
+  - **Verification**: `test -s docs/upstream-v2/audits/parakeet-audit.md && grep -E 'SM61-04[0-6]|batching' docs/upstream-v2/audits/parakeet-audit.md | head -n 10`
+
+- [x] **Step 2.5 — Audit `0xShug0/audio.cpp`**
+  > Fait : `docs/upstream-v2/audits/audio-cpp-audit.md` | Vérif : tokens SM61-050/reverb/target_polish présents
+  - **Executor**: `[Subagent: explore | Scope: E — audio.cpp Audit]`
+  - **Files to create/modify (exclusive allowlist)**: `docs/upstream-v2/audits/audio-cpp-audit.md`.
+  - **Read-only files**: `docs/upstream-v2/{V2_TARGETS.json,UPSTREAM_RULES_V2.md}`, `patches/audio.cpp/0001-reverb-wave2.patch`, `docs/TTS.md`, `.upstream-cache/audio.cpp/`.
+  - **Tasks**:
+    1. Compare every hunk of `SM61-050` (`include/engine/community_models/reverb/generator.h`, `src/community_models/reverb/generator.cpp`, `src/community_models/reverb/session.cpp`) against HEAD (post-#1401 Reverb community model).
+    2. Check whether target graph splitting (`target_main` / `target_polish`), head row slices (~75% D2H logits reduction), single polish mask upload, and timing stats are backend-neutral (CPU/CUDA/Metal/Vulkan) and preserve seed-42 / parity expectations.
+    3. Cross-check live open/closed Reverb PRs/issues via read-only `gh` (especially #1401 follow-ups).
+    4. Define minimal single-PR split and exact validation command (community-model rules in `CONTRIBUTING.md`).
+  - **Pitfalls to avoid**: Explicitly exclude `SM61-051..055` (standalone `reverb_sm61` CUDA engine & local A/B tools). Do NOT write patches yet.
+  - **Verification**: `test -s docs/upstream-v2/audits/audio-cpp-audit.md && grep -E 'SM61-050|reverb|target_polish' docs/upstream-v2/audits/audio-cpp-audit.md | head -n 8`
+
+- [x] **Step 2.6 — Synthesize canonical `V2_MATRIX.md` (Wave 2 Gate)**
+  > Fait : `docs/upstream-v2/V2_MATRIX.md` | Vérif : 22 IDs mappés, `CLEAN_DOCS_PRIVACY`
   - **Executor**: `[Main Agent]`
-  - **Files to create/modify**: `docs/upstream/CONTRIBUTION_MATRIX.md`.
-  - **Read-only files**: `docs/upstream/LOCAL_INVENTORY.json`, `docs/upstream/audits/{llama-cpp,strata,polystrata}-audit.md`.
-  - **Contract**: Every single `SM61-*` ID from `LOCAL_INVENTORY.json` MUST appear **exactly once** with: Target Repo (`llama.cpp` | `Strata` | `PolyStrata` | `local`), Final `disposition`, Proposed PR/Issue slug, Priority (`P0` build-break/bugfix → `P1` opt-in perf/docs → `P2` scope-agreement feature/default → `P3` benchmark report), Deduplication status, and Blocker (e.g. "needs paired A/B bench on `sm_61`").
-  - **Pitfalls to avoid**: Never assign the same `SM61-*` change to two upstream repos simultaneously (route to primary owner first; mark secondary note in comments). Do NOT launch Wave 3 until 100% of `LOCAL_INVENTORY.json` IDs are accounted for.
-  - **Verification**: `python3 -c "import json,re; ids={x['id'] for x in json.load(open('docs/upstream/LOCAL_INVENTORY.json'))['items']}; txt=open('docs/upstream/CONTRIBUTION_MATRIX.md').read(); found=set(re.findall(r'SM61-\d+', txt)); missing=ids-found; assert not missing, f'Missing: {missing}'; print('All IDs mapped:', len(ids))"`
-  > Fait : `docs/upstream/CONTRIBUTION_MATRIX.md` | Verif : `All IDs mapped: 91`
+  - **Files to create/modify**: `docs/upstream-v2/V2_MATRIX.md`.
+  - **Read-only files**: `docs/upstream-v2/V2_TARGETS.json`, `docs/upstream-v2/audits/{extensa,dunno,sd-cpp,parakeet,audio-cpp}-audit.md`.
+  - **Contract**: Every ID in `V2_TARGETS.json` (`inventory_ids` + `secondary_cross_check_ids`) appears **exactly once** with: Target Repo, `patch_target` (`root`/`ggml`/`third_party/ggml`), Final `disposition`, Proposed PR/Issue slug, Priority (`P0` -> `P1` -> `P2`), Deduplication status, and Blocker.
+  - **Pitfalls to avoid**: Do NOT launch Wave 3 until 100% of v2 IDs are mapped and every `PR_DIRECT` item is genuinely minimal (one problem per PR).
+  - **Verification**:
+    ```bash
+    python3 -c "
+    import json,re
+    t=json.load(open('docs/upstream-v2/V2_TARGETS.json'))
+    ids={i for v in t['repos'].values() for i in v['inventory_ids']+v.get('secondary_cross_check_ids',[])}
+    txt=open('docs/upstream-v2/V2_MATRIX.md').read()
+    missing=ids-set(re.findall(r'SM61-\d+',txt))
+    assert not missing, f'Missing: {missing}'
+    print('All v2 IDs mapped:', len(ids))
+    "
+    ```
 
 ---
 
-## Wave 3 — Parallel Patch-Pack & Draft PR Generation (`general` Subagents)
+## Wave 3 — Parallel Patch-Pack & Draft PR Generation (5 `general` Subagents in ONE Turn)
 
-**Batch ALL THREE subagent calls (`Scope D`, `Scope E`, `Scope F`) in a single turn.** Each subagent owns an isolated folder under `upstream-prs/` and NEVER modifies `.upstream-cache/` or sibling folders.
+**Batch ALL FIVE subagent calls (`Scope F`..`Scope J`) in a single turn.** Each subagent writes **exclusively** inside its own `upstream-prs-v2/<repo>/` folder. If a subagent edits a mirror temporarily to generate a clean `git diff`, **do NOT** — wait: multiple parallel scopes use **separate** mirrors (`.upstream-cache/<own_repo>/`), so zero mirror collision exists! Still, every subagent MUST `git checkout -- .` and verify `git status --short` is empty inside its mirror before returning.
 
-- [x] **Step 3.1 — Build `llama.cpp` patch pack & drafts**
-  - **Executor**: `[Subagent: general | Scope: D — llama.cpp Pack]`
-  - **Files to create/modify (exclusive allowlist)**: `upstream-prs/llama-cpp/**` (`manifest.json`, `*.patch`, `PR-*.md`, `ISSUE-*.md`, `bench-plan.md`).
-  - **Read-only files**: `docs/upstream/CONTRIBUTION_MATRIX.md`, `docs/upstream/UPSTREAM_RULES.md`, `docs/upstream/audits/llama-cpp-audit.md`, `sm61-ai-stack` sources for assigned items, `.upstream-cache/llama.cpp/`.
+- [x] **Step 3.1 — Build `extensa` patch pack & drafts**
+  > Fait : `upstream-prs-v2/extensa/**` (2 patches, 6 drafts, bench-plan, manifest) | Vérif : `EXTENSA_PACK_OK`, miroir propre
+  - **Executor**: `[Subagent: general | Scope: F — Extensa Pack]`
+  - **Files to create/modify (exclusive allowlist)**: `upstream-prs-v2/extensa/**` (`manifest.json`, `*.patch`, `PR-*.md`, `ISSUE-*.md`, `bench-plan.md`).
+  - **Read-only files**: `docs/upstream-v2/{V2_MATRIX.md,UPSTREAM_RULES_V2.md,audits/extensa-audit.md}`, `patches/extensa/`, `.upstream-cache/extensa/`.
   - **Tasks**:
-    1. Generate clean, minimal, unified diffs (`git diff`-compatible, `--no-color`, Unix LF, no unrelated whitespace) rebased cleanly onto `.upstream-cache/llama.cpp/` HEAD for each `PR_DIRECT` item routed to `llama.cpp`. Keep **one problem per patch**.
-    2. Write PR/Issue drafts using `.upstream-cache/llama.cpp/.github/pull_request_template.md`, including:
-       - Truthful **AI usage disclosure** field
-       - Commit message snippet using `Assisted-by: DeepSeek` (ZERO `Co-authored-by:`)
-       - End-of-body footer `_Written with DeepSeek_`
-       - Exact hardware/CUDA 12.x/driver/build/repro matrix and what was NOT tested
-    3. Write `bench-plan.md` specifying exact `llama-bench` / `llama-server` A/B commands (default vs patch, paired runs, `sm_61` + glibc/CUDA notes) for any item lacking upstream-grade evidence.
-    4. Write `manifest.json` matching the Wave 1 schema with `requires_human_confirmation: true`.
-  - **Pitfalls to avoid**: Do NOT touch `upstream-prs/strata/`, `upstream-prs/polystrata/`, or `.upstream-cache/`. Do NOT run full `cmake --build` inside `.upstream-cache/`. Do NOT generate bulk speculative PRs — keep only verified, high-signal items.
-  - **Verification**: `python3 -c "import json,pathlib,subprocess; m=json.load(open('upstream-prs/llama-cpp/manifest.json')); [subprocess.check_call(['git','-C','.upstream-cache/llama.cpp','apply','--check',str(pathlib.Path('upstream-prs/llama-cpp',i['patch_file']).resolve())]) for i in m['items'] if i.get('patch_file')]; print('llama-cpp patches apply clean:', len(m['items']))"`
-  > Fait : `upstream-prs/llama-cpp/` (1 patch + PR, 5 issues, bench-plan, manifest 11 items) | Verif : `llama-cpp patches apply clean: 11`, `git apply --check` OK
+    1. Generate minimal, rebased unified patch(es) against `.upstream-cache/extensa` HEAD for each `PR_DIRECT` P0 item (e.g. `EXTENSA_DENSE_BF16=1` reject checks + tests; `flush_deferred_keep_err` early-exit leak fixes; `f32_shared_gate` bound — **one problem per patch**).
+    2. For P1–P4 perf items still applicable on modularized HEAD, mark `NEEDS_REBENCH` (or `ISSUE_FIRST`), write focused `ISSUE-*.md` or `PR-*.md` drafts marked `NOT READY TO POST` until post-x16 paired A/B + `extensa-test` green.
+    3. Write `bench-plan.md` covering `configure.py --cuda-arch=61`, `extensa-test` failure investigation (`run_prefill_misses` vs `run_grouped_misses`, `pa.is_partially_pinned()`), and idle 418/16K/32K A/B without regressing `sm_120a`.
+    4. Write `manifest.json` (`requires_human_confirmation: true`). Verify `git apply --check` for every `.patch` and zero `/home/arco`.
+  - **Pitfalls to avoid**: Never bundle P0 hardening with P1–P4 perf. Exclude `SM61-033` (P5A negative) and `SM61-034` (`pr1411`). Restore `.upstream-cache/extensa` clean if touched.
+  - **Verification**: `python3 -m json.tool upstream-prs-v2/extensa/manifest.json >/dev/null && for p in upstream-prs-v2/extensa/*.patch; do [ -e "$p" ] && git -C .upstream-cache/extensa apply --check "$PWD/$p"; done && echo EXTENSA_PACK_OK`
 
-- [x] **Step 3.2 — Build `Strata` patch pack & drafts**
-  - **Executor**: `[Subagent: general | Scope: E — Strata Pack]`
-  - **Files to create/modify (exclusive allowlist)**: `upstream-prs/strata/**` (`manifest.json`, `*.patch`, `PR-*.md`, `ISSUE-*.md`, `bench-plan.md`).
-  - **Read-only files**: `docs/upstream/CONTRIBUTION_MATRIX.md`, `docs/upstream/UPSTREAM_RULES.md`, `docs/upstream/audits/strata-audit.md`, `sm61-ai-stack` sources for assigned items, `.upstream-cache/Strata/`.
+- [x] **Step 3.2 — Build `dunno-engine` patch pack & drafts**
+  > Fait : `upstream-prs-v2/dunno-engine/**` (patch + test unitaire, 1 draft, bench-plan, manifest) | Vérif : `DUNNO_PACK_OK`, 140 tests OK, miroir propre
+  - **Executor**: `[Subagent: general | Scope: G — DUNNO Pack]`
+  - **Files to create/modify (exclusive allowlist)**: `upstream-prs-v2/dunno-engine/**`.
+  - **Read-only files**: `docs/upstream-v2/{V2_MATRIX.md,UPSTREAM_RULES_V2.md,audits/dunno-audit.md}`, `addons/dunno-proxy/scripts/prepare_sidecar.py`, `.upstream-cache/dunno-engine/`.
   - **Tasks**:
-    1. Generate minimal unified patches against `.upstream-cache/Strata/` HEAD for each `PR_DIRECT` item (one problem per PR, opt-in env switch whenever behavior could change, byte-identical default path verified, HIP compat stubs included whenever CUDA runtime/header symbols are added).
-    2. For every `ISSUE_FIRST` item (default changes, new per-arch tables, refactors), create `ISSUE-*.md` asking for scope agreement with `[Engine]` / `[Docs]` / `[Benchmark]` prefix and all required template fields (matching `UPSTREAM_RULES.md` so the GitHub Actions bot won't auto-close it).
-    3. For every `BENCH_REPORT` item, format results per `docs/COMMUNITY_BENCHMARKS.md` (exact hardware, PCIe width, driver, CUDA 12.x, CPU/RAM, commit SHA, interleaved rounds, raw logs checklist, "what I did not test").
-    4. Write `manifest.json` matching the Wave 1 schema with `requires_human_confirmation: true`.
-  - **Pitfalls to avoid**: Do NOT touch `upstream-prs/llama-cpp/`, `upstream-prs/polystrata/`, or `.upstream-cache/`. Do NOT resubmit already-upstreamed `STRATA_DEQUANT_WIDE` / `STRATA_SM61_TABLE` / `STRATA_DENSE_F32` / `STRATA_PDL_RESTRICT` logic.
-  - **Verification**: `python3 -c "import json,pathlib,subprocess; m=json.load(open('upstream-prs/strata/manifest.json')); [subprocess.check_call(['git','-C','.upstream-cache/Strata','apply','--check',str(pathlib.Path('upstream-prs/strata',i['patch_file']).resolve())]) for i in m['items'] if i.get('patch_file')]; print('strata patches apply clean:', len(m['items']))"`
-  > Fait : `upstream-prs/strata/` (4 issues [Other], bench-plan, manifest 5 items) | Verif : `strata patches apply clean: 5` (aucun patch, aucun coeur modifie)
+    1. Generate a surgical patch against `.upstream-cache/dunno-engine` HEAD for the deterministic `tools` canonicalization bug (plus a minimal stdlib unit test proving reordered keys produce identical canonicalized JSON and serialized prompt!).
+    2. Include `LOOP_GUARD` ONLY if Wave 2 proved upstream's answer-phase loop guard does NOT supersede it; otherwise document it dropped in `PR-01`.
+    3. Run the minimal unit test on the patched mirror (if Python stdlib-only), record exact output, restore mirror clean.
+    4. Write `PR-01-*.md`, `bench-plan.md` (KV prefix hit comparison with reordered tool keys), and `manifest.json`.
+  - **Pitfalls to avoid**: Zero `sm61` wrapper scripts or local paths. Restore `.upstream-cache/dunno-engine` clean.
+  - **Verification**: `python3 -m json.tool upstream-prs-v2/dunno-engine/manifest.json >/dev/null && for p in upstream-prs-v2/dunno-engine/*.patch; do [ -e "$p" ] && git -C .upstream-cache/dunno-engine apply --check "$PWD/$p"; done && echo DUNNO_PACK_OK`
 
-- [x] **Step 3.3 — Build `PolyStrata` patch pack & drafts**
-  - **Executor**: `[Subagent: general | Scope: F — PolyStrata Pack]`
-  - **Files to create/modify (exclusive allowlist)**: `upstream-prs/polystrata/**` (`manifest.json`, `*.patch`, `PR-*.md`, `ISSUE-*.md`, `bench-plan.md`).
-  - **Read-only files**: `docs/upstream/CONTRIBUTION_MATRIX.md`, `docs/upstream/UPSTREAM_RULES.md`, `docs/upstream/audits/polystrata-audit.md`, `sm61-ai-stack` sources for assigned items, `.upstream-cache/PolyStrata/`.
+- [x] **Step 3.3 — Build `stable-diffusion.cpp` patch pack & drafts**
+  > Fait : `upstream-prs-v2/sd-cpp/**` (1 patch root + 3 patches ggml, 4 drafts, bench-plan, manifest) | Vérif : `SDCPP_PACK_OK`, miroirs parent/ggml propres
+  - **Executor**: `[Subagent: general | Scope: H — sd.cpp Pack]`
+  - **Files to create/modify (exclusive allowlist)**: `upstream-prs-v2/sd-cpp/**`.
+  - **Read-only files**: `docs/upstream-v2/{V2_MATRIX.md,UPSTREAM_RULES_V2.md,audits/sd-cpp-audit.md}`, `patches/sd.cpp/`, `.upstream-cache/stable-diffusion.cpp/` (and its `ggml/`).
   - **Tasks**:
-    1. Generate minimal unified patches against `.upstream-cache/PolyStrata/` HEAD strictly for `strata-poly` / PolyStrata-specific items (one problem per PR, CUDA/HIP parity noted, default path preserved).
-    2. Write `[Engine]` / `[Benchmark]` / `[Docs]` PR and Issue drafts matching PolyStrata's template and bot checks.
-    3. Format any `strata-poly` `BENCH_REPORT` separately from Strata's Qwen3.8 engine benchmarks.
-    4. Write `manifest.json` matching the Wave 1 schema with `requires_human_confirmation: true`.
-  - **Pitfalls to avoid**: Do NOT duplicate Strata Qwen3.8 engine patches here (leave those in `Scope E`). Do NOT touch `upstream-prs/llama-cpp/`, `upstream-prs/strata/`, or `.upstream-cache/`.
-  - **Verification**: `python3 -c "import json,pathlib,subprocess; m=json.load(open('upstream-prs/polystrata/manifest.json')); [subprocess.check_call(['git','-C','.upstream-cache/PolyStrata','apply','--check',str(pathlib.Path('upstream-prs/polystrata',i['patch_file']).resolve())]) for i in m['items'] if i.get('patch_file')]; print('polystrata patches apply clean:', len(m['items']))"`
-  > Fait : `upstream-prs/polystrata/` (PR benchmark provisoire + bench-plan, manifest 3 items) | Verif : `polystrata patches apply clean: 3` (aucun patch code)
+    1. Generate **separate, one-problem-per-PR** patches:
+       - `patch_target: "root"`: trivial `ffmpeg.cpp` `-vsync 1` -> `-fps_mode cfr` (`PR_DIRECT`, P0!).
+       - `patch_target: "root"`: `i8_gemm_sm61` (`SM61-056`, stripped of `sage_attention_sm61.cu`, `op_prof.h`, and `SD_I8_DEBUG`!).
+       - `patch_target: "ggml"`: Winograd Conv3D (`SM61-058`), Winograd Conv2D (`SM61-059`, #611 ref), and maskless FA2 INT8 (`SM61-060`) — each opt-in or clearly labeled `ISSUE_FIRST` if maintainers route `ggml` changes upstream.
+    2. Write `PR-*.md` / `ISSUE-*.md` matching `sd.cpp` `CONTRIBUTING.md` (explicit AI review statement, exact PSNR/SSIM/wall limits, HIP/Vulkan/Metal compile status `Not run`).
+    3. Write `bench-plan.md` (512² A/B/B/A thermal protocol, `<=50 C`, fan fixed; avoid 1024² noise!).
+    4. Write `manifest.json` with accurate `patch_target` (`root` vs `ggml`) and `submodule_base_sha`.
+  - **Pitfalls to avoid**: Zero `sage_attention_sm61.cu`, `op_prof.h`, `SD_PROFILE_*`, or `SM61-061` (dup of `llama.cpp` #27721). Restore both `.upstream-cache/stable-diffusion.cpp` and its `ggml/` submodule clean.
+  - **Verification**: `python3 -m json.tool upstream-prs-v2/sd-cpp/manifest.json >/dev/null && python3 -c "import json,pathlib,subprocess; m=json.load(open('upstream-prs-v2/sd-cpp/manifest.json')); [subprocess.check_call(['git','-C',str(pathlib.Path('.upstream-cache/stable-diffusion.cpp') if i['patch_target']=='root' else pathlib.Path('.upstream-cache/stable-diffusion.cpp/ggml')),'apply','--check',str(pathlib.Path('upstream-prs-v2/sd-cpp',i['patch_file']).resolve())]) for i in m['items'] if i.get('patch_file')]; print('SDCPP_PACK_OK')"`
+
+- [x] **Step 3.4 — Build `parakeet.cpp` patch pack & drafts**
+  > Fait : `upstream-prs-v2/parakeet/**` (6 patches, 7 drafts, bench-plan, manifest) | Vérif : `PARAKEET_PACK_OK`, miroirs propres, zéro debug profiler
+  - **Executor**: `[Subagent: general | Scope: I — parakeet.cpp Pack]`
+  - **Files to create/modify (exclusive allowlist)**: `upstream-prs-v2/parakeet/**`.
+  - **Read-only files**: `docs/upstream-v2/{V2_MATRIX.md,UPSTREAM_RULES_V2.md,audits/parakeet-audit.md}`, `patches/parakeet/`, `.upstream-cache/parakeet.cpp/` (and its `third_party/ggml/`).
+  - **Tasks**:
+    1. Generate clean atomic patches matching Wave 2 routing (prioritize `SM61-046` P0 fused-glue CPU guard + mel fix; keep `third_party/ggml` submodule patches separated from parent-repo patches; strip `GGML_CUDA_OP_PROFILE`!).
+    2. Write `PR-*.md` / `ISSUE-*.md` (especially coordinate `SM61-044` with upstream `docs/batching.md`!), noting `0 stack / 0 spill` gate and WER parity requirements.
+    3. Write `bench-plan.md` (exact `parakeet.cpp` French/LibriSpeech WER + RTF A/B, noting CPU/Metal/Vulkan not tested).
+    4. Write `manifest.json` with accurate `patch_target` (`root` vs `third_party/ggml`) and `submodule_base_sha`.
+  - **Pitfalls to avoid**: Zero `GGML_CUDA_OP_PROFILE` debug instrumentation. Restore `.upstream-cache/parakeet.cpp` and `third_party/ggml` clean.
+  - **Verification**: `python3 -m json.tool upstream-prs-v2/parakeet/manifest.json >/dev/null && python3 -c "import json,pathlib,subprocess; m=json.load(open('upstream-prs-v2/parakeet/manifest.json')); [subprocess.check_call(['git','-C',str(pathlib.Path('.upstream-cache/parakeet.cpp') if i['patch_target']=='root' else pathlib.Path('.upstream-cache/parakeet.cpp/third_party/ggml')),'apply','--check',str(pathlib.Path('upstream-prs-v2/parakeet',i['patch_file']).resolve())]) for i in m['items'] if i.get('patch_file')]; print('PARAKEET_PACK_OK')"`
+
+- [x] **Step 3.5 — Build `audio.cpp` patch pack & drafts**
+  > Fait : `upstream-prs-v2/audio-cpp/**` (1 patch, 1 draft, bench-plan, manifest) | Vérif : `AUDIOCPP_PACK_OK`, miroir propre
+  - **Executor**: `[Subagent: general | Scope: J — audio.cpp Pack]`
+  - **Files to create/modify (exclusive allowlist)**: `upstream-prs-v2/audio-cpp/**`.
+  - **Read-only files**: `docs/upstream-v2/{V2_MATRIX.md,UPSTREAM_RULES_V2.md,audits/audio-cpp-audit.md}`, `patches/audio.cpp/0001-reverb-wave2.patch`, `docs/TTS.md`, `.upstream-cache/audio.cpp/`.
+  - **Tasks**:
+    1. Generate clean rebased patch `01-reverb-wave2-head-slices.patch` against `.upstream-cache/audio.cpp` HEAD (keeping scope tight to `community_models/reverb/{generator.h,generator.cpp,session.cpp}`; split timing stats out if maintainers prefer).
+    2. Write `PR-01-reverb-wave2.md` matching `audio.cpp` `CONTRIBUTING.md` community-model guidelines, explaining the ~75% logits D2H savings, seed-42 byte-parity check to run, and honest `Not run` hardware checks.
+    3. Write `bench-plan.md` (no personal voice reference data! Use public/synthetic prompt + `seed 42` parity + D2H/pass ms breakdown).
+    4. Write `manifest.json` (`requires_human_confirmation: true`).
+  - **Pitfalls to avoid**: Zero personal voice references, zero `reverb_sm61` standalone files. Restore `.upstream-cache/audio.cpp` clean.
+  - **Verification**: `python3 -m json.tool upstream-prs-v2/audio-cpp/manifest.json >/dev/null && for p in upstream-prs-v2/audio-cpp/*.patch; do [ -e "$p" ] && git -C .upstream-cache/audio.cpp apply --check "$PWD/$p"; done && echo AUDIOCPP_PACK_OK`
 
 ---
 
@@ -264,49 +343,53 @@ Execute **sequentially** inside `[Main Agent]`. No parallel subagents until Wave
 
 Execute **sequentially** inside `[Main Agent]`.
 
-- [x] **Step 4.1 — Run global automated validation across all three packs**
+- [x] **Step 4.1 — Verify mirrors are untouched & run global v2 pack validator**
+  > Fait : Aucun fichier (validation) | Vérif : miroirs propres, `VERIFY_UPSTREAM_PACKS_V2_OK`, v1 `OK: 3 packs validated`, `CLEAN_PRIVACY_AND_TRAILERS`
   - **Executor**: `[Main Agent]`
-  - **Files to create/modify**: None (if validation catches any defect in a pack, patch ONLY the specific failing file and re-run).
-  - **Read-only files**: `scripts/verify_upstream_packs.py`, `docs/upstream/**`, `upstream-prs/**`, `.upstream-cache/**`.
-  - **Pitfalls to avoid**: Never silence a validator check to make it pass. Fix every real policy violation (`Co-authored-by:`, missing `Assisted-by:`, missing `[Area]` prefix, patch conflict against HEAD).
-  - **Verification**: `python3 scripts/verify_upstream_packs.py --repo-root .`
-  > Fait : `upstream-prs/strata/manifest.json`, chemins prives dans `upstream-prs/llama-cpp/bench-plan.md` + `upstream-prs/strata/ISSUE-02-check-sm61-ptx-tool.md` | Verif : `OK: 3 packs validated` (exit 0)
+  - **Files to create/modify**: None (if validation catches any defect, fix ONLY the specific failing file and re-run).
+  - **Verification**:
+    ```bash
+    for d in extensa dunno-engine stable-diffusion.cpp parakeet.cpp audio.cpp; do
+      test -z "$(git -C ".upstream-cache/$d" status --short)" || { echo "DIRTY: $d"; exit 1; }
+    done
+    python3 scripts/verify_upstream_packs_v2.py --repo-root .
+    python3 scripts/verify_upstream_packs.py --repo-root .   # confirm v1 stayed green
+    grep -rnE '/home/arco|/mnt/ssd|co-authored-by:' upstream-prs-v2 docs/upstream-v2 && exit 1 || echo "CLEAN_PRIVACY_AND_TRAILERS"
+    ```
 
-- [x] **Step 4.2 — Generate final human-executable `PR_ROADMAP.md`**
+- [x] **Step 4.2 — Generate final human-executable `PR_ROADMAP_V2.md`**
+  > Fait : `docs/upstream-v2/PR_ROADMAP_V2.md` | Vérif : roadmap non vide + `VERIFY_UPSTREAM_PACKS_V2_OK`
   - **Executor**: `[Main Agent]`
-  - **Files to create/modify**: `docs/upstream/PR_ROADMAP.md`.
-  - **Read-only files**: `docs/upstream/CONTRIBUTION_MATRIX.md`, `docs/upstream/UPSTREAM_RULES.md`, `upstream-prs/*/manifest.json`, `upstream-prs/*/bench-plan.md`.
-  - **Contract**: Produce a concise, ordered submission checklist grouped by **P0 (build fixes / bugs) → P1 (opt-in perf & docs) → P2 (scope-agreement issues before PRs) → P3 (benchmark reports)**, plus:
-    - Exact copy-pasteable `git` / `gh` commands for the **human** to run (spaced out — no PR burst!).
-    - Explicit list of `ALREADY_UPSTREAM` items that can be safely **deleted** from `sm61-ai-stack` to cut maintenance debt.
-    - Explicit list of `KEEP_LOCAL` items that should remain private to `sm61-ai-stack`.
-    - Reminder of exact missing benchmarks to run on the user's `sm_61` hardware before submitting perf PRs.
-  - **Pitfalls to avoid**: Do NOT run any of the `gh` submission commands yourself. Do NOT leave stale/contradictory counts vs `manifest.json` files.
-  - **Verification**: `test -s docs/upstream/PR_ROADMAP.md && python3 scripts/verify_upstream_packs.py --repo-root .`
-  > Fait : `docs/upstream/PR_ROADMAP.md` | Verif : roadmap non vide + `OK: 3 packs validated` (compteurs 19 items alignes sur les 3 manifests)
+  - **Files to create/modify**: `docs/upstream-v2/PR_ROADMAP_V2.md`.
+  - **Read-only files**: `docs/upstream-v2/{V2_MATRIX.md,UPSTREAM_RULES_V2.md}`, `upstream-prs-v2/*/manifest.json`, `upstream-prs-v2/*/bench-plan.md`, `docs/upstream/PR_ROADMAP.md` (read-only cross-reference).
+  - **Contract**:
+    - Exact manifest counts table kept 100% in sync with all 5 `manifest.json` files.
+    - Ordered **P0 (instant tiny fixes: `sd.cpp` `-fps_mode cfr`, `dunno-engine` canonicalization, `extensa` P0 hardening, `parakeet` glue guard) -> P1 (opt-in perf: `audio.cpp` Reverb Wave-2, `sd.cpp` INT8 GEMM, `parakeet` conformer/TDT) -> P2 (scope-agreement / `NEEDS_REBENCH`: `extensa` P1–P4, `sd.cpp` `ggml`-submodule Winograd/FA2)** checklist.
+    - Copy-pasteable **human-only** `git` + `gh` commands (with fresh duplicate checks before each PR/issue, spaced out — NO PR burst!).
+    - Brief reminder pointing back to v1's single quick win (`POLYSTRATA-04` docs link PR) and warning NOT to blindly run `scripts/build-all.sh` while `~/apps/llama-qwen4` is dirty on `bce709a`.
+  - **Pitfalls to avoid**: Do NOT run any `gh` write command. Do NOT alter v1 files.
+  - **Verification**: `test -s docs/upstream-v2/PR_ROADMAP_V2.md && python3 scripts/verify_upstream_packs_v2.py --repo-root .`
 
-- [x] **Step 4.3 — Final workspace cleanliness check & mandatory Git commit (LOCAL ONLY)**
+- [x] **Step 4.3 — Final cleanliness check & mandatory local Git commit**
+  > Fait : `PLAN.md`, `PLAN_V2.md` (copie plan v2 coché), `docs/upstream-v2/`, `upstream-prs-v2/`, `scripts/verify_upstream_packs_v2.py` | Vérif : commit local `Assisted-by: DeepSeek`, aucun `.upstream-cache` staged, statut propre
   - **Executor**: `[Main Agent]`
   - **Files to create/modify**: Local Git index/commit in `sm61-ai-stack` ONLY:
-    - `.gitignore` (only if modified in Step 1.1)
-    - `PLAN.md` (if present in working tree)
-    - `docs/upstream/`
-    - `upstream-prs/`
-    - `scripts/verify_upstream_packs.py`
+    - `PLAN_V2.md`
+    - `docs/upstream-v2/`
+    - `upstream-prs-v2/`
+    - `scripts/verify_upstream_packs_v2.py`
   - **Pitfalls to avoid**:
-    - Double-check `.upstream-cache/` is **NOT** staged or committed!
-    - Do NOT commit any unrelated dirty files from `sm61-ai-stack`.
-    - Do NOT run `git push` or any `gh pr` / `gh issue` write command.
-    - In commit message, do NOT use `Co-authored-by:` — use `Assisted-by: DeepSeek`.
+    - Confirm `.upstream-cache/`, v1 folders, and unrelated local files are untouched/unstaged.
+    - NEVER run `git push` or any `gh` write command.
+    - Commit trailer MUST be `Assisted-by: DeepSeek` (NEVER `Co-authored-by:`).
   - **Verification**:
     ```bash
     git status --short
-    git add .gitignore docs/upstream upstream-prs scripts/verify_upstream_packs.py
-    git diff --cached --stat | grep -v '\.upstream-cache'
-    git commit -m "docs(upstream): audit sm61-ai-stack and prepare PR packs for llama.cpp, Strata, and PolyStrata
+    git add PLAN_V2.md docs/upstream-v2 upstream-prs-v2 scripts/verify_upstream_packs_v2.py
+    git diff --cached --name-only | grep '^\.upstream-cache' && exit 1 || echo "NO_CACHE_STAGED"
+    git commit -m "docs(upstream-v2): audit and package PR packs for Extensa, DUNNO, sd.cpp, parakeet.cpp, and audio.cpp
 
     Assisted-by: DeepSeek"
     git log -n 1 --stat
+    git status --short
     ```
-  > Fait : `.gitignore`, `PLAN.md`, `docs/upstream/`, `upstream-prs/`, `scripts/verify_upstream_packs.py` | Verif : `OK: 3 packs validated`, commit local `docs(upstream)` avec `Assisted-by: DeepSeek`, `.upstream-cache/` non suivi
-

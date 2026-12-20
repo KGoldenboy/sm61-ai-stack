@@ -1,0 +1,100 @@
+{
+  "upstream_repo": "leejet/stable-diffusion.cpp",
+  "upstream_base_sha": "3bde50d5f0dc2b148b37b8bd154fb72930a9beb8",
+  "submodule_target": "ggml",
+  "submodule_base_sha": "a40bdf1511f543cf722e34be2378e80351c90835",
+  "items": [
+    {
+      "pack_id": "SM61-056",
+      "source_inventory_ids": ["SM61-056"],
+      "disposition": "PR_DIRECT",
+      "title": "cuda: add sm_61 int8 dp4a GEMM path",
+      "related_upstream_issues": [],
+      "patch_file": "01-sm61-i8-gemm.patch",
+      "patch_target": "root",
+      "draft_file": "PR-01-sm61-i8-gemm.md",
+      "changes_defaults": true,
+      "opt_in_flag": null,
+      "rollback_flag": "SD_DISABLE_SM61_GEMM=1",
+      "requires_human_confirmation": true,
+      "commit_footer_rule": "standard"
+    },
+    {
+      "pack_id": "SM61-062",
+      "source_inventory_ids": ["SM61-062"],
+      "disposition": "ALREADY_UPSTREAM",
+      "title": "ffmpeg: fps_mode cfr with legacy fallback already upstream via PR #2616",
+      "related_upstream_issues": ["leejet/stable-diffusion.cpp#2616"],
+      "patch_file": null,
+      "patch_target": "root",
+      "draft_file": null,
+      "changes_defaults": false,
+      "opt_in_flag": null,
+      "requires_human_confirmation": true,
+      "commit_footer_rule": "standard"
+    },
+    {
+      "pack_id": "SM61-063",
+      "source_inventory_ids": ["SM61-063"],
+      "disposition": "KEEP_LOCAL",
+      "title": "fold local sm_61 snapshot into SM61-056 and SM61-059; no separate upstream PR",
+      "related_upstream_issues": [],
+      "patch_file": null,
+      "patch_target": "root",
+      "draft_file": null,
+      "changes_defaults": false,
+      "opt_in_flag": null,
+      "requires_human_confirmation": true,
+      "commit_footer_rule": "standard"
+    },
+    {
+      "pack_id": "SM61-058",
+      "source_inventory_ids": ["SM61-058"],
+      "disposition": "ISSUE_FIRST",
+      "title": "cuda: add sm_61 Winograd Conv3D path",
+      "related_upstream_issues": [],
+      "patch_file": "04-winograd-conv3d-sm61.patch",
+      "patch_target": "ggml",
+      "draft_file": "ISSUE-04-winograd-conv3d-sm61.md",
+      "changes_defaults": false,
+      "opt_in_flag": null,
+      "rollback_flag": "SD_DISABLE_SM61_WINOGRAD=1",
+      "requires_human_confirmation": true,
+      "commit_footer_rule": "standard"
+    },
+    {
+      "pack_id": "SM61-059",
+      "source_inventory_ids": ["SM61-059"],
+      "disposition": "ISSUE_FIRST",
+      "title": "cuda: add sm_61 Winograd Conv2D and Pascal INT8 BLAS availability",
+      "related_upstream_issues": [],
+      "patch_file": "05-winograd-conv2d-sm61.patch",
+      "patch_target": "ggml",
+      "draft_file": "ISSUE-05-winograd-conv2d-sm61.md",
+      "changes_defaults": false,
+      "opt_in_flag": null,
+      "rollback_flag": "SD_DISABLE_SM61_WINOGRAD2D=1",
+      "requires_human_confirmation": true,
+      "commit_footer_rule": "standard"
+    },
+    {
+      "pack_id": "SM61-060",
+      "source_inventory_ids": ["SM61-060"],
+      "disposition": "ISSUE_FIRST",
+      "title": "cuda: add opt-in sm_61 int8 FA2 attention path",
+      "related_upstream_issues": [
+        "ggml-org/llama.cpp#34201",
+        "ggml-org/llama.cpp#34930",
+        "ggml-org/llama.cpp#34204"
+      ],
+      "patch_file": "06-fa2-pascal-int8.patch",
+      "patch_target": "ggml",
+      "draft_file": "ISSUE-06-fa2-pascal-int8.md",
+      "changes_defaults": false,
+      "opt_in_flag": "SD_SM61_FA2=1",
+      "rollback_flag": "SD_DISABLE_SM61_FA2=1",
+      "requires_human_confirmation": true,
+      "commit_footer_rule": "standard"
+    }
+  ]
+}

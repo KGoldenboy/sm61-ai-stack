@@ -1,0 +1,22 @@
+{
+  "upstream_repo": "0xShug0/audio.cpp",
+  "upstream_base_sha": "d6a633d1fdc0c5f88f9df385750b305dadf95528",
+  "submodule_target": "none",
+  "submodule_base_sha": null,
+  "items": [
+    {
+      "pack_id": "AUDIO-01",
+      "source_inventory_ids": ["SM61-050"],
+      "disposition": "PR_DIRECT",
+      "title": "reverb: slice target head outputs and upload polish mask once",
+      "related_upstream_issues": ["#1401 (merged)", "#1785 (closed)"],
+      "patch_file": "01-reverb-wave2-head-slices.patch",
+      "patch_target": "root",
+      "draft_file": "PR-01-reverb-wave2.md",
+      "changes_defaults": true,
+      "opt_in_flag": null,
+      "requires_human_confirmation": true,
+      "commit_footer_rule": "standard"
+    }
+  ]
+}
