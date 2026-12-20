@@ -78,3 +78,6 @@ scripts/prepare-isvalorum-single-shard.sh
 # DUNNO proxy add-on runtime (upstream clone + patched copy)
 addons/dunno-proxy/vendor/
 addons/dunno-proxy/.runtime/
+
+# Shallow read-only upstream mirrors (never commit)
+.upstream-cache/

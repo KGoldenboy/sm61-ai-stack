@@ -1,0 +1,45 @@
+{
+  "upstream_repo": "simplexai-labs/PolyStrata",
+  "upstream_base_sha": "5f617bd2f6d64e2955c0dd748e4341b4f580cb02",
+  "items": [
+    {
+      "pack_id": "POLYSTRATA-01",
+      "source_inventory_ids": ["SM61-014"],
+      "disposition": "BENCH_REPORT",
+      "title": "[Benchmark] GTX 1080 8 GB (Pascal, sm_61): Qwen4-35B-A3B IQ4_XS on strata-poly",
+      "related_upstream_issues": ["#837", "#843", "#340"],
+      "patch_file": null,
+      "draft_file": "PR-01-benchmark-gtx1080-qwen4-iq4xs.md",
+      "changes_defaults": false,
+      "opt_in_flag": null,
+      "requires_human_confirmation": true,
+      "commit_footer_rule": "standard"
+    },
+    {
+      "pack_id": "POLYSTRATA-02",
+      "source_inventory_ids": ["SM61-015"],
+      "disposition": "BENCH_REPORT",
+      "title": "[Benchmark] GTX 1080 8 GB (Pascal, sm_61): Qwen4-35B-A3B IQ4_XS on strata-poly (supporting evidence)",
+      "related_upstream_issues": ["#837", "#843", "#340"],
+      "patch_file": null,
+      "draft_file": "PR-01-benchmark-gtx1080-qwen4-iq4xs.md",
+      "changes_defaults": false,
+      "opt_in_flag": null,
+      "requires_human_confirmation": true,
+      "commit_footer_rule": "standard"
+    },
+    {
+      "pack_id": "POLYSTRATA-03",
+      "source_inventory_ids": ["SM61-007"],
+      "disposition": "ALREADY_UPSTREAM",
+      "title": "[Engine] native --ple-gguf shard loader (already upstream, #496)",
+      "related_upstream_issues": ["#496"],
+      "patch_file": null,
+      "draft_file": null,
+      "changes_defaults": false,
+      "opt_in_flag": null,
+      "requires_human_confirmation": true,
+      "commit_footer_rule": "standard"
+    }
+  ]
+}

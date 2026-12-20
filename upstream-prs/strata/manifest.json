@@ -1,0 +1,71 @@
+{
+  "upstream_repo": "Niko1221/Strata",
+  "upstream_base_sha": "1503ce9f3b2b175c7b1feb74c1f2dd5cf58656e2",
+  "items": [
+    {
+      "pack_id": "STRATA-01",
+      "source_inventory_ids": ["SM61-039"],
+      "disposition": "ISSUE_FIRST",
+      "title": "[Other] Add opt-in Qwen4 routed-expert type repack tool",
+      "related_upstream_issues": [],
+      "patch_file": null,
+      "draft_file": "ISSUE-01-repack-experts-type-tool.md",
+      "changes_defaults": false,
+      "opt_in_flag": null,
+      "requires_human_confirmation": true,
+      "commit_footer_rule": "standard"
+    },
+    {
+      "pack_id": "STRATA-02",
+      "source_inventory_ids": ["SM61-078"],
+      "disposition": "ISSUE_FIRST",
+      "title": "[Other] Add opt-in sm_61 CUDA PTX guard scanner",
+      "related_upstream_issues": [],
+      "patch_file": null,
+      "draft_file": "ISSUE-02-check-sm61-ptx-tool.md",
+      "changes_defaults": false,
+      "opt_in_flag": null,
+      "requires_human_confirmation": true,
+      "commit_footer_rule": "standard"
+    },
+    {
+      "pack_id": "STRATA-03",
+      "source_inventory_ids": ["SM61-080"],
+      "disposition": "ISSUE_FIRST",
+      "title": "[Other] Add opt-in PLE page-cache residency audit tool",
+      "related_upstream_issues": ["#756"],
+      "patch_file": null,
+      "draft_file": "ISSUE-03-ple-pagecache-audit-tool.md",
+      "changes_defaults": false,
+      "opt_in_flag": null,
+      "requires_human_confirmation": true,
+      "commit_footer_rule": "standard"
+    },
+    {
+      "pack_id": "STRATA-04",
+      "source_inventory_ids": ["SM61-081"],
+      "disposition": "ISSUE_FIRST",
+      "title": "[Other] Add opt-in STRP v1 expert profile coverage tool",
+      "related_upstream_issues": [],
+      "patch_file": null,
+      "draft_file": "ISSUE-04-strp-profile-coverage-tool.md",
+      "changes_defaults": false,
+      "opt_in_flag": null,
+      "requires_human_confirmation": true,
+      "commit_footer_rule": "standard"
+    },
+    {
+      "pack_id": "STRATA-05",
+      "source_inventory_ids": ["SM61-006"],
+      "disposition": "ALREADY_UPSTREAM",
+      "title": "[Engine] Qwen4 sm_61 support already upstream in 0.2.35 / 0.1.85",
+      "related_upstream_issues": [],
+      "patch_file": null,
+      "draft_file": null,
+      "changes_defaults": false,
+      "opt_in_flag": null,
+      "requires_human_confirmation": true,
+      "commit_footer_rule": "standard"
+    }
+  ]
+}
