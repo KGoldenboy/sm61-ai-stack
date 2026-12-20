@@ -32,6 +32,8 @@ Adds two new files under `src/ggml-cuda/`:
 - Coordinate with open PR `#46` (replayable transducer CUDA graphs) and with `#101` for non-CUDA batching fallback. Confirm graph capture interactions on `sm_70+` and check `#126`/`#51` before claiming pre-Ampere compatibility.
 - No default behavior changes in this patch alone.
 
+- Route decision pending maintainer reply in `ISSUE-01-custom-op-dispatch.md`: the patch may be committed as a parent-repo file under `third_party/ggml-patches/` (applied by `scripts/apply_ggml_patches.sh`; never stage a dirty `third_party/ggml`) or submitted upstream to `ggml-org/ggml` followed by a coordinated gitlink bump.
+
 ## Verification and validation
 
 - `git apply --check` on `third_party/ggml` at base `e705c5fed490514458bdd2eaddc43bd098fcce9b`: passed during pack generation.
@@ -43,7 +45,7 @@ Adds two new files under `src/ggml-cuda/`:
 
 Per `mudler/parakeet.cpp` `AGENTS.md`:
 
-- Commits with AI involvement require an `Assisted-by:` trailer (for example `Assisted-by: DeepSeek:deepseek-v4.1-flash [opencode]`). The pack commit footer rule is `Assisted-by: DeepSeek`.
+- Commits with AI involvement require an `Assisted-by:` trailer (for example `Assisted-by: DeepSeek:deepseek-v4.1-flash [OpenCode]`). The pack commit footer rule is `Assisted-by: DeepSeek:deepseek-v4.1-flash [OpenCode]`.
 - No AI co-author trailers. Only a human submitter may add `Signed-off-by` for the Developer Certificate of Origin.
 - The human submitter must review, test, and understand every changed line.
 - Keep submodule changes separate from the parent root patch; do not include test scripts or private paths.

@@ -15,7 +15,7 @@
 
 Action required before posting or submitting code:
 
-1. Confirm with maintainers which repository should own the small CUDA custom-op dispatch hook (`ggml-org/ggml` upstream versus the pinned parakeet submodule patch queue). The upstream duplicate search was not exhaustive offline; check live upstream before posting.
+1. Confirm with maintainers which repository/route should own the small CUDA custom-op dispatch hook: add coordinated in-tree patches under `third_party/ggml-patches/` (applied by `scripts/apply_ggml_patches.sh` at configure time; parent repo commits only the patch files, never a dirty submodule), or send an upstream PR to `ggml-org/ggml` (or `llama.cpp` routing per `ggml` maintainers) followed by a coordinated `third_party/ggml` gitlink bump. The upstream duplicate search was not exhaustive offline; check live upstream before posting.
 2. Coordinate symbol ownership with `SM61-041` (conformer kernels, patch `02-conformer-sm61-kernels.patch`) and `SM61-042` (TDT kernel, patch `03-tdt-sm61-kernel.patch`). This dispatch hunk calls `pk_cuda_compute_custom` and `pk_cuda_is_custom_op` and includes `pk-conformer-sm61.cuh`; those declarations and definitions arrive in patch 02. Patch 01 is deliberately minimal and does not compile by itself without the coordinated kernel patches.
 3. Coordinate the parent gating work (`SM61-043`/`SM61-044`) so custom ops are created only on an explicit CUDA backend and CPU/Metal/Vulkan/ROCm retain their existing paths.
 4. Related upstream items to watch: `mudler/parakeet.cpp#126` (CUDA graphs on pre-Ampere hardware), `mudler/parakeet.cpp#51` (CUDA 12 / sm70 release tracking), and adjacent GPU decode work in `#102`.
@@ -45,7 +45,7 @@ Action required before posting or submitting code:
 
 Per `AGENTS.md` in `mudler/parakeet.cpp`:
 
-- AI involvement requires an `Assisted-by:` trailer in commits (for example `Assisted-by: DeepSeek:deepseek-v4.1-flash [opencode]`). Commit footer rule for this pack is `Assisted-by: DeepSeek`.
+- AI involvement requires an `Assisted-by:` trailer in commits (for example `Assisted-by: DeepSeek:deepseek-v4.1-flash [OpenCode]`). Commit footer rule for this pack is `Assisted-by: DeepSeek:deepseek-v4.1-flash [OpenCode]`.
 - No AI co-author trailers. Only a human submitter may add `Signed-off-by` for the Developer Certificate of Origin.
 - The human submitter is responsible for reviewing, testing, and understanding every changed line.
 - Do not push or open the issue/PR from an agent session; a human submits it after confirming maintainer routing.

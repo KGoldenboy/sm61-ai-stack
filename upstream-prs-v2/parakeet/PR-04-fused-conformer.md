@@ -45,7 +45,7 @@ Root patch extracted from the local fused-conformer change:
 
 Per `mudler/parakeet.cpp` `AGENTS.md`:
 
-- Commits with AI involvement require an `Assisted-by:` trailer (for example `Assisted-by: DeepSeek:deepseek-v4.1-flash [opencode]`). The pack commit footer rule is `Assisted-by: DeepSeek`.
+- Commits with AI involvement require an `Assisted-by:` trailer (for example `Assisted-by: DeepSeek:deepseek-v4.1-flash [OpenCode]`). The pack commit footer rule is `Assisted-by: DeepSeek:deepseek-v4.1-flash [OpenCode]`.
 - No AI co-author trailers. Only a human submitter may add `Signed-off-by` for the Developer Certificate of Origin.
 - The human submitter must review, test, and understand every changed line.
 - Preserve the persistent `ggml_gallocr`, zero-copy weights, and packed ternary/weight invariants in `AGENTS.md`; do not include test code or test scripts in the PR.

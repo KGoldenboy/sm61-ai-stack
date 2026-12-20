@@ -6,101 +6,139 @@
   "items": [
     {
       "pack_id": "SM61-040",
-      "source_inventory_ids": ["SM61-040"],
+      "source_inventory_ids": [
+        "SM61-040"
+      ],
       "disposition": "ISSUE_FIRST",
       "title": "ggml CUDA: custom-op dispatch hook for SM61 conformer and TDT kernels",
-      "related_upstream_issues": ["mudler/parakeet.cpp#126", "mudler/parakeet.cpp#51"],
+      "related_upstream_issues": [
+        "mudler/parakeet.cpp#126",
+        "mudler/parakeet.cpp#51"
+      ],
       "patch_file": "01-custom-op-dispatch.patch",
       "patch_target": "third_party/ggml",
       "draft_file": "ISSUE-01-custom-op-dispatch.md",
       "changes_defaults": false,
       "opt_in_flag": null,
       "requires_human_confirmation": true,
-      "commit_footer_rule": "Assisted-by: DeepSeek"
+      "commit_footer_rule": "Assisted-by: DeepSeek:deepseek-v4.1-flash [OpenCode]"
     },
     {
       "pack_id": "SM61-041",
-      "source_inventory_ids": ["SM61-041"],
+      "source_inventory_ids": [
+        "SM61-041"
+      ],
       "disposition": "PR_DIRECT",
       "title": "ggml CUDA: SM61 conformer kernels for fused conv, relpos attention, and glue",
-      "related_upstream_issues": ["mudler/parakeet.cpp#102"],
+      "related_upstream_issues": [
+        "mudler/parakeet.cpp#102"
+      ],
       "patch_file": "02-conformer-sm61-kernels.patch",
       "patch_target": "third_party/ggml",
       "draft_file": "PR-02-conformer-sm61-kernels.md",
       "changes_defaults": false,
       "opt_in_flag": null,
       "requires_human_confirmation": true,
-      "commit_footer_rule": "Assisted-by: DeepSeek"
+      "commit_footer_rule": "Assisted-by: DeepSeek:deepseek-v4.1-flash [OpenCode]"
     },
     {
       "pack_id": "SM61-042",
-      "source_inventory_ids": ["SM61-042"],
+      "source_inventory_ids": [
+        "SM61-042"
+      ],
       "disposition": "PR_DIRECT",
       "title": "ggml CUDA: SM61 cooperative TDT greedy kernel",
-      "related_upstream_issues": ["mudler/parakeet.cpp#46", "mudler/parakeet.cpp#126", "mudler/parakeet.cpp#51"],
+      "related_upstream_issues": [
+        "mudler/parakeet.cpp#46",
+        "mudler/parakeet.cpp#126",
+        "mudler/parakeet.cpp#51"
+      ],
       "patch_file": "03-tdt-sm61-kernel.patch",
       "patch_target": "third_party/ggml",
       "draft_file": "PR-03-tdt-sm61-kernel.md",
       "changes_defaults": false,
       "opt_in_flag": null,
       "requires_human_confirmation": true,
-      "commit_footer_rule": "Assisted-by: DeepSeek"
+      "commit_footer_rule": "Assisted-by: DeepSeek:deepseek-v4.1-flash [OpenCode]"
     },
     {
       "pack_id": "SM61-043",
-      "source_inventory_ids": ["SM61-043"],
+      "source_inventory_ids": [
+        "SM61-043"
+      ],
       "disposition": "PR_DIRECT",
       "title": "parakeet.cpp: CUDA fused conformer graph and device prep",
-      "related_upstream_issues": ["mudler/parakeet.cpp#102", "mudler/parakeet.cpp#51"],
+      "related_upstream_issues": [
+        "mudler/parakeet.cpp#102",
+        "mudler/parakeet.cpp#51"
+      ],
       "patch_file": "04-fused-conformer.patch",
       "patch_target": "root",
       "draft_file": "PR-04-fused-conformer.md",
       "changes_defaults": true,
       "opt_in_flag": null,
       "requires_human_confirmation": true,
-      "commit_footer_rule": "Assisted-by: DeepSeek"
+      "commit_footer_rule": "Assisted-by: DeepSeek:deepseek-v4.1-flash [OpenCode]"
     },
     {
       "pack_id": "SM61-044",
-      "source_inventory_ids": ["SM61-044"],
+      "source_inventory_ids": [
+        "SM61-044"
+      ],
       "disposition": "PR_DIRECT",
       "title": "parakeet.cpp: CUDA cooperative TDT batched decode hook",
-      "related_upstream_issues": ["mudler/parakeet.cpp#46", "mudler/parakeet.cpp#101", "mudler/parakeet.cpp#126", "mudler/parakeet.cpp#51"],
+      "related_upstream_issues": [
+        "mudler/parakeet.cpp#46",
+        "mudler/parakeet.cpp#101",
+        "mudler/parakeet.cpp#126",
+        "mudler/parakeet.cpp#51"
+      ],
       "patch_file": "05-coop-tdt-batch.patch",
       "patch_target": "root",
       "draft_file": "PR-05-coop-tdt-batch.md",
       "changes_defaults": true,
       "opt_in_flag": null,
       "requires_human_confirmation": true,
-      "commit_footer_rule": "Assisted-by: DeepSeek"
+      "commit_footer_rule": "Assisted-by: DeepSeek:deepseek-v4.1-flash [OpenCode]"
     },
     {
       "pack_id": "SM61-045",
-      "source_inventory_ids": ["SM61-045"],
+      "source_inventory_ids": [
+        "SM61-045"
+      ],
       "disposition": "PR_DIRECT",
       "title": "parakeet.cpp: optional SM61 developer benchmark tools",
-      "related_upstream_issues": ["mudler/parakeet.cpp#102"],
+      "related_upstream_issues": [
+        "mudler/parakeet.cpp#102"
+      ],
       "patch_file": "06-sm61-dev-bench-tools.patch",
       "patch_target": "root",
       "draft_file": "PR-06-sm61-dev-bench-tools.md",
       "changes_defaults": false,
       "opt_in_flag": null,
       "requires_human_confirmation": true,
-      "commit_footer_rule": "Assisted-by: DeepSeek"
+      "commit_footer_rule": "Assisted-by: DeepSeek:deepseek-v4.1-flash [OpenCode]"
     },
     {
       "pack_id": "SM61-046",
-      "source_inventory_ids": ["SM61-046"],
+      "source_inventory_ids": [
+        "SM61-046"
+      ],
       "disposition": "ISSUE_FIRST",
       "title": "parakeet.cpp: SM61 fused glue guard coordination",
-      "related_upstream_issues": ["mudler/parakeet.cpp#121", "mudler/parakeet.cpp#102", "mudler/parakeet.cpp#46", "mudler/parakeet.cpp#101"],
+      "related_upstream_issues": [
+        "mudler/parakeet.cpp#121",
+        "mudler/parakeet.cpp#102",
+        "mudler/parakeet.cpp#46",
+        "mudler/parakeet.cpp#101"
+      ],
       "patch_file": null,
       "patch_target": "root",
       "draft_file": "ISSUE-07-fused-glue-guard.md",
       "changes_defaults": false,
       "opt_in_flag": null,
       "requires_human_confirmation": true,
-      "commit_footer_rule": "Assisted-by: DeepSeek"
+      "commit_footer_rule": "Assisted-by: DeepSeek:deepseek-v4.1-flash [OpenCode]"
     }
   ]
 }

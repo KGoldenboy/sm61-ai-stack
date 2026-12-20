@@ -35,7 +35,7 @@ If fused glue ships later, it must satisfy all of the following:
 
 Per `mudler/parakeet.cpp` `AGENTS.md`:
 
-- Any future commit with AI involvement requires an `Assisted-by:` trailer (for example `Assisted-by: DeepSeek:deepseek-v4.1-flash [opencode]`). The pack commit footer rule is `Assisted-by: DeepSeek`.
+- Any future commit with AI involvement requires an `Assisted-by:` trailer (for example `Assisted-by: DeepSeek:deepseek-v4.1-flash [OpenCode]`). The pack commit footer rule is `Assisted-by: DeepSeek:deepseek-v4.1-flash [OpenCode]`.
 - No AI co-author trailers. Only a human submitter may add `Signed-off-by` for the Developer Certificate of Origin.
 - The human submitter must review, test, and understand every changed line.
 - Do not post this issue or submit code until the dependency and coordination items above are resolved by a human. Do not include test scripts or private paths.

@@ -31,7 +31,13 @@ Generic fresh-clone helper for a PR repo (run once per repo):
 clone_for_pr() {  # usage: clone_for_pr owner/repo local-name
   gh repo fork "$1" --clone=false >/dev/null 2>&1 || true
   [ -d "$WORK/$2" ] || gh repo clone "$1" "$WORK/$2" -- --origin upstream
-  git -C "$WORK/$2" remote set-url origin "$(gh repo view "$GH_USER/${1#*/}" --json sshUrl -q .sshUrl)"
+  local fork_url
+  fork_url="$(gh repo view "$GH_USER/${1#*/}" --json sshUrl -q .sshUrl)"
+  if git -C "$WORK/$2" remote get-url origin >/dev/null 2>&1; then
+    git -C "$WORK/$2" remote set-url origin "$fork_url"
+  else
+    git -C "$WORK/$2" remote add origin "$fork_url"
+  fi
   git -C "$WORK/$2" fetch upstream --prune
 }
 ```
@@ -171,50 +177,53 @@ gh pr create --repo leejet/stable-diffusion.cpp --base master --head "$GH_USER:f
 
 ### P1.3 — parakeet.cpp conformer/TDT stack (`SM61-041`, `SM61-042`, `SM61-043`, `SM61-044`, plus optional `SM61-045`)
 
-Artifacts: `upstream-prs-v2/parakeet/{02-conformer-sm61-kernels.patch,03-tdt-sm61-kernel.patch,04-fused-conformer.patch,05-coop-tdt-batch.patch,06-sm61-dev-bench-tools.patch,PR-*.md,ISSUE-01-custom-op-dispatch.md,bench-plan.md}`. Order: coordinate dispatch issue first, then submodule kernels (02/03 share dispatch symbols), then root 04/05 (depend on submodule stack). Include `Assisted-by: DeepSeek` trailer per parakeet AGENTS.md; human performs review/tests. Gate on ptxas 0-stack/0-spill and WER parity before posting; mark unrun backends `Not run`.
+Artifacts: `upstream-prs-v2/parakeet/{02-conformer-sm61-kernels.patch,03-tdt-sm61-kernel.patch,04-fused-conformer.patch,05-coop-tdt-batch.patch,06-sm61-dev-bench-tools.patch,PR-*.md,ISSUE-01-custom-op-dispatch.md,bench-plan.md}`. Order: post ISSUE-01 first and wait for maintainers to choose the submodule route, then land the kernel stack, then root 04/05 (which depend on the kernel stack). `third_party/ggml` is a git submodule; never stage a dirty submodule with `git add third_party/ggml`. This repo applies in-tree patches from `third_party/ggml-patches/` via `scripts/apply_ggml_patches.sh` during CMake configure. Choose the route maintainers confirm: (a) in-tree patch queue (commit only new `third_party/ggml-patches/` files in the parent repo, leave submodule pointer untouched), or (b) upstream PR to `ggml-org/ggml` / `llama.cpp` followed by a coordinated submodule bump. Include the full trailer format from `AGENTS.md`, for example `Assisted-by: DeepSeek:deepseek-v4.1-flash [OpenCode]`, no `Signed-off-by` from AI. Human performs review/tests. Gate on ptxas 0-stack/0-spill and WER parity before posting; mark unrun backends `Not run`.
 
 ```sh
 clone_for_pr mudler/parakeet.cpp parakeet
 cd "$WORK/parakeet"
-# First: dispatch coordination issue SM61-040
+# First: dispatch/kernel routing coordination issue SM61-040 (wait for maintainer answer)
 gh issue list --repo mudler/parakeet.cpp --state all --search "custom-op dispatch sm61" --limit 20
 gh issue create --repo mudler/parakeet.cpp \
-  --title "ggml CUDA custom-op dispatch hook for SM61 conformer/TDT kernels" \
+  --title "ggml CUDA custom-op dispatch hook for SM61 conformer/TDT kernels (routing question)" \
   --body-file "$STACK/upstream-prs-v2/parakeet/ISSUE-01-custom-op-dispatch.md"
 
-# Submodule kernel PR 02 (SM61-041) — apply against third_party/ggml checkout; coordinate upstream ggml PR route
-gh pr list --repo mudler/parakeet.cpp --state all --search "conformer sm61" --limit 20
-gh pr list --repo mudler/parakeet.cpp --state all --search "conformer" --limit 20
-git switch -c feat/sm61-conformer-kernels upstream/master
-git -C third_party/ggml apply --check "$STACK/upstream-prs-v2/parakeet/02-conformer-sm61-kernels.patch"
-git -C third_party/ggml apply "$STACK/upstream-prs-v2/parakeet/02-conformer-sm61-kernels.patch"
-# Run bench-plan gates; commit submodule pointer change per repo policy
-git add third_party/ggml && git commit -m "feat(cuda): add SM61 conformer kernels for ggml CUDA" \
-  -m "Assisted-by: DeepSeek"
-git push -u origin feat/sm61-conformer-kernels
-gh pr create --repo mudler/parakeet.cpp --base master --head "$GH_USER:feat/sm61-conformer-kernels" \
-  --title "feat(cuda): add SM61 conformer kernels for ggml CUDA" \
+# Route (a) — maintainers accept in-tree patches under third_party/ggml-patches/:
+# combine the coordinated kernel patches into one parent-repo PR (copy files, do NOT stage submodule).
+gh pr list --repo mudler/parakeet.cpp --state all --search "sm61 conformer tdt kernels" --limit 20
+git switch -c feat/sm61-conformer-tdt-patches upstream/master
+cp "$STACK/upstream-prs-v2/parakeet/01-custom-op-dispatch.patch" \
+  third_party/ggml-patches/0005-sm61-cuda-custom-op-dispatch.patch
+cp "$STACK/upstream-prs-v2/parakeet/02-conformer-sm61-kernels.patch" \
+  third_party/ggml-patches/0006-sm61-cuda-conformer-kernels.patch
+cp "$STACK/upstream-prs-v2/parakeet/03-tdt-sm61-kernel.patch" \
+  third_party/ggml-patches/0007-sm61-cuda-tdt-kernel.patch
+git -C third_party/ggml apply --check "$PWD/third_party/ggml-patches/0006-sm61-cuda-conformer-kernels.patch"
+git -C third_party/ggml apply --check "$PWD/third_party/ggml-patches/0007-sm61-cuda-tdt-kernel.patch"
+bash scripts/apply_ggml_patches.sh
+# Run bench-plan gates; then commit ONLY the parent-repo patch files:
+git add third_party/ggml-patches/
+git status --short   # third_party/ggml must NOT be staged
+git commit -m "cuda: add SM61 conformer and TDT kernels (in-tree ggml patches)" \
+  -m "Assisted-by: DeepSeek:deepseek-v4.1-flash [OpenCode]"
+git push -u origin feat/sm61-conformer-tdt-patches
+gh pr create --repo mudler/parakeet.cpp --base master --head "$GH_USER:feat/sm61-conformer-tdt-patches" \
+  --title "cuda: add SM61 conformer and TDT kernels (in-tree ggml patches)" \
   --body-file "$STACK/upstream-prs-v2/parakeet/PR-02-conformer-sm61-kernels.md"
 
-# PR 03 (SM61-042), repeat duplicate check; apply to third_party/ggml
-gh pr list --repo mudler/parakeet.cpp --state all --search "tdt sm61" --limit 20
-git switch -c feat/sm61-tdt-kernel upstream/master
-git -C third_party/ggml apply --check "$STACK/upstream-prs-v2/parakeet/03-tdt-sm61-kernel.patch"
-git -C third_party/ggml apply "$STACK/upstream-prs-v2/parakeet/03-tdt-sm61-kernel.patch"
-git add third_party/ggml && git commit -m "feat(cuda): add SM61 cooperative TDT greedy kernel" \
-  -m "Assisted-by: DeepSeek"
-git push -u origin feat/sm61-tdt-kernel
-gh pr create --repo mudler/parakeet.cpp --base master --head "$GH_USER:feat/sm61-tdt-kernel" \
-  --title "feat(cuda): add SM61 cooperative TDT greedy kernel" \
-  --body-file "$STACK/upstream-prs-v2/parakeet/PR-03-tdt-sm61-kernel.md"
+# Route (b) — maintainers prefer upstream ggml PRs:
+# submit 01+02+03 to ggml-org/ggml or llama.cpp per maintainer guidance; after merge, bump the
+# third_party/ggml gitlink in a separate coordinated parakeet PR. Do not stage a dirty submodule.
+# gh pr create --repo ggml-org/ggml --head "$GH_USER:<branch>" --title "cuda: SM61 custom-op dispatch and conformer/TDT kernels" \
+#   --body-file "$STACK/upstream-prs-v2/parakeet/PR-02-conformer-sm61-kernels.md"
 
-# PR 04 (SM61-043) root fused conformer; depends on submodule kernels
+# PR 04 (SM61-043) root fused conformer; AFTER the submodule kernel route lands
 gh pr list --repo mudler/parakeet.cpp --state all --search "fused conformer cuda" --limit 20
 git switch -c feat/cuda-fused-conformer upstream/master
 git apply --check "$STACK/upstream-prs-v2/parakeet/04-fused-conformer.patch"
 git apply "$STACK/upstream-prs-v2/parakeet/04-fused-conformer.patch"
 git add -A && git commit -m "feat(cuda): add fused conformer graph and device prep" \
-  -m "Assisted-by: DeepSeek"
+  -m "Assisted-by: DeepSeek:deepseek-v4.1-flash [OpenCode]"
 git push -u origin feat/cuda-fused-conformer
 gh pr create --repo mudler/parakeet.cpp --base master --head "$GH_USER:feat/cuda-fused-conformer" \
   --title "feat(cuda): add fused conformer graph and device prep" \
@@ -226,14 +235,14 @@ git switch -c feat/cuda-coop-tdt-batch upstream/master
 git apply --check "$STACK/upstream-prs-v2/parakeet/05-coop-tdt-batch.patch"
 git apply "$STACK/upstream-prs-v2/parakeet/05-coop-tdt-batch.patch"
 git add -A && git commit -m "feat(cuda): add cooperative TDT batched decode hook" \
-  -m "Assisted-by: DeepSeek"
+  -m "Assisted-by: DeepSeek:deepseek-v4.1-flash [OpenCode]"
 git push -u origin feat/cuda-coop-tdt-batch
 gh pr create --repo mudler/parakeet.cpp --base master --head "$GH_USER:feat/cuda-coop-tdt-batch" \
   --title "feat(cuda): add cooperative TDT batched decode hook" \
   --body-file "$STACK/upstream-prs-v2/parakeet/PR-05-coop-tdt-batch.md"
 ```
 
-Optional P2 developer tools (`SM61-045`) only if stripped tools are wanted upstream: duplicate check `gh pr list --repo mudler/parakeet.cpp --state all --search "sm61 bench tools"`, branch from `upstream/master`, apply `06-sm61-dev-bench-tools.patch`, commit with `Assisted-by: DeepSeek`, PR body `PR-06-sm61-dev-bench-tools.md`. Otherwise keep local.
+Optional P2 developer tools (`SM61-045`) only if stripped tools are wanted upstream: duplicate check `gh pr list --repo mudler/parakeet.cpp --state all --search "sm61 bench tools"`, branch from `upstream/master`, apply `06-sm61-dev-bench-tools.patch`, commit with `Assisted-by: DeepSeek:deepseek-v4.1-flash [OpenCode]`, PR body `PR-06-sm61-dev-bench-tools.md`. Otherwise keep local.
 
 ---
 

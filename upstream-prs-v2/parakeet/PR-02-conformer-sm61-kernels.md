@@ -29,6 +29,7 @@ Adds two new files under `src/ggml-cuda/`:
 
 ## Coordination and dependencies
 
+- Route decision pending maintainer reply in `ISSUE-01-custom-op-dispatch.md`: the patch may be committed as a parent-repo file under `third_party/ggml-patches/` (applied by `scripts/apply_ggml_patches.sh`; never stage a dirty `third_party/ggml`) or submitted upstream to `ggml-org/ggml` followed by a coordinated gitlink bump.
 - Patch `01-custom-op-dispatch.patch` (`SM61-040`) adds the `ggml-cuda.cu` include and dispatch cases that call `pk_cuda_compute_custom` / `pk_cuda_is_custom_op` from this patch. Patch 02 defines those shared symbols.
 - Patch 02 includes `pk-tdt-sm61.cuh` and wires the `pk_tdt_greedy_q8` name to `launch_tdt_greedy_q8`, which is provided by `03-tdt-sm61-kernel.patch` (`SM61-042`). Patches 01, 02, and 03 apply independently under `git apply --check`, but they must land together for compilation.
 - Parent `SM61-043` is responsible for creating the conv/attention custom ops only on an explicit CUDA backend and preserving CPU/Metal/Vulkan/ROCm fallback. The glue ops depend on `SM61-043` plus this patch for `SM61-046`.
@@ -45,7 +46,7 @@ Adds two new files under `src/ggml-cuda/`:
 
 Per `mudler/parakeet.cpp` `AGENTS.md`:
 
-- Commits with AI involvement require an `Assisted-by:` trailer (for example `Assisted-by: DeepSeek:deepseek-v4.1-flash [opencode]`). The pack commit footer rule is `Assisted-by: DeepSeek`.
+- Commits with AI involvement require an `Assisted-by:` trailer (for example `Assisted-by: DeepSeek:deepseek-v4.1-flash [OpenCode]`). The pack commit footer rule is `Assisted-by: DeepSeek:deepseek-v4.1-flash [OpenCode]`.
 - No AI co-author trailers. Only a human submitter may add `Signed-off-by` for the Developer Certificate of Origin.
 - The human submitter must review, test, and understand every changed line.
 - Do not open a submodule PR without maintainer coordination; keep this patch separate from parent root changes and do not include test scripts in the commit.

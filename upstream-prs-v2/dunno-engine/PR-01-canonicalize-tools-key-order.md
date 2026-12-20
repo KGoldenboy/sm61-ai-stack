@@ -31,7 +31,11 @@ unnecessary prompt-cache misses.
 ## Minimal change
 
 Always copy the request body and assign the canonical tool list. Set the
-`changed` flag only when the canonical list is semantically different.
+`changed` flag only when the canonical list is semantically different. The
+sole caller `run_chat_resilient` at `proxy/dunno_proxy.py:9434` does
+`body, _ = canonicalize_request(body)` and uses the returned `body` for all
+downstream handlers regardless of `changed`, so key-order-only fixes
+propagate even when `changed` stays `False` (verified at base HEAD).
 
 ```diff
 @@ -2063,4 +2063,4 @@ def canonicalize_request(body: Dict[str, Any]) -> Tuple[Dict[str, Any], bool]:
@@ -143,6 +147,10 @@ change the decision above.
   keep the licensing terms of both files intact.
 - Commit footer rule: standard. Do not add AI co-author trailers. The human
   submitter is the sole responsible author.
+- Caller propagation check: `run_chat_resilient` (`proxy/dunno_proxy.py:9434`)
+  assigns `body, _ = canonicalize_request(body)` and passes the returned
+  object to direct/minimal/agent handlers, so the canonicalized tools are
+  used even when `changed == False`.
 - Deduplication: live checks found no existing PR or issue for this fix.
   Open PR #11 touches adjacent minimal-mode hunks in the same file, so rebase
   this patch if PR #11 merges first. Hunk conflict watch applies.
