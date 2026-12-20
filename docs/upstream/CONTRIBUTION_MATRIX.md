@@ -83,7 +83,7 @@ Conventions: Target Repo is one of `llama.cpp`, `Strata`, `PolyStrata`, `local`.
 | SM61-075 | local | KEEP_LOCAL | none | P3 | n/a | Local OCR reports; perf claims need clean A/B evidence |
 | SM61-076 | local | KEEP_LOCAL | none | n/a | n/a | Local GPU safety wrappers |
 | SM61-077 | local | KEEP_LOCAL | none | n/a | n/a | Machine-specific swap script |
-| SM61-078 | Strata | ISSUE_FIRST | `strata-check-sm61-ptx-tool` | P2 | No duplicate found; overlaps `check_isa_guard.py`/CI | Hardcoded `/home/arco` CUDA 12.8 path; needs portable discovery + tests |
+| SM61-078 | Strata | ISSUE_FIRST | `strata-check-sm61-ptx-tool` | P2 | No duplicate found; overlaps `check_isa_guard.py`/CI | Hardcoded `$HOME` CUDA 12.8 path; needs portable discovery + tests |
 | SM61-079 | local | KEEP_LOCAL | none | n/a | #33786 already merged; no local patch for generator gap | Update stale local docs; optional cvector-generator issue needs maintainer scope |
 | SM61-080 | Strata | ISSUE_FIRST | `strata-ple-pagecache-audit-tool` | P2 | No duplicate found (#756 unrelated) | Linux mincore-only; optional new tool; tests/portability |
 | SM61-081 | Strata | ISSUE_FIRST | `strata-strp-profile-coverage-tool` | P2 | Partial overlap with upstream STRP tools | Split STRP-only; Poly/Extensa formats stay local; malformed-file tests |

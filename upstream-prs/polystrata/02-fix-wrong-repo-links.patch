@@ -1,0 +1,188 @@
+diff --git a/.github/CONTRIBUTING.md b/.github/CONTRIBUTING.md
+index 6937b81..0710e9d 100644
+--- a/.github/CONTRIBUTING.md
++++ b/.github/CONTRIBUTING.md
+@@ -7,8 +7,8 @@ You should be able to explain every changed line and answer review questions abo
+ 
+ ## Before starting
+ 
+-1. Search [issues](https://github.com/Niko1221/Strata/issues) and
+-   [pull requests](https://github.com/Niko1221/Strata/pulls), including closed discussions. Add new evidence to an
++1. Search [issues](https://github.com/simplexai-labs/PolyStrata/issues) and
++   [pull requests](https://github.com/simplexai-labs/PolyStrata/pulls), including closed discussions. Add new evidence to an
+    existing thread when it covers your problem.
+ 2. Read [AGENTS.md](../AGENTS.md) and the documentation for the component you want to change.
+ 3. Get maintainer agreement on scope before substantial features, refactors, architecture changes, or changes to
+@@ -21,7 +21,7 @@ the situation, bring it to the original discussion and let a maintainer decide w
+ 
+ ## Report a problem people can investigate
+ 
+-Use the matching [issue form](https://github.com/Niko1221/Strata/issues/new/choose). A bug report should include:
++Use the matching [issue form](https://github.com/simplexai-labs/PolyStrata/issues/new/choose). A bug report should include:
+ 
+ - The smallest steps or command that reproduce the problem, and the expected and actual behavior.
+ - PolyStrata version or commit, OS, GPU and VRAM, and relevant model, quantization, and configuration.
+diff --git a/.github/ISSUE_TEMPLATE/benchmark.yml b/.github/ISSUE_TEMPLATE/benchmark.yml
+index 88e587d..5dcb34a 100644
+--- a/.github/ISSUE_TEMPLATE/benchmark.yml
++++ b/.github/ISSUE_TEMPLATE/benchmark.yml
+@@ -7,7 +7,7 @@ body:
+     value: |
+       The title must start with **[Benchmark]**. Keep it, and add the GPU and model after it.
+ 
+-      To share a full report, follow the [community benchmark guide](https://github.com/Niko1221/Strata/blob/main/docs/COMMUNITY_BENCHMARKS.md) and open a results-only pull request. The standard protocol is a [draft](https://github.com/Niko1221/Strata/blob/main/docs/BENCHMARK_PROTOCOL.md); existing tools do not implement it yet. Include poor results and failed requests.
++      To share a full report, follow the [community benchmark guide](https://github.com/simplexai-labs/PolyStrata/blob/main/docs/COMMUNITY_BENCHMARKS.md) and open a results-only pull request. The standard protocol is a [draft](https://github.com/simplexai-labs/PolyStrata/blob/main/docs/BENCHMARK_PROTOCOL.md); existing tools do not implement it yet. Include poor results and failed requests.
+   - type: textarea
+     id: what
+     attributes:
+diff --git a/.github/ISSUE_TEMPLATE/bug_report.yml b/.github/ISSUE_TEMPLATE/bug_report.yml
+index c0d25a4..4f465e3 100644
+--- a/.github/ISSUE_TEMPLATE/bug_report.yml
++++ b/.github/ISSUE_TEMPLATE/bug_report.yml
+@@ -5,9 +5,9 @@ labels: ["bug"]
+ body:
+   - type: markdown
+     value: |
+-      Thanks for the report. Please read [CONTRIBUTING.md](https://github.com/Niko1221/Strata/blob/main/.github/CONTRIBUTING.md) first.
++      Thanks for the report. Please read [CONTRIBUTING.md](https://github.com/simplexai-labs/PolyStrata/blob/main/.github/CONTRIBUTING.md) first.
+ 
+-      Search the [open and closed issues](https://github.com/Niko1221/Strata/issues?q=is%3Aissue) first: this may already be tracked, and new evidence belongs in that thread.
++      Search the [open and closed issues](https://github.com/simplexai-labs/PolyStrata/issues?q=is%3Aissue) first: this may already be tracked, and new evidence belongs in that thread.
+ 
+       Write only what you saw. Do not guess at steps, errors, hardware or severity.
+ 
+@@ -97,4 +97,4 @@ body:
+     value: |
+       A couple of extras that help a lot:
+ 
+-      - Check the [troubleshooting page](https://github.com/Niko1221/Strata/blob/main/docs/TROUBLESHOOTING.md) first, many reports are already solved there.
++      - Check the [troubleshooting page](https://github.com/simplexai-labs/PolyStrata/blob/main/docs/TROUBLESHOOTING.md) first, many reports are already solved there.
+diff --git a/.github/ISSUE_TEMPLATE/config.yml b/.github/ISSUE_TEMPLATE/config.yml
+index be9cdf2..eb7e8c2 100644
+--- a/.github/ISSUE_TEMPLATE/config.yml
++++ b/.github/ISSUE_TEMPLATE/config.yml
+@@ -1,5 +1,5 @@
+ blank_issues_enabled: true
+ contact_links:
+   - name: Troubleshooting and known issues
+-    url: https://github.com/Niko1221/Strata/blob/main/docs/TROUBLESHOOTING.md
++    url: https://github.com/simplexai-labs/PolyStrata/blob/main/docs/TROUBLESHOOTING.md
+     about: Symptom-to-fix table for crashes, out of memory, hangs, and port problems.
+\ No newline at end of file
+diff --git a/.github/ISSUE_TEMPLATE/feature_request.yml b/.github/ISSUE_TEMPLATE/feature_request.yml
+index c8805c5..feaff35 100644
+--- a/.github/ISSUE_TEMPLATE/feature_request.yml
++++ b/.github/ISSUE_TEMPLATE/feature_request.yml
+@@ -5,7 +5,7 @@ labels: ["enhancement"]
+ body:
+   - type: markdown
+     value: |
+-      Explain what you want in plain language. For a large feature, a change to a default or a refactor, please agree the scope here first. Read [CONTRIBUTING.md](https://github.com/Niko1221/Strata/blob/main/.github/CONTRIBUTING.md).
++      Explain what you want in plain language. For a large feature, a change to a default or a refactor, please agree the scope here first. Read [CONTRIBUTING.md](https://github.com/simplexai-labs/PolyStrata/blob/main/.github/CONTRIBUTING.md).
+ 
+       **The title must start with its area:** [Engine], [GUI], [TUI], [Benchmark], [Docs] or [Other]. Choose the same one below.
+   - type: dropdown
+diff --git a/.github/ISSUE_TEMPLATE/question.yml b/.github/ISSUE_TEMPLATE/question.yml
+index 257cc5c..4b4f930 100644
+--- a/.github/ISSUE_TEMPLATE/question.yml
++++ b/.github/ISSUE_TEMPLATE/question.yml
+@@ -5,7 +5,7 @@ labels: ["question"]
+ body:
+   - type: markdown
+     value: |
+-      Not sure how to do something, or want to share numbers from your machine? Ask here. To share a full benchmark, see [CONTRIBUTING.md](https://github.com/Niko1221/Strata/blob/main/.github/CONTRIBUTING.md#share-a-benchmark).
++      Not sure how to do something, or want to share numbers from your machine? Ask here. To share a full benchmark, see [CONTRIBUTING.md](https://github.com/simplexai-labs/PolyStrata/blob/main/.github/CONTRIBUTING.md#share-a-benchmark).
+ 
+       **The title must start with its area:** [Engine], [GUI], [TUI], [Benchmark], [Docs] or [Other]. Choose the same one below.
+   - type: dropdown
+diff --git a/.github/scripts/item-check.js b/.github/scripts/item-check.js
+index 0d1dca8..dd9c98a 100644
+--- a/.github/scripts/item-check.js
++++ b/.github/scripts/item-check.js
+@@ -175,7 +175,7 @@ function checklist(missing) {
+   return missing.map((m) => '- [ ] ' + m).join('\n');
+ }
+ 
+-const CONTRIB = 'https://github.com/Niko1221/Strata/blob/main/.github/CONTRIBUTING.md';
++const CONTRIB = 'https://github.com/simplexai-labs/PolyStrata/blob/main/.github/CONTRIBUTING.md';
+ 
+ function intakeComment(isPull, missing) {
+   return [
+diff --git a/docs/BENCHMARK_PROTOCOL.md b/docs/BENCHMARK_PROTOCOL.md
+index 0d4c4e5..31d8c24 100644
+--- a/docs/BENCHMARK_PROTOCOL.md
++++ b/docs/BENCHMARK_PROTOCOL.md
+@@ -452,7 +452,7 @@ the draft protocol ID. Existing reports remain welcome under the [community guid
+ 3. The report states the protocol/status, hardware, model/quant, commit/configuration, actual duration, counts,
+    per-case performance, passed/12 sanity score, failures, and limitations. Link raw evidence. Use `not measured`
+    in prose and null with a reason in JSON. Do not paste hypothetical performance numbers into examples.
+-4. Open a results-only PR against `Niko1221/Strata:main`. Suggested title:
++4. Open a results-only PR against `simplexai-labs/PolyStrata:main`. Suggested title:
+    `benchmark: <GPU> / <model> / <quant> / <protocol-id>`. The body links the report, names required versus optional
+    stages, and states any failed, skipped, missing, or nonconforming measurements. Keep engine changes separate.
+ 5. Maintainers check the exact revision, profile and corpus, artifact hashes, counts, formulas, scores, logs,
+diff --git a/docs/COMMUNITY_BENCHMARKS.md b/docs/COMMUNITY_BENCHMARKS.md
+index d8163db..3bd6f19 100644
+--- a/docs/COMMUNITY_BENCHMARKS.md
++++ b/docs/COMMUNITY_BENCHMARKS.md
+@@ -359,7 +359,7 @@ Include enough information for someone else to repeat your run:
+ - **Hardware:** GPU model, VRAM, selected GPUs for a multi-GPU run, CPU, installed
+   RAM, and storage type. Include PCIe link speed and width, GPU power limits, and
+   other workloads when known or relevant.
+-- **Software:** OS, Strata commit and engine version, driver and CUDA version
++- **Software:** OS, PolyStrata commit and engine version, driver and CUDA version
+   (or ROCm for HIP), and release binary or source build. Include changed build options.
+ - **Model:** exact repository and revision when available, quantization, GGUF
+   filenames, and vision encoder if enabled. Identify custom packs, expert
+@@ -438,14 +438,14 @@ successes. A needle test measures recall on those inputs, not overall model qual
+ 
+ ## Submit a report
+ 
+-1. Fork Strata and create a branch for your report.
++1. Fork PolyStrata and create a branch for your report.
+ 2. Add a folder such as `docs/bench-results/YYYY-MM-DD-community-rtx-5090/`. Use the
+    measurement date and a short hardware label; add a suffix if the name exists.
+ 3. Put a `README.md` based on the template below in that folder, together with
+    per-run JSON or CSV and small scripts or prompts needed to repeat it. Use your
+    own data format and document its fields and units. Keep large model files and
+    generated packs out of the PR.
+-4. Open a pull request against `Niko1221/Strata:main`. Summarize the hardware,
++4. Open a pull request against `simplexai-labs/PolyStrata:main`. Summarize the hardware,
+    model, configurations tested, and limitations. Keep a results-only submission
+    separate from engine changes so reviewers can assess the measurements directly.
+ 
+@@ -469,7 +469,7 @@ Measured on DATE by HANDLE. State what was tested and the main limitation.
+ 
+ - GPU and VRAM; CPU; installed RAM; storage; PCIe link if known:
+ - OS; driver; CUDA or ROCm:
+-- Strata commit; engine version; release binary or source build:
++- PolyStrata commit; engine version; release binary or source build:
+ - Background workloads and any power limits:
+ 
+ ## Model and configuration
+diff --git a/docs/MCP_SERVER.md b/docs/MCP_SERVER.md
+index 77fe262..ca1d287 100644
+--- a/docs/MCP_SERVER.md
++++ b/docs/MCP_SERVER.md
+@@ -25,7 +25,7 @@ direction: *your assistant* manages PolyStrata.
+ This is an optional **source-checkout tool**. It is not required to install the released app or Terminal.
+ For normal agent-assisted installation, use [AI_SETUP.md](AI_SETUP.md).
+ 
+-You need a copy of PolyStrata: the zip from GitHub, or `git clone https://github.com/Niko1221/Strata`. Below,
++You need a copy of PolyStrata: the zip from GitHub, or `git clone https://github.com/simplexai-labs/PolyStrata`. Below,
+ `C:\Users\you\PolyStrata` (Windows) and `/home/you/PolyStrata` (Linux) stand for that folder. Use `python3` on Linux. On
+ Windows, use `py` if `python` is not on your PATH.
+ 
+diff --git a/docs/STRIX_HALO.md b/docs/STRIX_HALO.md
+index 941ded2..8a28157 100644
+--- a/docs/STRIX_HALO.md
++++ b/docs/STRIX_HALO.md
+@@ -70,7 +70,7 @@ the default is about half of the RAM) and `amd_iommu=off`. Both are host setting
+ The engine build needs no llama.cpp checkout.
+ 
+ ```sh
+-git clone https://github.com/Niko1221/Strata.git && cd PolyStrata
++git clone https://github.com/simplexai-labs/PolyStrata.git && cd PolyStrata
+ cmake -S engine -B build-halo -G Ninja -DCMAKE_BUILD_TYPE=Release \
+   -DSTRATA_ENABLE_HIP=ON -DSTRATA_ENABLE_CUDA=OFF \
+   -DCMAKE_HIP_ARCHITECTURES=gfx1151 \

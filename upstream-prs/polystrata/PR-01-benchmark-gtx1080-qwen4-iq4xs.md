@@ -42,7 +42,7 @@ community result.
   `.github/scripts/item-check.js`, `docs/COMMUNITY_BENCHMARKS.md:448`,
   `docs/BENCHMARK_PROTOCOL.md:455`). This report must go to
   `simplexai-labs/PolyStrata`; do not open it on `Niko1221/Strata`, and do not
-  duplicate the separate docs-link fix here.
+  duplicate the separate docs-link fix here (packaged as `DOCS-01-fix-wrong-repo-links.md`).
 
 ## Approach
 

@@ -109,12 +109,18 @@ class Validator:
             else:
                 seen_ids.add(pack_id)
             src_ids = item.get("source_inventory_ids")
-            if not isinstance(src_ids, list) or not src_ids:
-                self.err(f"{where}: source_inventory_ids must be a non-empty list")
-            else:
+            if not isinstance(src_ids, list):
+                self.err(f"{where}: source_inventory_ids must be a list")
+            elif src_ids:
                 for sid in src_ids:
                     if sid not in inventory_ids:
                         self.err(f"{where}: source_inventory_ids references unknown {sid!r}")
+            else:
+                # Audit-derived follow-ups have no SM61 inventory ID; require an explicit origin.
+                if item.get("audit_followup") is not True:
+                    self.err(f"{where}: empty source_inventory_ids requires audit_followup: true")
+                if not isinstance(item.get("audit_source"), str) or not item.get("audit_source", "").strip():
+                    self.err(f"{where}: audit_followup item requires a non-empty audit_source string")
             disp = item.get("disposition")
             if disp not in DISPOSITIONS:
                 self.err(f"{where}: invalid disposition {disp!r}")
@@ -194,12 +200,19 @@ class Validator:
             return
         text = path.read_text(encoding="utf-8", errors="replace")
         if dirname == "llama-cpp":
-            if "Assisted-by:" not in text:
-                self.err(f"{where}: llama.cpp draft lacks Assisted-by: trailer: {self.rel(path)}")
+            is_pr = draft_file.startswith("PR-")
+            if is_pr and "Assisted-by:" not in text:
+                self.err(f"{where}: llama.cpp PR draft lacks Assisted-by: trailer: {self.rel(path)}")
             if not re.search(r"AI usage disclosure", text, re.IGNORECASE):
                 self.err(f"{where}: llama.cpp draft lacks AI usage disclosure line: {self.rel(path)}")
-            if not FOOTER_RE.search(text):
-                self.err(f"{where}: llama.cpp draft lacks _Written with <name>_ footer: {self.rel(path)}")
+            last_line = text.rstrip().splitlines()[-1].strip() if text.strip() else ""
+            if not FOOTER_RE.fullmatch(last_line):
+                self.err(f"{where}: llama.cpp draft must end with a _Written with <name>_ footer: {self.rel(path)}")
+            if not is_pr:
+                for lineno, line in enumerate(text.splitlines(), 1):
+                    stripped = line.strip()
+                    if stripped.startswith("#") or "**" in line or re.match(r"^\s*(?:[-*+]|\d+\.)\s+", line):
+                        self.err(f"{where}: llama.cpp issue draft must not use headings, bold, or lists ({self.rel(path)}:{lineno})")
         if dirname in {"strata", "polystrata"}:
             first_title = self.first_title_line(text)
             if not first_title:

@@ -8,10 +8,10 @@ Generated 2026-12-20 from `docs/upstream/CONTRIBUTION_MATRIX.md`, the three audi
 |---|---:|---:|---:|---:|---:|---:|---|
 | `llama.cpp` | 11 | 1 | 5 | 0 | 2 | 3 | 1 patch, 1 PR draft, 5 issue drafts, `bench-plan.md` |
 | `Strata` | 5 | 0 | 4 | 0 | 1 | 0 | 4 issue drafts, `bench-plan.md` |
-| `PolyStrata` | 3 | 0 | 0 | 2 | 1 | 0 | 1 provisional benchmark PR draft, `bench-plan.md` |
-| **Total** | **19** | **1** | **9** | **2** | **4** | **3** | 18 files under `upstream-prs/` |
+| `PolyStrata` | 4 | 1 | 0 | 2 | 1 | 0 | 1 `[Docs]` patch + PR draft, 1 provisional benchmark PR draft, `bench-plan.md` |
+| **Total** | **20** | **2** | **9** | **2** | **4** | **3** | 20 files under `upstream-prs/` |
 
-Matrix-wide dispositions across the 91 inventory items: 1 `PR_DIRECT`, 9 `ISSUE_FIRST`, 2 `BENCH_REPORT`, 4 `ALREADY_UPSTREAM`, 54 `KEEP_LOCAL` (3 recorded in the llama manifest + 51 local-only outside manifests), 21 `WRONG_REPO_ROUTE` to other upstream owners outside these three packs.
+Matrix-wide dispositions across the 91 inventory items: 1 `PR_DIRECT`, 9 `ISSUE_FIRST`, 2 `BENCH_REPORT`, 4 `ALREADY_UPSTREAM`, 54 `KEEP_LOCAL` (3 recorded in the llama manifest + 51 local-only outside manifests), 21 `WRONG_REPO_ROUTE` to other upstream owners outside these three packs. The PolyStrata `[Docs]` link fix (`POLYSTRATA-04`) is an audit follow-up with no SM61 inventory ID.
 
 ## Submission order (spaced out — no PR burst)
 
@@ -23,7 +23,29 @@ No P0 item is ready for submission in the three target-repo packs. The matrix's 
 
 ### P1 — opt-in fix / docs candidate
 
-#### 1. llama.cpp PR_DIRECT — Spark2.5 final-layer input (`SM61-003`, `LLAMA-03`)
+#### 1. PolyStrata `[Docs]` contributor link fix (audit follow-up, `POLYSTRATA-04`)
+
+Draft: `upstream-prs/polystrata/DOCS-01-fix-wrong-repo-links.md`; patch: `upstream-prs/polystrata/02-fix-wrong-repo-links.patch`. This is the smallest change in the packs. It touches docs, issue forms and bot text only, with 0-byte diff on Strata core files. Re-run the duplicate search before posting.
+
+```bash
+STACK="$(git rev-parse --show-toplevel)"
+cd /path/to/human/PolyStrata
+git fetch origin
+git switch -c docs/fix-wrong-repo-links origin/main
+git apply --check "$STACK/upstream-prs/polystrata/02-fix-wrong-repo-links.patch"
+git apply "$STACK/upstream-prs/polystrata/02-fix-wrong-repo-links.patch"
+python3 tools/check_links.py
+python3 -W ignore -m unittest tools/test_check_links.py -q
+node --test .github/scripts/item-check.test.js
+git add .github docs
+git commit -m "[Docs] fix contributor and benchmark links to PolyStrata"
+git push -u origin docs/fix-wrong-repo-links
+gh pr create --repo simplexai-labs/PolyStrata \
+  --title "[Docs] fix contributor and benchmark links to PolyStrata" \
+  --body-file "$STACK/upstream-prs/polystrata/DOCS-01-fix-wrong-repo-links.md"
+```
+
+#### 2. llama.cpp PR_DIRECT — Spark2.5 final-layer input (`SM61-003`, `LLAMA-03`)
 
 Draft: `upstream-prs/llama-cpp/PR-01-spark25-final-layer-input.md`; patch: `upstream-prs/llama-cpp/01-spark25-final-layer-input.patch`. Only submit after the human runs the hardware test from the PR draft/bench-plan (a Spark2.5 target whose draft `target_layer_ids` includes `n_layer`; current GGUFs do not exercise it) and confirms the duplicate search is still clear. New llama.cpp contributors may have only one open PR at a time.
 
@@ -63,29 +85,29 @@ All nine items below are `ISSUE_FIRST`. Do not open a PR until maintainers agree
 ```bash
 STACK="$(git rev-parse --show-toplevel)"
 
-# 2. D=72 sm_61 int8 FA kernel (SM61-004) - coordinate on open #34204/#34201/#34930
+# 3. D=72 sm_61 int8 FA kernel (SM61-004) - coordinate on open #34204/#34201/#34930
 gh issue view 34204 --repo ggml-org/llama.cpp --comments
 gh issue create --repo ggml-org/llama.cpp \
   --title "cuda : sm_61 D=72 int8 flash-attention kernel for PaddleOCR-VL ViT" \
   --body-file "$STACK/upstream-prs/llama-cpp/ISSUE-01-sm61-d72-int8-fattn.md"
 
-# 3. Winograd Conv3D opt-in (SM61-058) - only after above has been reviewed / spaced out
+# 4. Winograd Conv3D opt-in (SM61-058) - only after above has been reviewed / spaced out
 gh search prs --repo ggml-org/llama.cpp --state open -- "winograd conv3d"
 gh issue create --repo ggml-org/llama.cpp \
   --title "cuda : opt-in Winograd Conv3D path for Pascal sm_61" \
   --body-file "$STACK/upstream-prs/llama-cpp/ISSUE-02-winograd-conv3d-sm61.md"
 
-# 4. Winograd Conv2D opt-in (SM61-059)
+# 5. Winograd Conv2D opt-in (SM61-059)
 gh issue create --repo ggml-org/llama.cpp \
   --title "cuda : opt-in Winograd Conv2D and pointwise SGEMM path for pre-Turing CUDA" \
   --body-file "$STACK/upstream-prs/llama-cpp/ISSUE-03-winograd-conv2d-sm61.md"
 
-# 5. Pascal FA2 int8 maskless/non-causal (SM61-060) - overlaps #34201/#34930/#34204
+# 6. Pascal FA2 int8 maskless/non-causal (SM61-060) - overlaps #34201/#34930/#34204
 gh issue create --repo ggml-org/llama.cpp \
   --title "cuda : Pascal sm_61 int8 flash-attention (FA2) kernel, non-causal maskless scope" \
   --body-file "$STACK/upstream-prs/llama-cpp/ISSUE-04-fa2-pascal-int8.md"
 
-# 6. Vision FFN non-block-aligned conversion padding (SM61-072)
+# 7. Vision FFN non-block-aligned conversion padding (SM61-072)
 gh search issues --repo ggml-org/llama.cpp "PaddleOCR mmproj feed_forward_length"
 gh issue create --repo ggml-org/llama.cpp \
   --title "conversion : pad non-block-aligned vision FFN width for PaddleOCR-VL mmproj" \
@@ -99,22 +121,22 @@ These four are optional tooling proposals, not blockers. Strata rules warn again
 ```bash
 STACK="$(git rev-parse --show-toplevel)"
 
-# 7. Expert type repack tool (SM61-039) - Q3_K was measured negative; low priority
+# 8. Expert type repack tool (SM61-039) - Q3_K was measured negative; low priority
 gh issue create --repo Niko1221/Strata \
   --title "[Other] Add opt-in Qwen4 routed-expert type repack tool" \
   --body-file "$STACK/upstream-prs/strata/ISSUE-01-repack-experts-type-tool.md"
 
-# 8. sm_61 PTX guard scanner (SM61-078)
+# 9. sm_61 PTX guard scanner (SM61-078)
 gh issue create --repo Niko1221/Strata \
   --title "[Other] Add opt-in sm_61 CUDA PTX guard scanner" \
   --body-file "$STACK/upstream-prs/strata/ISSUE-02-check-sm61-ptx-tool.md"
 
-# 9. PLE page-cache residency audit (SM61-080)
+# 10. PLE page-cache residency audit (SM61-080)
 gh issue create --repo Niko1221/Strata \
   --title "[Other] Add opt-in PLE page-cache residency audit tool" \
   --body-file "$STACK/upstream-prs/strata/ISSUE-03-ple-pagecache-audit-tool.md"
 
-# 10. STRP v1 profile coverage tool (SM61-081)
+# 11. STRP v1 profile coverage tool (SM61-081)
 gh issue create --repo Niko1221/Strata \
   --title "[Other] Add opt-in STRP v1 expert profile coverage tool" \
   --body-file "$STACK/upstream-prs/strata/ISSUE-04-strp-profile-coverage-tool.md"
@@ -147,7 +169,7 @@ gh pr create --repo simplexai-labs/PolyStrata \
   --body-file "$STACK/upstream-prs/polystrata/PR-01-benchmark-gtx1080-qwen4-iq4xs.md"
 ```
 
-Also flag (do not bundle into the report): live PolyStrata `.github/CONTRIBUTING.md`, issue templates, `.github/scripts/item-check.js`, `docs/COMMUNITY_BENCHMARKS.md:448`, and `docs/BENCHMARK_PROTOCOL.md:455` still point contributors to `Niko1221/Strata`. A separate focused `[Docs]` PR should fix those links while keeping intentional upstream core-routing text.
+Also flag (do not bundle into the report): live PolyStrata `.github/CONTRIBUTING.md`, issue templates, `.github/scripts/item-check.js`, `docs/COMMUNITY_BENCHMARKS.md:448`, and `docs/BENCHMARK_PROTOCOL.md:455` still point contributors to `Niko1221/Strata`. The separate focused `[Docs]` fix is packaged as `POLYSTRATA-04` (section 1 above); post it before or instead of the report, while keeping intentional upstream core-routing text.
 
 #### Strata benchmark evidence
 
@@ -157,10 +179,10 @@ No Strata `BENCH_REPORT` is submitted because the local notebook claims lack raw
 
 These four inventory items are already upstream and should not be resubmitted:
 
-- **SM61-001** — Aion Instruct model support, merged as llama.cpp PR #34205 (`77aef257b3`). Delete the Aion hunks (`src/models/aion.cpp`, arch/model/vocab hunks) from `patches/llama-qwen4/0001-spark-dspark-aion.patch`; verify local Aion GGUF loads on current llama.cpp HEAD.
-- **SM61-002** — Spark2.5 DFlash main support, merged via llama.cpp #34316/#34254/#34431/#29286 (`fc_norm`, optional Q/K norms, `wqkv_gate`, erf GELU, per-layer input). Delete those hunks from `0001`; the residual old-GGUF `n_swa += 1`/`markov_w1` change is NOT upstream and must not be submitted as-is (tracked by open #31985). Local production `spark` profile already runs stock llama.cpp.
-- **SM61-006** — Strata Qwen4 sm_61 work, superseded by Strata v0.2.29+/current 0.2.35 / engine 0.1.85. Delete `patches/historical/strata-qwen4/` (including `qwen4-sm61.patch` and `BASE_COMMIT.txt`). Also already upstream in Strata at HEAD: `STRATA_DEQUANT_WIDE`, `STRATA_SM61_TABLE`, `STRATA_DENSE_F32`, `STRATA_IQ_STAGE_TABLES`, `STRATA_PDL_RESTRICT`/`kPdlPrefetch`, `STRATA_EXPERIMENTAL_SM60`, `STRATA_I8_PASCAL_GRID` — do not PR them again.
-- **SM61-007** — PolyStrata `--ple-gguf` shard loader, native upstream (#496). Delete `patches/historical/polystrata/` (including `0001-ple-gguf-shard.patch` and `BASE_COMMIT.txt`). Current PolyStrata HEAD also already contains the sm_61 `__grid_constant__` build fix (#740) and shared `STRATA_*` sm_61 switches; do not duplicate.
+- **SM61-001** — Aion Instruct model support, merged as llama.cpp PR #34205 (`77aef257b3`). Aion hunks were dropped from `patches/llama-qwen4/0001-spark-dspark-aion.patch`; verify local Aion GGUF loads on current llama.cpp HEAD.
+- **SM61-002** — Spark2.5 DFlash main support, merged via llama.cpp #34316/#34254/#34431/#29286 (`fc_norm`, optional Q/K norms, `wqkv_gate`, erf GELU, per-layer input). Those hunks were dropped from `patches/llama-qwen4/0001-spark-dspark-aion.patch`; only the residual old-GGUF `n_swa += 1`/`markov_w1` compatibility change remains local and must not be submitted as-is (tracked by open #31985). Local production `spark` profile already runs stock llama.cpp.
+- **SM61-006** — Strata Qwen4 sm_61 work, superseded by Strata v0.2.29+/current 0.2.35 / engine 0.1.85. Removed from the local tree: `patches/historical/strata-qwen4/` (including `qwen4-sm61.patch` and `BASE_COMMIT.txt`). Also already upstream in Strata at HEAD: `STRATA_DEQUANT_WIDE`, `STRATA_SM61_TABLE`, `STRATA_DENSE_F32`, `STRATA_IQ_STAGE_TABLES`, `STRATA_PDL_RESTRICT`/`kPdlPrefetch`, `STRATA_EXPERIMENTAL_SM60`, `STRATA_I8_PASCAL_GRID` — do not PR them again.
+- **SM61-007** — PolyStrata `--ple-gguf` shard loader, native upstream (#496). Removed from the local tree: `patches/historical/polystrata/` (including `0001-ple-gguf-shard.patch` and `BASE_COMMIT.txt`). Current PolyStrata HEAD also already contains the sm_61 `__grid_constant__` build fix (#740) and shared `STRATA_*` sm_61 switches; do not duplicate.
 
 Other already-upstream cleanup spotted by audits (not separate inventory dispositions): llama.cpp `conv2d.cu` `use_simt` eligibility and `common.cuh` `ggml_cuda_i8_blas_available` hunk in `patches/sd.cpp/ttv-ggml-cumulative.patch` are obsolete (first already upstream, second absent at HEAD); control-vector #33786 is merged (local docs claiming it missing are stale); `ggml.cpp` `--moe-cache-mib/--moe-cache-cpu-share/--moe-cache-fit`, `--ple`/`--shard`, `--spec-type draft-mtp/dspark/dflash` already exist.
 

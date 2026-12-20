@@ -29,6 +29,21 @@
       "commit_footer_rule": "standard"
     },
     {
+      "pack_id": "POLYSTRATA-04",
+      "source_inventory_ids": [],
+      "audit_followup": true,
+      "audit_source": "docs/upstream/audits/polystrata-audit.md",
+      "disposition": "PR_DIRECT",
+      "title": "[Docs] Fix contributor and benchmark links to PolyStrata",
+      "related_upstream_issues": [],
+      "patch_file": "02-fix-wrong-repo-links.patch",
+      "draft_file": "DOCS-01-fix-wrong-repo-links.md",
+      "changes_defaults": false,
+      "opt_in_flag": null,
+      "requires_human_confirmation": true,
+      "commit_footer_rule": "standard"
+    },
+    {
       "pack_id": "POLYSTRATA-03",
       "source_inventory_ids": ["SM61-007"],
       "disposition": "ALREADY_UPSTREAM",
