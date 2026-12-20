@@ -45,3 +45,7 @@ git -C ~/apps/TTI/sd.cpp-sm61/ggml apply patches/sd.cpp/ttv-ggml-cumulative.patc
 
 If a patch no longer applies, the upstream tree moved; rebase it manually and
 keep the intent. Do not blind-apply old patches.
+
+Before running `scripts/build-all.sh`, check that `~/apps/llama-qwen4` has no
+uncommitted changes: `patches/llama-qwen4/BASE_COMMIT.txt` now points at
+upstream HEAD `80d05b1e`, while the local checkout may still hold `0002`.

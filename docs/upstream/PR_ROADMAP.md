@@ -29,6 +29,10 @@ Draft: `upstream-prs/polystrata/DOCS-01-fix-wrong-repo-links.md`; patch: `upstre
 
 ```bash
 STACK="$(git rev-parse --show-toplevel)"
+
+# Re-check duplicate work before posting
+gh pr list --repo simplexai-labs/PolyStrata --state open --search "CONTRIBUTING"
+
 cd /path/to/human/PolyStrata
 git fetch origin
 git switch -c docs/fix-wrong-repo-links origin/main

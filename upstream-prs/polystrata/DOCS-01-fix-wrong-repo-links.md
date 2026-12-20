@@ -40,5 +40,3 @@ CUDA, HIP, SYCL and Metal builds. This is a docs and bot-text change and touches
 ## Limits
 
 Release/feed URLs and upstream core routing that intentionally use `Niko1221/Strata` are left as-is. A maintainer should confirm no other hosted-doc link was meant to move in this pass.
-
-Proposed commit title: `[Docs] fix contributor and benchmark links to PolyStrata`
