@@ -8,13 +8,13 @@ paths or logs.
 ## 1. Build and smoke configuration
 
 Use a clean checkout of `dialectmaterial/extensa` at base
-`5aef5e8805ac0b4ed5921d6af3af43902453ba33` (the local mirror is
+`f8d6844d99297742d773f54e5a578e42bb3a1a4f` (the local mirror is
 `$STACK/.upstream-cache/extensa`). Apply candidate patches in a separate scratch
 checkout so the mirror stays clean.
 
 ```bash
 cd $STACK
-git -C .upstream-cache/extensa rev-parse HEAD   # expect 5aef5e88...
+git -C .upstream-cache/extensa rev-parse HEAD   # expect f8d6844d...
 git -C .upstream-cache/extensa status --short   # expect empty
 
 # Choose a scratch worktree / copy under $STACK for each variant:

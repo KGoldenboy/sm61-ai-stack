@@ -1,7 +1,7 @@
 # PR-01: Deferred tail-slot restore hardening (`SM61-026`, P0)
 
 - Target repo: `dialectmaterial/extensa` (Apache-2.0)
-- Base: `main` at `5aef5e8805ac0b4ed5921d6af3af43902453ba33`
+- Base: `main` at `f8d6844d99297742d773f54e5a578e42bb3a1a4f`
 - Routing: `patch_target: "root"`, `PR_DIRECT`, `P0`
 - Patch: `01-deferred-tail-slot-restore-hardening.patch` (relative to `$STACK/upstream-prs-v2/extensa/`)
 - Scope: residual P0 bug fixes only. P1-P4 performance levers are excluded.
@@ -54,8 +54,14 @@ modularized `engine_prefill.cpp` / `engine_init.cpp` tree:
 
 ### Local checks performed
 
-- `git -C $STACK/.upstream-cache/extensa apply --check $STACK/upstream-prs-v2/extensa/01-deferred-tail-slot-restore-hardening.patch` — PASS (recorded in authoring workspace).
-- No source edits remain in `.upstream-cache/extensa` (`git status --short` empty after patch generation).
+- Fresh `origin/main` at `f8d6844d99297742d773f54e5a578e42bb3a1a4f`: `git apply --check` — PASS after rebase.
+- Rebased onto current upstream split/pruned sources (`engine_prefill.cpp`, `engine_init.cpp`, `engine.hpp`, tests).
+
+### Build validation performed
+
+- Host build environment: CUDA 12.8 (`nvcc`), GCC 14.4 (conda toolchain), system `liburing`/`pcre2` headers and libraries, GTX 1080 `sm_61`.
+- Built with `configure.py --models=qwen4_moe --cuda-arch=61` on a clean `f8d6844` checkout with both P0 patches applied; `./build/extensa-test` passes `test_p0_pick_restore_candidates_no_zombie()` and `test_p0_bf16_ref_batched_guards()`.
+- Full suite stops on the pre-existing baseline failure `ops::q6_is_bitplane(q6)` (`tests/test_qwen4_kernels.cpp`, base line 2367 / patched line 2414), reproduced on an unpatched `f8d6844` build. GPU/model runtime tests and performance measurements remain not run.
 
 ### Hardware, build, and model validation
 
@@ -100,7 +106,7 @@ ninja
 
 - [ ] Confirm upstream dedup is still clean: no open/merged duplicate issue or PR for
   deferred tail-slot restore, zombie slots, or pageable bounce.
-- [ ] Apply the patch on a clean checkout at `5aef5e8805ac0b4ed5921d6af3af43902453ba33`
+- [ ] Apply the patch on a clean checkout at `f8d6844d99297742d773f54e5a578e42bb3a1a4f`
   and confirm `git apply --check` succeeds.
 - [ ] Review the 6 changed files; confirm no docs, benchmark assets, or P1-P4
   performance hunks are included.

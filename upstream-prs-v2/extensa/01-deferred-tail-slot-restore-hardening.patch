@@ -1,5 +1,5 @@
 diff --git a/include/extensa/models/qwen4_moe/engine.hpp b/include/extensa/models/qwen4_moe/engine.hpp
-index c8fa99a..80a1d7b 100644
+index 4242849..d15c193 100644
 --- a/include/extensa/models/qwen4_moe/engine.hpp
 +++ b/include/extensa/models/qwen4_moe/engine.hpp
 @@ -119,6 +119,18 @@ struct PleCacheLayout {
@@ -18,10 +18,10 @@ index c8fa99a..80a1d7b 100644
 +                             std::vector<uint32_t>& out,
 +                             const std::vector<uint8_t>* skip = nullptr);
 +
- // Confidence-gated dynamic verify window V in [min(min_V, max_V) .. max_V]:
- // Trims doomed tail draft tokens once cumulative draft confidence drops below `conf_thresh`
- // (conf_thresh <= 0 disables trimming and returns max_V).
-@@ -965,6 +977,9 @@ private:
+ // Miss-spike-aware round-boundary expert promotion burst budget:
+ // Steady-state `base_burst` (default 18) fits inside the lm_head + DFlash2 draft overlap window;
+ // bursts 3x-4x up to `max_burst` (default 72) ONLY during transient cold-start or sudden miss spikes.
+@@ -871,6 +883,9 @@ private:
      // >4K chunked prefill low-water mark: while restore is deferred between 4K chunks, slots
      // [deferred_active_slots_ .. active_expert_slots_-1] hold scratch; 0xFFFFFFFF = clean.
      uint32_t deferred_active_slots_{0xFFFFFFFFu};
@@ -32,10 +32,10 @@ index c8fa99a..80a1d7b 100644
      uint8_t** h_kv_page_ptrs_{nullptr};
      uint8_t** d_idx_page_ptrs_{nullptr};
 diff --git a/src/models/qwen4_moe/engine_init.cpp b/src/models/qwen4_moe/engine_init.cpp
-index 0de2d87..338b00f 100644
+index ac10856..b401b7a 100644
 --- a/src/models/qwen4_moe/engine_init.cpp
 +++ b/src/models/qwen4_moe/engine_init.cpp
-@@ -166,6 +166,7 @@ void Qwen4Engine::release() {
+@@ -139,6 +139,7 @@ void Qwen4Engine::release() {
      cpu_pool_.shutdown();
      blas_.release();
      deferred_active_slots_ = 0xFFFFFFFFu;
@@ -43,7 +43,7 @@ index 0de2d87..338b00f 100644
      if (ev_a_) { cuda_event_destroy(ev_a_); ev_a_ = nullptr; }
      if (ev_b_) { cuda_event_destroy(ev_b_); ev_b_ = nullptr; }
      if (ev_gpu_done_) { cuda_event_destroy(ev_gpu_done_); ev_gpu_done_ = nullptr; }
-@@ -1537,6 +1538,7 @@ bool Qwen4Engine::ensure_kv_pages(uint32_t needed_tokens, std::string& err, bool
+@@ -1396,6 +1397,7 @@ bool Qwen4Engine::ensure_kv_pages(uint32_t needed_tokens, std::string& err, bool
              if (free_slot_cursor_ > active_expert_slots_) free_slot_cursor_ = active_expert_slots_;
              if (deferred_active_slots_ != 0xFFFFFFFFu && deferred_active_slots_ >= active_expert_slots_) {
                  deferred_active_slots_ = 0xFFFFFFFFu;
@@ -51,7 +51,7 @@ index 0de2d87..338b00f 100644
              }
              d_idx_scores_ =
                  reinterpret_cast<float*>(cache_base + static_cast<uint64_t>(new_active) * slot_bytes);
-@@ -1575,6 +1577,7 @@ bool Qwen4Engine::ensure_kv_pages(uint32_t needed_tokens, std::string& err, bool
+@@ -1434,6 +1436,7 @@ bool Qwen4Engine::ensure_kv_pages(uint32_t needed_tokens, std::string& err, bool
          if (free_slot_cursor_ > active_expert_slots_) free_slot_cursor_ = active_expert_slots_;
          if (deferred_active_slots_ != 0xFFFFFFFFu && deferred_active_slots_ >= active_expert_slots_) {
              deferred_active_slots_ = 0xFFFFFFFFu;
@@ -59,7 +59,7 @@ index 0de2d87..338b00f 100644
          }
          uint8_t* chunk_base = cache_base + static_cast<uint64_t>(new_active) * w_->expert_layout.slot_bytes;
          for (uint32_t k = idx_pages_per_chunk - 1u; k >= 1u; --k) {
-@@ -1628,6 +1631,7 @@ bool Qwen4Engine::ensure_kv_pages(uint32_t needed_tokens, std::string& err, bool
+@@ -1487,6 +1490,7 @@ bool Qwen4Engine::ensure_kv_pages(uint32_t needed_tokens, std::string& err, bool
              if (free_slot_cursor_ > active_expert_slots_) free_slot_cursor_ = active_expert_slots_;
              if (deferred_active_slots_ != 0xFFFFFFFFu && deferred_active_slots_ >= active_expert_slots_) {
                  deferred_active_slots_ = 0xFFFFFFFFu;
@@ -67,8 +67,8 @@ index 0de2d87..338b00f 100644
              }
  
              uint8_t* dev_p = cache_base + static_cast<uint64_t>(new_active) * w_->expert_layout.slot_bytes;
-@@ -2073,6 +2077,7 @@ void Qwen4Engine::ngram_rebuild() {
- bool Qwen4Engine::reset(std::string& err) {
+@@ -1952,6 +1956,7 @@ bool Qwen4Engine::reset(std::string& err) {
+     last_req_aborted_ = false;
      if (!sync_commit_stream(err)) return false;
      if (!flush_deferred_borrowed_slots(err)) return false;
 +    deferred_prompt_hits_.clear();
@@ -76,10 +76,10 @@ index 0de2d87..338b00f 100644
      pos_ = 0;
      rope_delta_ = 0;
 diff --git a/src/models/qwen4_moe/engine_prefill.cpp b/src/models/qwen4_moe/engine_prefill.cpp
-index 9bf1251..9044b01 100644
+index 35e84f9..599eddf 100644
 --- a/src/models/qwen4_moe/engine_prefill.cpp
 +++ b/src/models/qwen4_moe/engine_prefill.cpp
-@@ -421,12 +421,36 @@ PrefillMoeSplit plan_prefill_moe_split(const uint32_t* sorted_miss_cnts,
+@@ -408,12 +408,36 @@ PrefillMoeSplit plan_prefill_moe_split(const uint32_t* sorted_miss_cnts,
  }
  
  
@@ -116,7 +116,7 @@ index 9bf1251..9044b01 100644
          return true;
      }
      const uint8_t* host_base = w_->pinned_experts.host_base();
-@@ -435,6 +459,7 @@ bool Qwen4Engine::flush_deferred_borrowed_slots(std::string& err) {
+@@ -422,6 +446,7 @@ bool Qwen4Engine::flush_deferred_borrowed_slots(std::string& err) {
      const bool file_backed = w_->pinned_experts.is_file_backed();
      if (host_base == nullptr || cache_base == nullptr) {
          deferred_active_slots_ = 0xFFFFFFFFu;
@@ -124,7 +124,7 @@ index 9bf1251..9044b01 100644
          return true;
      }
      if (!cuda_stream_sync(stream_, err)) return false;
-@@ -452,6 +477,7 @@ bool Qwen4Engine::flush_deferred_borrowed_slots(std::string& err) {
+@@ -439,6 +464,7 @@ bool Qwen4Engine::flush_deferred_borrowed_slots(std::string& err) {
      }
      device_expert_map_dirty_ = true;
      deferred_active_slots_ = 0xFFFFFFFFu;
@@ -132,7 +132,7 @@ index 9bf1251..9044b01 100644
      return cuda_stream_sync(copy_stream_, err);
  }
  
-@@ -585,7 +611,7 @@ bool Qwen4Engine::forward_prefill_gpu(const int32_t* token_ids,
+@@ -556,7 +582,7 @@ bool Qwen4Engine::forward_prefill_gpu(const int32_t* token_ids,
              ps.active = false;
          }
      }
@@ -141,7 +141,7 @@ index 9bf1251..9044b01 100644
      arm_probe_pending_ = false;  // stream_ synced; ev_arm_start_/end_ free for Stage 57 prefill pacing
  
      // Ensure KV pages for this chunk only so active_expert_slots_ reflects final borrowable VRAM
-@@ -797,7 +823,12 @@ bool Qwen4Engine::forward_prefill_gpu(const int32_t* token_ids,
+@@ -779,7 +805,12 @@ bool Qwen4Engine::forward_prefill_gpu(const int32_t* token_ids,
  
      // Stage 4 C2: Track per-expert prompt hits separately so long prefills never poison expert_lrfu_ scale,
      // and seed the n_borrow restored tail slots with the hottest prompt experts at 0 ms extra TTFT!
@@ -155,7 +155,7 @@ index 9bf1251..9044b01 100644
  
      // Guarantee borrowed tail expert slots are ALWAYS restored (or prompt-seeded!) and blas_ workspace detached!
      auto restore_borrowed_slots = [&](std::string& rerr, bool apply_prompt_seed) -> bool {
-@@ -817,33 +848,62 @@ bool Qwen4Engine::forward_prefill_gpu(const int32_t* token_ids,
+@@ -799,33 +830,62 @@ bool Qwen4Engine::forward_prefill_gpu(const int32_t* token_ids,
              return false;
          }
          if (!blas_.set_workspace(nullptr, 0, rerr)) return false;
@@ -218,22 +218,22 @@ index 9bf1251..9044b01 100644
 +            if (!cuda_stream_sync(copy_stream_, rerr)) {
 +                rollback_restore();
 +                return false;
-             }
--            return cuda_stream_sync(copy_stream_, rerr);
++            }
 +            // Re-attach only after copy + sync succeeded.
 +            for (uint32_t i = 0u; i < n_tail; ++i) {
 +                if (tail_gids[i] >= 0) {
 +                    slot_to_expert_[active_slots + i] = tail_gids[i];
 +                    expert_to_slot_[tail_gids[i]] = static_cast<int32_t>(active_slots + i);
 +                }
-+            }
+             }
+-            return cuda_stream_sync(copy_stream_, rerr);
 +            deferred_active_slots_ = 0xFFFFFFFFu;
 +            deferred_prompt_hits_.clear();  // aborted prefill must never seed the next prompt
 +            return true;
          }
  
          // Normalize prompt hits and blend with normalized warm/prior LRFU scores (bounded, scale-free!)
-@@ -884,9 +944,23 @@ bool Qwen4Engine::forward_prefill_gpu(const int32_t* token_ids,
+@@ -866,9 +926,23 @@ bool Qwen4Engine::forward_prefill_gpu(const int32_t* token_ids,
          }
          std::vector<uint32_t> cand_nonres;
          cand_nonres.reserve(S::kTotalExperts);
@@ -260,7 +260,7 @@ index 9bf1251..9044b01 100644
  
          if (free_slot_cursor_ < n_slots) {
              // Cold-start / partially-filled cache: NEVER jump free_slot_cursor_ over empty slots!
-@@ -894,11 +968,10 @@ bool Qwen4Engine::forward_prefill_gpu(const int32_t* token_ids,
+@@ -876,11 +950,10 @@ bool Qwen4Engine::forward_prefill_gpu(const int32_t* token_ids,
              if (free_slot_cursor_ > active_slots) free_slot_cursor_ = active_slots;
              // Fill up to min(eff_borrow, remaining_free) contiguous slots starting at free_slot_cursor_
              // with the hottest prompt experts (~30 ms), keeping the rest genuinely free for decode!
@@ -273,7 +273,7 @@ index 9bf1251..9044b01 100644
                  if (file_backed_experts) {
                      for (uint32_t i = 0u; i < fill_n; ++i) {
                          w_->pinned_experts.advise_willneed(static_cast<uint64_t>(cand_nonres[i]) * el.slot_bytes,
-@@ -917,18 +990,19 @@ bool Qwen4Engine::forward_prefill_gpu(const int32_t* token_ids,
+@@ -899,18 +972,19 @@ bool Qwen4Engine::forward_prefill_gpu(const int32_t* token_ids,
                      fill_copies.push_back(PinnedArena::H2DBatchCopy{dst_vram, exp_off, el.slot_bytes});
                  }
                  if (!fill_copies.empty()) {
@@ -299,7 +299,7 @@ index 9bf1251..9044b01 100644
              if (file_backed_experts) {
                  for (uint32_t i = 0u; i < want_top && active_slots + i < n_slots; ++i) {
                      w_->pinned_experts.advise_willneed(static_cast<uint64_t>(cand_nonres[i]) * el.slot_bytes,
-@@ -947,16 +1021,27 @@ bool Qwen4Engine::forward_prefill_gpu(const int32_t* token_ids,
+@@ -929,16 +1003,27 @@ bool Qwen4Engine::forward_prefill_gpu(const int32_t* token_ids,
                  refill_copies.push_back(PinnedArena::H2DBatchCopy{dst_vram, exp_off, el.slot_bytes});
              }
              if (!refill_copies.empty()) {
@@ -319,17 +319,17 @@ index 9bf1251..9044b01 100644
 +            rollback_new_tail();
 +            return false;
 +        }
-+        deferred_active_slots_ = 0xFFFFFFFFu;
-+        deferred_prompt_hits_.clear();  // consumed by the final prompt-seed restore
          device_expert_map_dirty_ = true;
          heap_rebuild();
-         if (cache_policy_v2_) seed_promo_backlog(prompt_hits);
+         seed_promo_backlog(prompt_hits);
 -        return cuda_stream_sync(copy_stream_, rerr);
++        deferred_active_slots_ = 0xFFFFFFFFu;
++        deferred_prompt_hits_.clear();  // consumed by the final prompt-seed restore
 +        return true;
      };
  
      const float eps = w_->config.rms_norm_eps;
-@@ -1421,7 +1506,11 @@ bool Qwen4Engine::forward_prefill_gpu(const int32_t* token_ids,
+@@ -1265,7 +1350,11 @@ bool Qwen4Engine::forward_prefill_gpu(const int32_t* token_ids,
              }
              uint8_t* hb = h_promo_bounce_ + static_cast<size_t>(half) * kBounceHalf * el.slot_bytes;
              for (uint32_t j = 0u; j < n; ++j) {
@@ -342,26 +342,16 @@ index 9bf1251..9044b01 100644
                  std::memcpy(hb + static_cast<size_t>(j) * el.slot_bytes,
                              host_base + exp_off, el.slot_bytes);
              }
-@@ -1459,8 +1548,7 @@ bool Qwen4Engine::forward_prefill_gpu(const int32_t* token_ids,
-     const bool qsa_legacy = []() -> bool {
-         if (const char* e = std::getenv("EXTENSA_QSA_LEGACY"); e && e[0] == '1' && e[1] == '\0') return true;
-         return false;
--    }();
--    double qsa_sub_deq_ms = 0.0, qsa_sub_proj_ms = 0.0, qsa_sub_kv_ms = 0.0;
-+    }();    double qsa_sub_deq_ms = 0.0, qsa_sub_proj_ms = 0.0, qsa_sub_kv_ms = 0.0;
-     double qsa_sub_idx_score_ms = 0.0, qsa_sub_idx_topk_ms = 0.0;
-     double qsa_sub_attn_dense_ms = 0.0, qsa_sub_attn_sparse_ms = 0.0, qsa_sub_out_ms = 0.0;
- 
-@@ -1501,7 +1589,7 @@ bool Qwen4Engine::forward_prefill_gpu(const int32_t* token_ids,
+@@ -1336,7 +1425,7 @@ bool Qwen4Engine::forward_prefill_gpu(const int32_t* token_ids,
      // OR for unpinned tail layers via the 2x4-slot pinned h_promo_bounce_ background feeder thread!
      const bool enable_expert_prefetch = (batch >= 512u) && experts_pinned;
      const bool can_unpinned_bounce =
--        unpinned_bounce_enabled && !file_backed_experts && (batch >= 512u) && (h_promo_bounce_ != nullptr);
-+        unpinned_bounce_enabled && (h_promo_bounce_ != nullptr);
+-        !file_backed_experts && (batch >= 512u) && (h_promo_bounce_ != nullptr);
++        (h_promo_bounce_ != nullptr);
  
      struct LayerPrefetchPlan {
          bool layer_pinned{false};
-@@ -1626,8 +1714,13 @@ bool Qwen4Engine::forward_prefill_gpu(const int32_t* token_ids,
+@@ -1461,8 +1550,13 @@ bool Qwen4Engine::forward_prefill_gpu(const int32_t* token_ids,
                                  uint8_t* hb = h_promo_bounce_ +
                                                static_cast<size_t>(half) * kBounceHalf * el.slot_bytes;
                                  for (uint32_t j = 0u; j < n; ++j) {
@@ -376,7 +366,7 @@ index 9bf1251..9044b01 100644
                                      std::memcpy(hb + static_cast<size_t>(j) * el.slot_bytes,
                                                  host_base + exp_off, el.slot_bytes);
                                  }
-@@ -3512,9 +3605,23 @@ bool Qwen4Engine::forward_prefill_gpu(const int32_t* token_ids,
+@@ -3218,9 +3312,23 @@ bool Qwen4Engine::forward_prefill_gpu(const int32_t* token_ids,
          }
          std::vector<uint32_t> cand_nonres;
          cand_nonres.reserve(S::kTotalExperts);
@@ -403,7 +393,7 @@ index 9bf1251..9044b01 100644
  
          const uint64_t borrow_byte_off = static_cast<uint64_t>(n_slots - n_borrow) * el.slot_bytes;
          const uint64_t taps_lo = (drafter_ && keep_taps > 0u) ? (borrow_byte_off + L.off_taps) : 0ull;
-@@ -3543,26 +3650,23 @@ bool Qwen4Engine::forward_prefill_gpu(const int32_t* token_ids,
+@@ -3249,26 +3357,23 @@ bool Qwen4Engine::forward_prefill_gpu(const int32_t* token_ids,
  
          if (free_slot_cursor_ < n_slots) {
              if (free_slot_cursor_ > active_slots) free_slot_cursor_ = active_slots;
@@ -434,7 +424,7 @@ index 9bf1251..9044b01 100644
          device_expert_map_dirty_ = true;
  
          bool ok_ov = true;
-@@ -3618,7 +3722,12 @@ bool Qwen4Engine::forward_prefill_gpu(const int32_t* token_ids,
+@@ -3324,7 +3429,12 @@ bool Qwen4Engine::forward_prefill_gpu(const int32_t* token_ids,
          std::string serr;
          if (!cuda_stream_sync(stream_, serr) && ok_ov) { err = serr; ok_ov = false; }
          if (!cuda_stream_sync(copy_stream_, serr) && ok_ov) { err = serr; ok_ov = false; }
@@ -449,10 +439,10 @@ index 9bf1251..9044b01 100644
      } else {
          // 3. Commit DFlash2 taps in 32-token slices (100% bit-exact sliding-window KV ring!)
 diff --git a/tests/test_common.hpp b/tests/test_common.hpp
-index 485e15f..c921376 100644
+index d9a522c..29c4b89 100644
 --- a/tests/test_common.hpp
 +++ b/tests/test_common.hpp
-@@ -131,6 +131,9 @@ void test_stage4_r4_immutable_conv_ple_and_blas_ws();
+@@ -132,6 +132,9 @@ void test_stage4_r4_immutable_conv_ple_and_blas_ws();
  void test_stage5_cpu_moe_and_device_plan();
  #endif
  #ifdef EXTENSA_MODEL_QWEN4_MOE
@@ -461,12 +451,12 @@ index 485e15f..c921376 100644
 +#ifdef EXTENSA_MODEL_QWEN4_MOE
  void test_stage6_sam_v16_and_vram_idx_pool();
  #endif
- #ifdef EXTENSA_MODEL_QWEN4_MOE
+ #if defined(EXTENSA_MODEL_QWEN4_MOE) && defined(ENABLE_EXPERIMENTAL_VK_IGPU)
 diff --git a/tests/test_main.cpp b/tests/test_main.cpp
-index 3d3f0f1..9547ad0 100644
+index feb5c37..f8fcba0 100644
 --- a/tests/test_main.cpp
 +++ b/tests/test_main.cpp
-@@ -53,6 +53,7 @@ int main(int argc, char** argv) {
+@@ -287,6 +287,7 @@ int main(int argc, char** argv) {
      test_stage3_serial_gpu_kernels();
      test_stage4_r4_immutable_conv_ple_and_blas_ws();
      test_stage5_cpu_moe_and_device_plan();
@@ -475,10 +465,10 @@ index 3d3f0f1..9547ad0 100644
      extensa::test_w2_sc6::run_all_w2_sc6_tests();
      extensa::tests::run_w2_spec_tests();
 diff --git a/tests/test_qwen4_kernels.cpp b/tests/test_qwen4_kernels.cpp
-index 80e4357..8582b52 100644
+index 8408712..28f9a88 100644
 --- a/tests/test_qwen4_kernels.cpp
 +++ b/tests/test_qwen4_kernels.cpp
-@@ -5993,4 +5993,68 @@ void test_blackwell_graph_d3_d5_parity() {
+@@ -5554,4 +5554,68 @@ void test_blackwell_graph_d3_d5_parity() {
      extensa::test_prefill_moe::run_all_prefill_moe_tests();
  }
  
