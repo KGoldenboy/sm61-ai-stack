@@ -1,6 +1,6 @@
 # All benchmarks — current models
 
-Last updated: **2026-12-15**
+Last updated: **2026-12-28**
 Hardware: **GTX 1080 8 GB (sm_61)**, i7-6700K 4C/4T, 31 GiB DDR4-2666, NVMe,
 **PCIe Gen3 x16** (post-fix; idle Gen1 = ASPM).  
 Method: [`docs/BENCH_METHOD.md`](docs/BENCH_METHOD.md). Rejected tweaks:
@@ -168,6 +168,19 @@ Measured with `strata_bench.py --runs 1` (`sphere/wht_int4`, `ram-experts-mib -1
 | `benthecarman` `IQ4_XS` `mtp128k` (`poly.14`) | 40.0 | 595.6 | 578.4 | 41.6 | **7,533 MiB** / 2,458 | Fixes `#727` + `#737` (start 77 °C) |
 | `IsValorum` 3-bit `128K` `--no-draft` (`poly.14`) | 32.5 | **619.1** | **620.2** | 38.5 | 7,917 MiB / **4,475→4,569** | 8.9 GiB pinned RAM |
 | `IsValorum` 3-bit `128K` + MTP (`poly.14`) | 33.3 | 606.4 | 616.1 | **49.0** (37.8–52.3) | 7,917 MiB / **4,234→4,352** | **+4.4..+7.4 tok/s agent** vs `IQ4_XS` (9.6 GiB RAM); lower cold chat decode |
+
+### 1.3e Neutrino-2 (`sm_61` CUDA / `ninfer-all`) — ports `8090` / `8091` — 2026-12-28
+
+Measured on GTX 1080 8 GB (`sm_61`, driver `580.196.11`, post-repaste for Path A; pre-repaste for Path B Vision). License: Fermion Community License 1.1 (*Powered by Neutrino, Fermion Research*).
+
+| Engine / config | Model / quant | Context | Prefill | Decode | VRAM peak | Notes |
+|---|---|---:|---:|---:|---:|---|
+| `neutrino2-pascal-cuda` (`:8090`), `130 W`, P2 `4513 MHz` | Neutrino-2 packed + Draft (`n-max 3, p-min 0.3`) | 32K `q8_0` | **511.3 @4K** · 457.0 @17K | **65.44 code** · 41.16 @4K · 34.99 @17K | 6,257 MiB | `69e68a62` / `llama.cpp 1579b025`, CUDA 12.8; NIAH 4K/16K PASS; `0` loops |
+| `neutrino2-pascal-cuda` (`:8090`), **`130 W`, `+100 / +984`** (`5005 MHz`) | Neutrino-2 packed + Draft (`n-max 3, p-min 0.3`) | 32K `q8_0` (`64K` OK: `7,011 MiB`) | **529.5 @4K** · **470.1 @18K** | **67.95 code** · **60.6–63.5 tools** · **48.65 FR** · 43.40 @4K · 37.28 @18K | 6,257 MiB | Sweet spot (`130 W` OC beats `150 W` stock); `agent_tools` 3/3 + 2/2, NIAH 4K/16K PASS, `0` CUDA errs, `0` loops |
+| `neutrino2-pascal-cuda` (`:8090`), `150 W`, `+100 / +984` (`5005 MHz`) | Neutrino-2 packed + Draft (`n-max 3, p-min 0.3`) | 32K `q8_0` | **549.7 @4K** · **488.2 @18K** | **69.86 code** · 44.40 @4K · 38.28 @18K | 6,257 MiB | Peak tested; NIAH 4K/16K PASS, `0` CUDA errs, `0` loops |
+| `ninfer-all` (`:8091`), `130 W`, `--vision` | Neutrino-2 `v4.ninfer` (Vision + DSpark) | 32K | 72.8–77.3 (short) | **29.8–33.7 tok/s** (DSpark `66–77 %`) | 7,783 MiB (`353 MiB` free) | Prebuilt `2026-12-27.17` (`75efa7a`); Vision OCR + chart PASS, code/tool PASS, `0` loops; `109 s` 1st-run calibration |
+
+> **Pascal P2 → P0 note:** Under CUDA, GeForce Pascal locks VRAM to P2 (`4,513 MHz` vs `5,005 MHz` P0). `GPUGraphicsClockOffsetAllPerformanceLevels=100` + `GPUMemoryTransferRateOffsetAllPerformanceLevels=984` restores `5,005 MHz` VRAM (+10.9 % bandwidth) and yields +5–9 % decode at the same wattage. Raw pre-repaste Path A baseline (`130 W`, no draft): `35.5–37.8 tok/s` decode, `468.8` @4K / `387.7` @30K prefill, `5,697 MiB` @32K.
 
 ### 1.4 OCR — PaddleOCR-VL 1.8 / PP-OCRv6
 
