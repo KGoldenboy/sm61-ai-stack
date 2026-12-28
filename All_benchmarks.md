@@ -26,14 +26,28 @@ Method: [`docs/BENCH_METHOD.md`](docs/BENCH_METHOD.md). Rejected tweaks:
 | `nemotron-bolt` | Nemotron-3.5-Bolt-E4B Heretic `UD-Q4_K_XL` + MTP `Q8_0` | 32K | **110.5 code / 55.6–56.9 prose** | 4,109–4,111 MiB | `nerun` MTP `Q8_0` (94 MiB), n-max 4 (n-max 3: 97.2 code / 56.9 prose); −1,430 MiB vs DFlash |
 | `ministral3` | Ministral-3-8B Uncensored `i1-Q4_K_M` | 16K | **29.2 tok/s** | 6,081 MiB | Dense 8B, bandwidth-bound; n-gram rejected |
 | `aion` | Aion-1.0-Instruct-2.3B Uncensored `AD-Q6_K` | 32K | **70.0 tok/s** | 3,217 MiB | Zero-think EN/FR |
-| `ornith` | Ornith-1.5-9B uncensored `i1-IQ4_XS` + DFlash `Q4_K_M` | 16K | **55.4–69.7 tok/s** | 7,607 MiB | Coding/agents |
-| `ornith-vl` | Ornith-1.5-9B `i1-IQ4_XS` + DFlash + mmproj `Q8_0` | 16K | **55.0 tok/s** | 8,001 MiB peak | `-ctkd q4_0 -ctvd q4_0` required |
+| `ornith` | Ornith-1.5-9B uncensored `i1-IQ4_XS` + DFlash `Q4_K_M` | 16K | **55.4–69.7 tok/s** | 7,607 MiB | Coding/agents; `n_max=5` default |
+| `ornith-vl` | Ornith-1.5-9B `i1-IQ4_XS` + DFlash + mmproj `Q8_0` | 16K | **55.0 tok/s** | 8,001 MiB peak | `-ctkd q4_0 -ctvd q4_0` required; real 256×256 PNG verified 2026-12-28 |
 | `twil` | TwIL-8B Heretic `Q4_K_M` | 16K | **45.0–55.6 tok/s** edit/code | 5,849 MiB | KV q8_0, ngram-mod 12/8/16; NIAH 4/4 |
 | `twil-hermes` | TwIL-8B + Harbor Hermes LoRA | 16K | **24.6 tok/s** | 6,053 MiB | LoRA F16 merge abandoned (see rejected) |
 | `voltron-1.1` | Voltron-1.1-Mini Uncensored `AD-Q6_K` | 32K | **80.1 tok/s** | 1,967 MiB | LUKS symlink |
 | `lfm3-atomic` | LFM3-1.7B Uncensored `AD-Q6_K` | 32K | **95.1 tok/s** | 1,967 MiB | LUKS symlink |
 
 Run: `./scripts/run_llama.sh <profile>` · full list: `./scripts/run_llama.sh list`
+
+**2026-12-28 `llama-dflash2 80d05b1` spot checks (GTX 1080 8 GB, `temperature=0`, `seed=42`, in-window P2 `clocks.mem` 5,005 MHz, 130 W):**
+
+| Profile | Model / quant | Context | Decode | VRAM | Notes |
+|---|---|---:|---:|---:|---|
+| `ministral3` | Ministral-3-8B Uncensored `i1-Q4_K_M` | 16K | **32.66 tok/s** FR prose (128 tok; PP 584.1) | 6,089 MiB | Dense 8B BW canary; **+11.8 % vs 29.2 old**; 1,683 MHz SM, 56 °C |
+| `lfm25` | LFM2.5-8B-A1B MoE `Q4_K_M` | 128K | **131.06 tok/s** FR prose (128 tok; PP 197.9) | 6,043 MiB | Fully VRAM-resident; **+9.5–10.8 % vs 118.3–119.7 old**; 1,759 MHz SM, 56 °C |
+| `ornith` | Ornith-1.5-9B uncensored `i1-IQ4_XS` + DFlash `Q4_K_M` | 16K | **62.65 code / 35.82 FR prose** (128 tok; 95/152 and 71/274 accepted) | 7,019 MiB | `n_max=5, n_min=0` confirmed in log; code within 55.4–69.7 old range; FR prose 35.82 (no direct old FR row); 1,582 MHz SM, 59 °C |
+| `ornith-vl` | Ornith-1.5-9B `i1-IQ4_XS` + DFlash + mmproj `Q8_0` | 16K | **59.58 tok/s** (64 tok, 42/61 accepted) | **7,823 MiB peak** | Real 256×256 PNG (`BENCH 42`, blue bg, yellow square); mmproj loaded; coherent answer; `-ctkd q4_0 -ctvd q4_0`; <= 8,050 MiB |
+| `spark` | Spark-X2.6-4B abliterated `Q4_K_M` + DSpark-lite32K | 64K | **70.91 code** (256 tok, 131/180 accepted, `n_max=3 p_min=0.75`) | 4,747 MiB | `reasoning low`; today lower than 103.8 old; 1,670 MHz SM, 59 °C |
+| `nemotron-bolt` | Nemotron-3.5-Bolt-E4B Heretic `UD-Q4_K_XL` + MTP `Q8_0` | 32K | **83.42 code** (125 tok, 87/148 accepted) | 3,943 MiB | Today lower than 110.5 old; 1,949 MHz SM, 55 °C |
+| `minicpm5` | MiniCPM5-2B heretic `Q6_K` + DSpark `Q8_0` | 32K | **191.06 code** (128 tok, 107/140 accepted, `n_max=7`) | 3,701 MiB | Within noise of 200.7 old; 1,949 MHz SM, 55 °C |
+
+> **Context for the 2026-12-28 spot checks:** `llama-bench` ABBAAB already showed `80d05b1` matches `f5b4584` within ±1 %. Today's lower `spark` (70.91 vs 103.8) and `nemotron-bolt` (83.42 vs 110.5) come from lower draft acceptance on a different single prompt (`spark`: 72.8 % acceptance + `reasoning_content`; `nemotron-bolt`: 58.8 % acceptance vs ~100 % previously), not an engine regression. `ministral3` (`29.2 → 32.66 tok/s`, +11.8 %) and `lfm25` (`118.3–119.7 → 131.06 tok/s`, +9.5–10.8 %) directly confirm the post-repaste `+100/+984` 5,005 MHz P2 VRAM unlock; `ornith-vl` passed a real 256×256 PNG through `mmproj Q8_0` on `80d05b1` at 59.58 tok/s / 7,823 MiB.
 
 > **Phase 1 (2026-12-09, same-day A/B):** `spark` DSpark `n-max 7→3` +
 > `--spec-draft-p-min 0.75` adopted (30.5→39.0 NIAH; 62.7→65.6 code). `twil`
@@ -112,6 +126,7 @@ Protocol: GTX 1080 8 GB, one engine at a time, **32K context**, **256 generated 
 | `extensa-uncensored` | uncensored NVFP4 | 128K | same kernels | ~same, −10–25 % e2e | same | DFlash2 acceptance 47–64 % |
 | `extensa` + RadixArk DFlash2, 16K/32K | Qwen4-35B-A3B NVFP4 + DFlash2 | 16K / 32K | **475.9 / 463.2** | **40.94 / 37.19 @16K** · **46.08 @32K** | 3,420 / 2,930 slots | post-x16, mixed prompts; 16K cold/warm; provisional |
 | `extensa` + Inco DFlash2, 16K/32K | Qwen4-35B-A3B NVFP4 + Inco long-context drafter | 16K / 32K | **470.5 / 461.4** | **46.66 @16K** · **49.03 @32K** | same | acceptance 42.2 / 43.7 %; **candidate** |
+| `extensa-v081 v0.9.0` + Patch C `d9cd9bb` + `CPU_THREADS=3` + Inco DFlash2 | Qwen4-35B-A3B NVFP4 | 16K / 32K | **585.2 / 486.8** | **28.78 @16K** · **26.55 @32K** (10 / 8 tok NIAH only) · **61.77 sustained 128-tok chat decode** (79.0 % accept) | 8,043 MiB peak; 3,474/10,240 slots warm | `EXTENSA_SM61_MOE_TILED=1`, `EXTENSA_DISABLE_THP_PIN=1`, P2 5,005 MHz, 130 W; 16K `KV=INT8` accept 40.0 % (4 rounds), 32K auto `KV=INT4` accept 55.6 % (3 rounds); NIAH 16K/32K PASS (`saffron-harbor-704` / `falcon-amber-703`); 16K 1,683 MHz SM / 53 °C max / 159.4 W max; 32K 1,683 MHz SM / 70 °C max / 143.6 W max |
 | `extensa ec6aa0a` | upstream Phase 8C/9C/9D | 16K / 32K | 492.8 / 488.5 · 473.7 | **42.76** pcie4 / **40.13** pcie0 @16K · **48.40** int8 / **46.54** int4 @32K | 3,414–3,417 slots | **unit test FAILED** (`run_prefill_misses` vs `run_grouped_misses`); not adoptable |
 
 **x16 gain:** prefill 236.7–238.4 → **332.2–337.7** (+40 %), decode 68.98–74.95 → **77.28–81.00**
@@ -119,6 +134,16 @@ Protocol: GTX 1080 8 GB, one engine at a time, **32K context**, **256 generated 
 prompts (provisional). The Inco long-context DFlash2 beats RadixArk on both
 16K and 32K. The `ec6aa0a` branch is not adoptable on sm_61 until its unit-suite
 parity failure is fixed; its decode numbers are recorded for reference only.
+
+**2026-12-28 Patch C (`d9cd9bb`) + `CPU_THREADS=3`:** 16K prefill **585.2 tok/s**
+(27.50 s, 16,092 tok) vs 470.5 old = **+24.4 %**; 32K **486.8 tok/s**
+(64.96 s, 31,624 tok) vs 461.4 old. Both with Inco DFlash2 and warm cache
+restored before/after (SHA-256 verified). VRAM peak 8,043 MiB both; 16K
+`KV=INT8`, 32K auto-selected `KV=INT4` at `--ctx 36864` (pass
+`--kv-mode int8` for the int8 comparison). The NIAH decode figures
+(28.78 / 26.55 tok/s) are only **10 / 8 tokens** of a needle answer (3–4
+rounds), not sustained decode; 128-token chat decode on the same build is
+**61.77 tok/s** at 79.0 % acceptance.
 
 **Upstream baseline `ec6aa0a`** (clean, x16, idle, separate worktree):
 **358.8–394.4 prefill / 43.24–47.73 decode @418**, and **411.5 tok/s @16K**
@@ -182,6 +207,17 @@ Measured on GTX 1080 8 GB (`sm_61`, driver `580.196.11`, post-repaste for Path A
 
 > **Pascal P2 → P0 note:** Under CUDA, GeForce Pascal locks VRAM to P2 (`4,513 MHz` vs `5,005 MHz` P0). `GPUGraphicsClockOffsetAllPerformanceLevels=100` + `GPUMemoryTransferRateOffsetAllPerformanceLevels=984` restores `5,005 MHz` VRAM (+10.9 % bandwidth) and yields +5–9 % decode at the same wattage. Raw pre-repaste Path A baseline (`130 W`, no draft): `35.5–37.8 tok/s` decode, `468.8` @4K / `387.7` @30K prefill, `5,697 MiB` @32K.
 
+### 1.3f `Ult` (`LFM3-1.7B-Q4_K_M`) — Pascal `sm_61` — 2026-12-28
+
+Verified in `/home/arco/apps/koboldcpp/Ult-main` (`3da0e29`, results from PR A `f784a5d`) vs `llama-dflash2` `80d05b1`, same `LFM3-1.7B-Q4_K_M.gguf`, GTX 1080 8 GB, CUDA 12.8, 130 W.
+
+| Engine / harness | `pp512` | `pp2048` | `pp4096` | Decode B=1 / `tg128` | Pulse / speculative | VRAM | Notes |
+|---|---:|---:|---:|---:|---:|---:|---|
+| `Ult` (`ult_run`, q8_0 KV) | 2,835.6 tok/s (f16 2,929.6) | 2,623.2 | 2,382.3 | **195.26–195.66 tok/s** (f16 195.66, q8_0 195.26) | **338.6–839.8 tok/s** (`q8_0` min 338.6, `f16` min 349.1) | — | `PARITY EXACT 128/128`, 3-pair ABBA medians, `STACK:0 LOCAL:0` |
+| `llama-dflash2 80d05b1` (`llama-bench`, q8_0 KV) | **3,017.76 ± 4.03** | — | — | 124.78 ± 0.13 tok/s | — | 1,439 MiB | `llama-bench -ngl 999 -fa on -ctk q8_0 -ctv q8_0 -t 4 -p 512 -n 128 -r 3`; in-window P2 5,005 MHz, 1,822 MHz SM, 36 °C, 129.6 W |
+
+**Verdict:** `Ult` `B=1` decode is **1.57× faster** (`195.3–195.7` vs `124.8 tok/s`) with Pulse spanning **338.6–839.8 tok/s**; `llama-dflash2 80d05b1` `pp512` is **3,017.8 tok/s** vs `Ult` `pp512` **2,835.6 (q8_0) / 2,929.6 (f16)** — same prefill class, while `Ult` leads decode.
+
 ### 1.4 OCR — PaddleOCR-VL 1.8 / PP-OCRv6
 
 **Final certified 42-page run (`certif42e`, x16, idle):**
@@ -241,6 +277,23 @@ ASR numbers are pre-x16/unspecified until the post-x16 run is tagged.
 
 `29.9×` was Wave-3 first light; it is superseded.
 
+**2026-12-22 NeuTTS Mini 1 A/B (`reverb_sm61` GPU vs NeuTTS Mini 1 CPU, cloned `nico_*_7s`, seed 42):**
+
+| Workload | Reverb `sm61` | NeuTTS Mini 1 (CPU) | Winner |
+|---|---:|---:|---|
+| Single EN (`test.txt`, 6.8 s) | **187 ms** (`36.3× RT`) | 776 ms med (`8.7×`, 632–1,102 ms) | Reverb **4.2×** |
+| Single FR (`test_fr.txt`, 7.4 s) | **182 ms** (`36.3× RT`) | 842 ms med (`8.8×`, 771–1,333 ms) | Reverb **4.6×** |
+| C4 16 sentences (73–83 s) | **1.959 s** (`42.2× RT`) | 8.03 s med (`9.1× RT`) | Reverb **4.1×** |
+| `Neville-EN.md` long doc (329–347 s) | **7.33 s** (`47.4× RT`) | 43.2–80.7 s, ~54.5 s med (`6.0×`) | Reverb **~6.5×** |
+| Streaming TTFA (EN single) | not measured | **64 ms** med | NeuTTS only |
+| Peak memory | 658 MiB GPU alloc / 890 MiB reserved | **446 MiB RSS, 0 VRAM** | NeuTTS |
+
+NeuTTS Mini 1 is CPU-only (`libneutts.so` / ggml, no PyTorch or CUDA), so CUDA 12.8
+compatibility is moot and it cannot use the GTX 1080. CPU timings were taken with
+desktop load average 5–7 on the 4C/4T i7-6700K; expect ±30–50 % run-to-run noise.
+Both engines passed short EN/FR ASR content checks. Samples:
+`~/apps/TTS/newModels/neutts/bench_out/` vs `~/apps/TTS/newModels/neutts/reverb_bench_out/`.
+
 ### 1.7 KoboldCpp — port `5001` (optional RP/UI)
 
 | Profile | Model | Context | Decode |
@@ -285,6 +338,8 @@ ASR numbers are pre-x16/unspecified until the post-x16 run is tagged.
 | `klein` (12 steps) | `--cache-mode spectrum` vs `easycache` | 12.14 → **10.52 s (−13.4 %)** | 42.99 → **41.73 s** | 0.971 / 0.985 | **Adopted** (`run-tti.sh`) |
 | `ideogram` | `sd.cpp-sm61-head` `--i8` vs `sd.cpp-ideogram46` | 24.22 → **18.58 s (−23.3 %)** (`22.56` raw) | 111.85 → **85.86 s** | 0.974 (1024²) | **Adopted** (`run-tti.sh`) |
 
+> **2026-12-28 post-repaste + `+100/+984` OC canary (single cold runs, `TTI_FAN_HELPER=/nonexistent` so no fan ramp; in-window P2 `clocks.mem` 5,005 MHz, 130 W, GPU idle before each run, seed 42):** TTI `klein2 --i8` 512², 1 run: sampling **5.64 s**, VAE 0.52 s, wall **8.99 s** (VRAM peak 3,565 MiB, SM med 1,632 MHz, 57–59 °C, 80.4 W med / 130.3 W max) vs 4.61 s warm second run above — not directly comparable (cold process load, no fan ramp); do not replace the warm rows. Process `Swaps: 0`.
+
 ## 3. TTV / I2V — `sd.cpp` (video)
 
 Binary: `sd.cpp-sm61/build-sm61/bin/sd-cli` (défaut depuis 2026-12-10 ; rollback `TTV_BIN_DIR=$HOME/apps/TTI/sd.cpp/build-cuda/bin`). GPU idle, fan 75 %, seed 42. Le sampling de `fast` a varié de 11 à 23 s : le run à 23 s avait un step 1 à 16,3 s/it (page faults `--mmap` après éviction du page cache par RelayVSR/VACE), pas un throttling — le VAE juste après était à 71,4 s.
@@ -302,6 +357,8 @@ Binary: `sd.cpp-sm61/build-sm61/bin/sd-cli` (défaut depuis 2026-12-10 ; rollbac
 | `wan13b-i2v-fast` (2026-12-15) | I2V | 25f, 640×384, 16 fps | 4 | **26.51 s** | sampling 18.70 s, SelfForcing DMD LoRA + `taew2_1`, peak `3,697 MiB`, 0.000 % clip | — |
 
 2026-12-15 `fast-tae` 25f A/B/B/A (`sd.cpp-sm61` vs `sd.cpp-sm61-head`): **10.70 s vs 10.70 s** (+0.1 %, `4,465 MiB`) — neutral, `sd.cpp-sm61` stays TTV default.
+
+> **2026-12-28 post-repaste + `+100/+984` OC canary (single cold run, `TTI_FAN_HELPER=/nonexistent` so no fan ramp; in-window P2 `clocks.mem` 5,005 MHz, 130 W, GPU idle before run, seed 42):** TTV `fast-tae --i8`, 1 run: sampling **8.28 s**, VAE 0.51 s, condition 4.39 s, wall **14.86 s** (VRAM peak 4,531 MiB, SM med 1,607 MHz, 58–61 °C, 95.4 W med / 145.7 W max) vs 12 s warm `--i8` row above — sampling 8.28 s is close to the old 8.0 s, while wall includes the 4.39 s conditioner and cold load; do not replace the warm rows. Process `Swaps: 0`.
 
 Notes (2026-12-10) :
 - **VAE Wan 2.2** : `--vae-tile-size 384x384 --vae-tile-overlap 0.25` à 640×384, `448x256/0.25` à 832×480. Le VAE 33f passe de 123.1 s à 72.1 s (**1.71×**). `--conv-direct auto,vae=off` testé : **plus lent** (96.7 s vs 61.1 s à 17f) — la conv 3D directe reste active.
@@ -402,7 +459,7 @@ profile copy per run. Prompts: 3,751 tok (`--ctx 4096`) and 32,237 tok
   `run_prefill_misses` vs `run_grouped_misses` parity failure is fixed.
 - Poly13 MTP sidecar + `--draft-screen` + `sphere/wht_int4` is the candidate;
   DMTP q8 is rejected. 128K NIAH is 1/1 at depth 50, not a full 4/4 sweep.
-- IsValorum 3-bit and Strata 3-bit trunks not downloaded/tested yet.
+- IsValorum 3-bit is covered in §1.3d; Strata 3-bit trunk not downloaded/tested yet.
 - TTI `FORCE_MMQ` A/B dropped (600 CUDA objects; no evidence); default stays `OFF`.
 - ASR WER on the 1,506 s post-x16 run not yet scored; speed is 243.8×.
 - OCR final 42-page run with the recommended config pending.
