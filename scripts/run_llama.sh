@@ -17,11 +17,15 @@ LLAMA_SERVER="${LLAMA_SERVER:-$HOME/apps/llama-dflash2/build/bin/llama-server}"
 MODELS_DIR="${MODELS_DIR:-$HOME/apps/koboldcpp/models}"
 LUKS_MOUNT="${LUKS_MOUNT:-/mnt/backup}"
 
-# Registry: profile|model_file|default_ctx|draft_file|spec_type|spec_n_max|mmproj_file|lora_file|extra_flags|description
+# Registry: profile|model_file|default_ctx|draft_file|spec_type|spec_n_max|mmproj_file|lora_file|extra_flags|description|server
 PROFILES=(
-  "spark|Spark-X2.6-4B-abliterated-Q4_K_M.gguf|65536|dspark-lite32K-Paretrix-Balanced.gguf|draft-dspark|3|||--reasoning-effort low --spec-draft-p-min 0.75|4.1B spark2_5 Q4_K_M + DSpark-lite32K (209 MiB) n-max3 p-min0.75 (1M native, tool calls)"
-  "minicpm5|MiniCPM5-2B-heretic-abliterated-Q6_K.gguf|32768|MiniCPM5-2B-DSpark-Q8_0.gguf|draft-dspark|7||||2.5B llama Q6_K + DSpark Q8_0 drafter (~100+ tok/s, ultra-low latency)"
-  "minico-m2|Minico-M2-1.7B-Q8_0.gguf|32768|||||||1.7B LFM2.5 reasoning Q8_0 (84-86 tok/s, 2.19 GiB, <think> levels)"
+  "spark|Spark-X2.6-4B-abliterated-Q4_K_M.gguf|65536|dspark-lite32K-Paretrix-Balanced.gguf|draft-dspark|3|||--reasoning-effort low --spec-draft-p-min 0.75|4.1B spark2_5 Q4_K_M + DSpark-lite32K (209 MiB) n-max3 p-min0.75 (1M native, tool calls)|"
+  "minicpm5|MiniCPM5-2B-heretic-abliterated-Q6_K.gguf|32768|MiniCPM5-2B-DSpark-Q8_0.gguf|draft-dspark|7||||2.5B llama Q6_K + DSpark Q8_0 drafter (~100+ tok/s, ultra-low latency)|"
+  "minico-m2|Minico-M2-1.7B-Q8_0.gguf|32768|||||||1.7B LFM2.5 reasoning Q8_0 (84-86 tok/s, 2.19 GiB, <think> levels)|"
+  "minico-m2.1|Minico-M2.1-1.7B-Q6_K.gguf|32768||||||--no-reasoning-preserve|1.7B LFM3 Minico M2.1 Q6_K (100 tok/s, 1.96 GiB, low/medium/high reasoning)|"
+  "unimerge-0.8b|unimerge-0.8b/gguf/Uni-Merge-Qwen3.5-0.8B-DomainMix-16in1-Q8_0.gguf|16384||||unimerge-0.8b/gguf/mmproj-F16.gguf|||0.8B Qwen3.5 16-in-1 Q8_0 + mmproj-F16 (1.6 GiB multimodal, 170 tok/s)|"
+  "unimerge-9b|Uni-Merge-Qwen3.5-9B-DomainMix-16in1.i1-IQ4_XS.gguf|16384|Ornith-1.5-9B-DFlash-Q4_K_M.gguf|draft-dflash|3||||9B Qwen3.5 16-in-1 i1-IQ4_XS + Ornith DFlash (60.7/56.2 tok/s, 7.3 GiB)|"
+  "dory2|dory2/Dory2.0-4B-Q4_K_M.gguf|32768||||||--override-kv dory2.num_loops=int:2,dory2.recurrent_kv_cache_mode=str:last_loop|4B Dory 2.0 Q4_K_M looped GDP (k=2, 37 tok/s, 3.45 GiB, EN-only)|$HOME/apps/llama-dory2/build-cuda/bin/llama-server"
   "nanbeige|nanbeige4.3-3b/Nanbeige4.3-3B-Q4_K_M.gguf|16384|||||||Nanbeige 3B looped Q4_K_M (code/agents, 16K KV q8_0)"
   "lfm25|lfm25-8b-abliterated-Q4_K_M.gguf|131072|||||||8.3B/1.5B-active LFM2 MoE Q4_K_M (128K VRAM-resident, EN/FR)"
   "aurum|Aurum-2B-Q8_0.gguf|65536|||||||2B Qwen3.5 Q8_0 (2.2 GiB, 98+ tok/s, KV q8_0 at 64K/128K)"
@@ -43,7 +47,7 @@ print_list() {
   printf "\n%-12s %-7s %s\n" "PROFILE" "CTX" "DESCRIPTION"
   printf "%-12s %-7s %s\n" "------------" "-------" "----------------------------------------------------------------"
   for entry in "${PROFILES[@]}"; do
-    IFS='|' read -r prof model ctx draft stype snmax mmproj lora xflags desc <<< "$entry"
+    IFS='|' read -r prof model ctx draft stype snmax mmproj lora xflags desc server <<< "$entry"
     local missing=()
     [[ -e "$MODELS_DIR/$model" ]] || missing+=("$model")
     [[ -z "$draft" || -e "$MODELS_DIR/$draft" ]] || missing+=("$draft")
@@ -124,11 +128,12 @@ while [[ $# -gt 0 ]]; do
   esac
 done
 
-IFS='|' read -r PROF MODEL_FILE DEFAULT_CTX DRAFT_FILE SPEC_TYPE SPEC_N_MAX MMPROJ_FILE LORA_FILE XFLAGS DESC <<< "$ENTRY"
+IFS='|' read -r PROF MODEL_FILE DEFAULT_CTX DRAFT_FILE SPEC_TYPE SPEC_N_MAX MMPROJ_FILE LORA_FILE XFLAGS DESC SERVER <<< "$ENTRY"
 CTX="${CTX_OVERRIDE:-$DEFAULT_CTX}"
+SERVER_BIN="${SERVER:-$LLAMA_SERVER}"
 
-if [[ ! -x "$LLAMA_SERVER" ]]; then
-  echo "Erreur: llama-server introuvable ou non exécutable : $LLAMA_SERVER" >&2
+if [[ ! -x "$SERVER_BIN" ]]; then
+  echo "Erreur: llama-server introuvable ou non exécutable : $SERVER_BIN" >&2
   exit 1
 fi
 
@@ -154,7 +159,7 @@ check_file "$MODEL_FILE"
 [[ -z "$LORA_FILE" ]] || check_file "$LORA_FILE"
 
 CMD=(
-  "$LLAMA_SERVER"
+  "$SERVER_BIN"
   -m "$MODELS_DIR/$MODEL_FILE"
   -c "$CTX"
   # single slot: the server auto-defaults to 4, which multiplies recurrent/state buffers

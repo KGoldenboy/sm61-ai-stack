@@ -613,6 +613,59 @@
       "repo": "benthecarman/Qwen4-35B-A3B-uncensored-NVFP4",
       "file": "(11-shard directory)",
       "revision": "12f5747daf40bd7bb250e92c263e1cb2c922577c"
+    },
+    {
+      "role": "llama/minico-m2.1",
+      "dest": "apps/koboldcpp/models/Minico-M2.1-1.7B-Q6_K.gguf",
+      "status": "direct",
+      "repo": "Mincofficial/Minico-M2.1-1.7B-GGUF",
+      "file": "Minico-M2.1-1.7B-Q6_K.gguf",
+      "revision": "6be0a2d192e956ad2137a7c339e837c1c6c14c57",
+      "sha256": "77e6ac99f54f7c0fe001a372d51f95f63dd8cac3b1e96b844e705686a7b2c835"
+    },
+    {
+      "role": "llama/unimerge-0.8b",
+      "dest": "apps/koboldcpp/models/unimerge-0.8b/gguf/Uni-Merge-Qwen3.5-0.8B-DomainMix-16in1-Q8_0.gguf",
+      "status": "direct",
+      "repo": "inclusionAI/Uni-Merge-Qwen3.5-0.8B-DomainMix-16in1",
+      "file": "gguf/Uni-Merge-Qwen3.5-0.8B-DomainMix-16in1-Q8_0.gguf",
+      "revision": "9f504fa5cc9ebee4883a7542cf5ad4bbbec02b22",
+      "sha256": "46d7b781a6a05b892676791f52ae7ec046a1fc7e36067301546e2ffd7991aad2"
+    },
+    {
+      "role": "llama/unimerge-0.8b-mmproj",
+      "dest": "apps/koboldcpp/models/unimerge-0.8b/gguf/mmproj-F16.gguf",
+      "status": "direct",
+      "repo": "inclusionAI/Uni-Merge-Qwen3.5-0.8B-DomainMix-16in1",
+      "file": "gguf/mmproj-F16.gguf",
+      "revision": "9f504fa5cc9ebee4883a7542cf5ad4bbbec02b22",
+      "sha256": "d06dbbc4868b591e4c72f65a625b6cfdd23a94bc352e58f758b222311f39f3fc"
+    },
+    {
+      "role": "llama/unimerge-9b",
+      "dest": "apps/koboldcpp/models/Uni-Merge-Qwen3.5-9B-DomainMix-16in1.i1-IQ4_XS.gguf",
+      "status": "verify",
+      "repo": "ggufvault/Uni-Merge-Qwen3.5-9B-DomainMix-16in1-i1-GGUF",
+      "file": "Uni-Merge-Qwen3.5-9B-DomainMix-16in1.i1-IQ4_XS.gguf",
+      "revision": "8e67979394b92e7295f8185935c3a03fe6b7b88c",
+      "sha256": "0c64885f7ef124877e41f526fa3aa11966f45b1bd16da17123bd8b7364b21d4f"
+    },
+    {
+      "role": "llama/dory2",
+      "dest": "apps/koboldcpp/models/dory2/Dory2.0-4B-Q4_K_M.gguf",
+      "status": "verify",
+      "repo": "niruai/NVIDIA-Nemotron-Labs-Dory2.0-4B-GGUF",
+      "file": "Dory2.0-4B-Q4_K_M.gguf",
+      "revision": "6f16393cbbf5ad26a29b52dbc61e57852aaeac87",
+      "sha256": "33983d7eaee7fb9617af05f98b6cad81e636153d6cb4bd12c90c115f014ddd99"
+    },
+    {
+      "role": "asr/peel-listen-1",
+      "dest": "apps/peel-listen-1/71mb",
+      "status": "verify",
+      "repo": "BananaPeelLabs/peel-listen-1",
+      "file": "71mb",
+      "revision": "e0b0d515b74bdc63f7ca8dd63a95493038d35392"
     }
   ]
 }

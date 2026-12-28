@@ -209,7 +209,7 @@ Measured on GTX 1080 8 GB (`sm_61`, driver `580.196.11`, post-repaste for Path A
 
 ### 1.3f `Ult` (`LFM3-1.7B-Q4_K_M`) — Pascal `sm_61` — 2026-12-28
 
-Verified in `/home/arco/apps/koboldcpp/Ult-main` (`3da0e29`, results from PR A `f784a5d`) vs `llama-dflash2` `80d05b1`, same `LFM3-1.7B-Q4_K_M.gguf`, GTX 1080 8 GB, CUDA 12.8, 130 W.
+Verified in a local `Ult` checkout (`Ult-main`, `3da0e29`, results from PR A `f784a5d`) vs `llama-dflash2` `80d05b1`, same `LFM3-1.7B-Q4_K_M.gguf`, GTX 1080 8 GB, CUDA 12.8, 130 W.
 
 | Engine / harness | `pp512` | `pp2048` | `pp4096` | Decode B=1 / `tg128` | Pulse / speculative | VRAM | Notes |
 |---|---:|---:|---:|---:|---:|---:|---|
@@ -217,6 +217,30 @@ Verified in `/home/arco/apps/koboldcpp/Ult-main` (`3da0e29`, results from PR A `
 | `llama-dflash2 80d05b1` (`llama-bench`, q8_0 KV) | **3,017.76 ± 4.03** | — | — | 124.78 ± 0.13 tok/s | — | 1,439 MiB | `llama-bench -ngl 999 -fa on -ctk q8_0 -ctv q8_0 -t 4 -p 512 -n 128 -r 3`; in-window P2 5,005 MHz, 1,822 MHz SM, 36 °C, 129.6 W |
 
 **Verdict:** `Ult` `B=1` decode is **1.57× faster** (`195.3–195.7` vs `124.8 tok/s`) with Pulse spanning **338.6–839.8 tok/s**; `llama-dflash2 80d05b1` `pp512` is **3,017.8 tok/s** vs `Ult` `pp512` **2,835.6 (q8_0) / 2,929.6 (f16)** — same prefill class, while `Ult` leads decode.
+
+### 1.3g New models — 2026-12-28
+
+Measured on GTX 1080 8 GB (`sm_61`), one engine at a time, idle GPU before each run (3 MiB), `llama-dflash2 80d05b1` unless noted. Peak temperature is under load; pre-run check was ≤55 °C.
+
+| Profile / model | Quant / size | Context | Prefill | Decode | Peak VRAM | Notes |
+|---|---|---:|---:|---:|---:|---|
+| `minico-m2.1` — Minico-M2.1-1.7B | `Q6_K`, 1.43 GB | 32K | 582 | **100 tok/s** | 1,961 MiB | Exact `OK`; coherent CoT; 37 °C |
+| `unimerge-0.8b` — Uni-Merge-Qwen3.5-0.8B + mmproj | `Q8_0` + `mmproj-F16` | 16K | 894 | **170 tok/s** | 1,601 MiB | Read `BENCH 42` from a 256×256 PNG; 38 °C |
+| `unimerge-9b` — Uni-Merge-Qwen3.5-9B | `i1-IQ4_XS`, 6.21 GB | 16K, KV `q8_0` | 236 / 196 | **38.4 code / 38.3 FR** | 5,323 MiB | Coherent reasoning; 128-token cap filled by `<think>` (empty `content`); 60 °C |
+| `unimerge-9b` + Ornith DFlash `Q4_K_M` | `n-max=3` | 16K, KV `q8_0` | 125 / 184 | **60.7 code / 56.2 FR** | 7,343 MiB | Acceptance 0.70 code / 0.63 FR; 60 °C. FR run was English `<think>` reasoning, not final French output — re-test with `max_tokens=512` or `/no_think` before treating the +57 % vs `ornith` as final |
+| `dory2` — Dory2.0-4B, `num_loops=2` | `Q4_K_M`, 2.69 GB | 32K, `last_loop` KV | 199 | **36.9 tok/s** | 3,453 MiB | Coherent plan; 256-token cap filled by reasoning; 55 °C |
+| `dory2` — Dory2.0-4B, `num_loops=4` | `Q4_K_M`, 2.69 GB | 32K, `last_loop` KV | 118 | **22.9 tok/s** | 3,479 MiB | Coherent; ~38 % slower than 2 loops; 60 °C |
+
+**Dory2 loop A/B — hard EN coding/math prompt (train meeting + Python function, `max_tokens=1024`, `temperature=1.0`, `seed=42`):**
+
+| Loops | Decode | Tokens | Peak VRAM | Result |
+|---|---:|---:|---:|---|
+| 2 | **36.8 tok/s** | 1024 (cap) | 3,455 MiB | Reasoning derived the correct answer (`17/7 h` after 9:00 = ~11:25:43, `1020/7 km` ≈ 145.7 km) before hitting the cap; `content` empty |
+| 4 | 22.7 tok/s | 1024 (cap) | 3,481 MiB | Still setting up the solution at the cap; `content` empty; slower and more verbose |
+
+Both 2- and 4-loop modes consume the whole token budget in `<think>` reasoning on this prompt. At `max_tokens=2048`, 2 loops reached 36.2 tok/s and had already derived the answer plus started the Python function in reasoning; 4 loops reached 22.4 tok/s and was still designing the function interface; both still left `content` empty. Keep `num_loops=2` as default; 4 loops did not show a quality win in this test. The `dory2` launcher profile passes KV `q8_0` and passed a startup health check at 3,125 MiB; the benchmark rows above used the default f16 KV.
+
+**Step 4 — Peel Listen 1 (`71mb`, CPU ONNX via `sherpa-onnx`, 0 GPU):** transcribed the noisy EN sample exactly (`How many liters are there in 53 tablespoons?`) in ~3 s cold wall. Kept as always-ready CPU English voice-command ASR.
 
 ### 1.4 OCR — PaddleOCR-VL 1.8 / PP-OCRv6
 
@@ -291,8 +315,7 @@ ASR numbers are pre-x16/unspecified until the post-x16 run is tagged.
 NeuTTS Mini 1 is CPU-only (`libneutts.so` / ggml, no PyTorch or CUDA), so CUDA 12.8
 compatibility is moot and it cannot use the GTX 1080. CPU timings were taken with
 desktop load average 5–7 on the 4C/4T i7-6700K; expect ±30–50 % run-to-run noise.
-Both engines passed short EN/FR ASR content checks. Samples:
-`~/apps/TTS/newModels/neutts/bench_out/` vs `~/apps/TTS/newModels/neutts/reverb_bench_out/`.
+Both engines passed short EN/FR ASR content checks; sample outputs were compared in local benchmark directories.
 
 ### 1.7 KoboldCpp — port `5001` (optional RP/UI)
 
@@ -422,12 +445,12 @@ hit rate 33.33 %, mean `prefix_hit_ratio` 0.3333, proxy `latency_ms`
   `cuda/mmq/ds4_mmq.cu`, `ds4_rocm.cu` 0 hits. PR #1411 worktree
   `ds4_cuda.cu` 7 hits (shifted lines), `ds4_qwen4_cuda.cuh` 1 hit (line 364);
   PR #1411 changes only `ds4.c`.
-- Extensa opt-in patch: compiled with `/home/arco/cuda-12.8/bin/nvcc`
+- Extensa opt-in patch: compiled with CUDA 12.8 `nvcc`
   (V12.8.61, `sm_61`); `extensa-test` 82 PASS / 3 SKIP. See 4.5 for A/B.
 
 ### 4.5 Extensa MTP verify GDN graph A/B (`EXTENSA_MTP_GDN_GRAPH=0` vs `1`)
 
-Built `/home/arco/apps/extensa` (`6e01452`) with the patch, CUDA 12.8 `sm_61`.
+Built a local `extensa` checkout (`6e01452`) with the patch, CUDA 12.8 `sm_61`.
 Model `qwen4-35b-a3b-nvfp4` + DFlash2, `EXTENSA_CPU_THREADS=4
 EXTENSA_DISABLE_THP_PIN=1`, `--temp 0 --seed 42 --max-tokens 256`, fresh warm
 profile copy per run. Prompts: 3,751 tok (`--ctx 4096`) and 32,237 tok
@@ -464,6 +487,8 @@ profile copy per run. Prompts: 3,751 tok (`--ctx 4096`) and 32,237 tok
 - ASR WER on the 1,506 s post-x16 run not yet scored; speed is 243.8×.
 - OCR final 42-page run with the recommended config pending.
 - Kindi unverified (engine removed 2026-12-09).
+- Uni-Merge-9B FR decode was measured on English `<think>` reasoning (empty `content`); re-test with `max_tokens=512` or `/no_think` for final French output and quality.
+- Dory2 4-loop vs 2-loop quality is not established: both fill the token cap in reasoning (1024 and 2048 tested); re-test with a higher cap or reduced reasoning budget.
 - TTV has no sm_61 INT8 path yet.
 
 ## 6. Sources

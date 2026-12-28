@@ -14,7 +14,7 @@ flowchart LR
     Client["Clients / CLI / UI"] -->|":8080"| Strata["Strata (strata-qwen4)<br/>Qwen4 35B-A3B 32K"]
     Client -->|":8081"| Poly["PolyStrata (strata-poly)<br/>Qwen4 35B-A3B 128K BasinKV"]
     Client -->|":8084"| Ext["Extensa (dp4a)<br/>Qwen4 35B-A3B NVFP4 128K<br/>75 tok/s · 46 @16K"]
-    Client -->|":8082"| LlamaSrv["llama-server 80d05b1 sm_61<br/>18 profils (Spark, MiniCPM5, LFM2.5, Bolt, Ministral, Aion, Ornith, TwIL)"]
+    Client -->|":8082"| LlamaSrv["llama-server 80d05b1 sm_61<br/>22 profils (Spark, MiniCPM5, Minico, Uni-Merge, Dory2, LFM2.5, Bolt, Ministral, Aion, Ornith, TwIL)"]
     Client -->|":8093"| Kindi["Kindi 0.9 (optional)<br/>Bonsai 64K / Zero-Cool 12K / etc."]
     Client -->|":5001"| Kobold["KoboldCpp<br/>Gemma 4 / Aurum / Vision"]
     Client -->|":1234 / CLI"| TTI["TTI (sd.cpp f036d77)<br/>TwinFlow / Z-Image / Qwen-2.1-Turbo / FLUX.3 Klein"]
@@ -76,9 +76,13 @@ flowchart LR
 ### 2b. `llama-server` `sm_61` (`run_llama.sh`) — Port `8082`
 - **Binaire** : `$HOME/apps/llama-dflash2/build/bin/llama-server` (`80d05b1`, clean upstream, CUDA `sm_61`, `FORCE_MMQ=ON`, `FA_ALL_QUANTS=ON`, `--jinja -np 1 -ngl 999 -fa on -t 4`)
 - **Lanceur** : [run_llama.sh](scripts/run_llama.sh) (inclut la vérification LUKS et `check_gpu_free`)
-- **18 profils actifs** :
+- **22 profils actifs** :
   - `spark` (`64K`, `--reasoning-effort low`) : `Spark-X2.6-4B-abliterated-Q4_K_M.gguf` + `Spark-X2.6-4B-DSpark.gguf` (`--spec-type draft-dspark --spec-draft-n-max 7`, `6 265 MiB`, `59,5 tok/s`).
   - `minicpm5` (`32K`) : `MiniCPM5-2B-heretic-abliterated-Q6_K.gguf` + `MiniCPM5-2B-DSpark-Q8_0.gguf` (`--spec-type draft-dspark --spec-draft-n-max 7`, `3 803 MiB`, `115,9 tok/s`).
+  - `minico-m2.1` (`32K`) : `Minico-M2.1-1.7B-Q6_K.gguf` (`--no-reasoning-preserve`, `1 961 MiB`, `100 tok/s`).
+  - `unimerge-0.8b` (`16K`) : `Uni-Merge-Qwen3.5-0.8B-DomainMix-16in1-Q8_0.gguf` + `mmproj-F16.gguf` (`1 601 MiB`, `170 tok/s`, vision).
+  - `unimerge-9b` (`16K`) : `Uni-Merge-Qwen3.5-9B-DomainMix-16in1.i1-IQ4_XS.gguf` + `Ornith-1.5-9B-DFlash-Q4_K_M.gguf` (`--spec-type draft-dflash --spec-draft-n-max 3`, `7 343 MiB`, `60,7 code / 56,2 FR tok/s`).
+  - `dory2` (`32K`) : `Dory2.0-4B-Q4_K_M.gguf` with Dory2 fork (`dory2.num_loops=2`, `last_loop` KV, `3 453 MiB`, `36,9 tok/s`, EN-only).
   - `lfm25` (`128K`) : `lfm25-8b-abliterated-Q4_K_M.gguf` (`6 269 MiB`, `118,3 tok/s`).
   - `nemotron-bolt` (`32K`, `conversational_mode: true`) : `Nemotron-3.5-Bolt-E4B-Heretic-UD-Q4_K_XL.gguf` + `Nemotron-3.5-Bolt-E4B-DFlash-Q8_0.gguf` (`--spec-type draft-dflash --spec-draft-n-max 3`, `5 521 MiB`, `60,9 tok/s`, accept. `55,0 %`).
   - `ministral3` (`16K`) : `Ministral-3-8B-Uncensored.i1-Q4_K_M.gguf` (`6 081 MiB`, `29,2 tok/s`).

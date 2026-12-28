@@ -23,6 +23,11 @@ Legend:
 | `minicpm5` | `MiniCPM5-2B-heretic-abliterated-Q6_K.gguf` | [mradermacher/MiniCPM5-2B-heretic-abliterated-GGUF](https://huggingface.co/mradermacher/MiniCPM5-2B-heretic-abliterated-GGUF) | verify |
 | `minicpm5` drafter | `MiniCPM5-2B-DSpark-Q8_0.gguf` | [aj9o9/MiniCPM5-2B-DSpark-GGUF](https://huggingface.co/aj9o9/MiniCPM5-2B-DSpark-GGUF) | verify |
 | `minico-m2` | `Minico-M2-1.7B-Q8_0.gguf` | [Mincofficial/Minico-M2-1.7B-GGUF](https://huggingface.co/Mincofficial/Minico-M2-1.7B-GGUF) | direct |
+| `minico-m2.1` | `Minico-M2.1-1.7B-Q6_K.gguf` | [Mincofficial/Minico-M2.1-1.7B-GGUF](https://huggingface.co/Mincofficial/Minico-M2.1-1.7B-GGUF) | direct |
+| `unimerge-0.8b` | `unimerge-0.8b/gguf/Uni-Merge-Qwen3.5-0.8B-DomainMix-16in1-Q8_0.gguf` | [inclusionAI/Uni-Merge-Qwen3.5-0.8B-DomainMix-16in1](https://huggingface.co/inclusionAI/Uni-Merge-Qwen3.5-0.8B-DomainMix-16in1) (`gguf/`) | direct |
+| `unimerge-0.8b` mmproj | `unimerge-0.8b/gguf/mmproj-F16.gguf` | same repo (`gguf/`) | direct |
+| `unimerge-9b` | `Uni-Merge-Qwen3.5-9B-DomainMix-16in1.i1-IQ4_XS.gguf` | [ggufvault/Uni-Merge-Qwen3.5-9B-DomainMix-16in1-i1-GGUF](https://huggingface.co/ggufvault/Uni-Merge-Qwen3.5-9B-DomainMix-16in1-i1-GGUF) | verify |
+| `dory2` | `dory2/Dory2.0-4B-Q4_K_M.gguf` | [niruai/NVIDIA-Nemotron-Labs-Dory2.0-4B-GGUF](https://huggingface.co/niruai/NVIDIA-Nemotron-Labs-Dory2.0-4B-GGUF) | verify (needs Dory2 fork binary, branch `nemotron-academia` @ `c7a200958`) |
 | `lfm25` | `lfm25-8b-abliterated-Q4_K_M.gguf` | [DuoNeural/LFM2.5-8B-A1B-Abliterated-GGUF](https://huggingface.co/DuoNeural/LFM2.5-8B-A1B-Abliterated-GGUF) | verify |
 | `nemotron-bolt` | `Nemotron-3.5-Bolt-E4B-Heretic-UD-Q4_K_XL.gguf` | [grumd0/Nemotron-3.5-Bolt-E4B-Heretic-GGUF](https://huggingface.co/grumd0/Nemotron-3.5-Bolt-E4B-Heretic-GGUF) | verify |
 | `nemotron-bolt` drafter | `Nemotron-3.5-Bolt-E4B-MTP-Q8_0.gguf` | [nerun/Nemotron-3.5-Bolt-E4B-MTP-Drafter-GGUF](https://huggingface.co/nerun/Nemotron-3.5-Bolt-E4B-MTP-Drafter-GGUF) | direct |
@@ -128,6 +133,7 @@ commands. For other derived files, see the recipe column above and
 | Artifact | Local file | Source | Status |
 |---|---|---|---|
 | Fluid Speech Pro Q8_0 | `ASR/models/fluid-speech-pro-q8_0.gguf` | [Etherll/Fluid-Speech-Pro-GGUF](https://huggingface.co/Etherll/Fluid-Speech-Pro-GGUF) | verify (898 MiB, CC BY 4.0) |
+| Peel Listen 1 `71mb` (CPU ONNX) | `peel-listen-1/71mb/{encoder,decoder,joiner}.int8.onnx`, `tokens.txt` | [BananaPeelLabs/peel-listen-1](https://huggingface.co/BananaPeelLabs/peel-listen-1) | verify (4 files, `sherpa-onnx`, 0 GPU) |
 
 ## TTS — Reverb
 
