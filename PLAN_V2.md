@@ -2,7 +2,7 @@
 
 ## Execution Protocol — MANDATORY
 
-1. **Working Directory**: Execute ALL work inside `/home/arco/apps/sm61-ai-stack` (`$STACK`). Abort immediately if the current repository is not `sm61-ai-stack` (never touch `nvdriver-gp104-1080` or any other sibling directory).
+1. **Working Directory**: Execute ALL work inside `$STACK` (the `sm61-ai-stack` repository). Abort immediately if the current repository is not `sm61-ai-stack` (never touch `nvdriver-gp104-1080` or any other sibling directory).
 2. **Orchestrate, don't hoard**: You are the Principal Orchestrator (DeepSeek). You MUST delegate independent scopes to OpenCode subagents via the `task` / `subagent` tool (`explore` for read-only audits/research, `general` for file writes and scoped command execution) rather than executing all 5 repos sequentially in your main context window.
 3. **Parallelize per Wave**: For every Wave containing multiple independent scopes, dispatch ALL scopes in parallel by emitting their subagent calls in a **single batched turn**. Wait until **every** scope in Wave $N$ completes and passes verification before starting Wave $N+1$.
 4. **Strict Scope & File Isolation**: In each subagent prompt, supply ONLY that scope's context, exact shared contracts, and its **closed allowlist of writable files**. Subagents MUST NEVER create/edit any file outside their allowlist, anticipate another Wave, leave edits inside `.upstream-cache/`, or touch v1 artifacts (`PLAN.md`, `docs/upstream/`, `upstream-prs/`, `scripts/verify_upstream_packs.py`).
@@ -166,7 +166,7 @@ Execute **sequentially** inside `[Main Agent]`. Do NOT launch Wave 2 until every
   - **Contract**: Stdlib-only read-only validator accepting `--repo-root .` that checks:
     1. All 5 `upstream-prs-v2/{extensa,dunno-engine,sd-cpp,parakeet,audio-cpp}/manifest.json` exist and match the v2 schema (`disposition` enum, valid `source_inventory_ids` referencing `LOCAL_INVENTORY.json`, `requires_human_confirmation: true`, `patch_target` in `{"root","ggml","third_party/ggml"}`).
     2. Zero `Co-authored-by:` in any `*.md` / `*.patch` under `upstream-prs-v2/`.
-    3. Zero private local path leaks (`/home/arco`, `/mnt/ssd`, `arco@`) in any file under `upstream-prs-v2/` AND `docs/upstream-v2/`.
+    3. Zero private local path leaks (`/home/<user>`, `/mnt/ssd`, `user@`) in any file under `upstream-prs-v2/` AND `docs/upstream-v2/`.
     4. Every `PR_DIRECT` item has both a non-empty `patch_file` and `draft_file`; every `patch_file` passes `git -C <target_dir> apply --check <abs_patch>` where `<target_dir>` is `.upstream-cache/<mirror>` for `root`, or `.upstream-cache/<mirror>/<patch_target>` for submodule patches!
     5. Every `draft_file` exists, is non-empty, and never includes fabricated measurements or unflagged static-analysis claims.
   - **Pitfalls to avoid**: Do NOT modify `scripts/verify_upstream_packs.py` (v1 validator stays untouched). Strictly read-only execution.
@@ -278,7 +278,7 @@ Execute **sequentially** inside `[Main Agent]`. Do NOT launch Wave 2 until every
     1. Generate minimal, rebased unified patch(es) against `.upstream-cache/extensa` HEAD for each `PR_DIRECT` P0 item (e.g. `EXTENSA_DENSE_BF16=1` reject checks + tests; `flush_deferred_keep_err` early-exit leak fixes; `f32_shared_gate` bound — **one problem per patch**).
     2. For P1–P4 perf items still applicable on modularized HEAD, mark `NEEDS_REBENCH` (or `ISSUE_FIRST`), write focused `ISSUE-*.md` or `PR-*.md` drafts marked `NOT READY TO POST` until post-x16 paired A/B + `extensa-test` green.
     3. Write `bench-plan.md` covering `configure.py --cuda-arch=61`, `extensa-test` failure investigation (`run_prefill_misses` vs `run_grouped_misses`, `pa.is_partially_pinned()`), and idle 418/16K/32K A/B without regressing `sm_120a`.
-    4. Write `manifest.json` (`requires_human_confirmation: true`). Verify `git apply --check` for every `.patch` and zero `/home/arco`.
+    4. Write `manifest.json` (`requires_human_confirmation: true`). Verify `git apply --check` for every `.patch` and zero `/home/<user>`.
   - **Pitfalls to avoid**: Never bundle P0 hardening with P1–P4 perf. Exclude `SM61-033` (P5A negative) and `SM61-034` (`pr1411`). Restore `.upstream-cache/extensa` clean if touched.
   - **Verification**: `python3 -m json.tool upstream-prs-v2/extensa/manifest.json >/dev/null && for p in upstream-prs-v2/extensa/*.patch; do [ -e "$p" ] && git -C .upstream-cache/extensa apply --check "$PWD/$p"; done && echo EXTENSA_PACK_OK`
 
@@ -354,7 +354,7 @@ Execute **sequentially** inside `[Main Agent]`.
     done
     python3 scripts/verify_upstream_packs_v2.py --repo-root .
     python3 scripts/verify_upstream_packs.py --repo-root .   # confirm v1 stayed green
-    grep -rnE '/home/arco|/mnt/ssd|co-authored-by:' upstream-prs-v2 docs/upstream-v2 && exit 1 || echo "CLEAN_PRIVACY_AND_TRAILERS"
+    grep -rnE '/home/[^/ ]+|/mnt/ssd|co-authored-by:' upstream-prs-v2 docs/upstream-v2 && exit 1 || echo "CLEAN_PRIVACY_AND_TRAILERS"
     ```
 
 - [x] **Step 4.2 — Generate final human-executable `PR_ROADMAP_V2.md`**

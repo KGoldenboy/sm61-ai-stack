@@ -3,7 +3,7 @@
 # Contract: scripts/check-sm61-ptx.sh <file.cu|dir> [--compile-ptx <file.cu>]
 set -euo pipefail
 
-REQUIRED_NVCC="/home/arco/cuda-12.8/bin/nvcc"
+REQUIRED_NVCC="$HOME/cuda-12.8/bin/nvcc"
 NVCC_BIN=""
 CHECK_TMPDIR=""
 cleanup() {
@@ -27,7 +27,7 @@ Usage:
 
 Environment:
   NVCC  Optional nvcc override. Must exist and report CUDA release 12.8.
-        Defaults to /home/arco/cuda-12.8/bin/nvcc. CUDA 13.x is rejected.
+        Defaults to $HOME/cuda-12.8/bin/nvcc. CUDA 13.x is rejected.
 EOF
 }
 
@@ -462,7 +462,7 @@ compile_ptx() {
     local nvcc_log="$tmpdir/nvcc.log"
 
     local host_flags=()
-    local conda_cxx="${HOME:-/home/arco}/.conda/envs/sdbuild/bin/x86_64-conda-linux-gnu-g++"
+    local conda_cxx="${HOME:?HOME is not set}/.conda/envs/sdbuild/bin/x86_64-conda-linux-gnu-g++"
     if [[ -x "$conda_cxx" ]]; then
         host_flags=(-ccbin "$conda_cxx")
     else

@@ -66,10 +66,10 @@ run_expect_contains() {
 }
 
 # (f) Script hardcodes/verifies CUDA 12.8 path.
-if grep -q '/home/arco/cuda-12.8/bin/nvcc' "$CHECK"; then
-    ok "script references /home/arco/cuda-12.8/bin/nvcc"
+if grep -q '$HOME/cuda-12.8/bin/nvcc' "$CHECK"; then
+    ok "script references \$HOME/cuda-12.8/bin/nvcc"
 else
-    bad "script references /home/arco/cuda-12.8/bin/nvcc"
+    bad "script references \$HOME/cuda-12.8/bin/nvcc"
 fi
 
 # (a) Guarded sm_80 constructs pass.

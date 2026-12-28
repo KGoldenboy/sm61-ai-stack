@@ -6,7 +6,7 @@ import json
 import subprocess
 from pathlib import Path
 
-NVCC_SM61 = "/home/arco/cuda-12.8/bin/nvcc"
+NVCC_SM61 = str(Path.home() / "cuda-12.8/bin/nvcc")
 QWEN4_NVME = "/mnt/ssd/qwen4-nvme"
 PLE_IQ4_PATH = "/mnt/ssd/qwen4-nvme/qwen4-engram-ple-iq4.gguf"
 LLAMA_SWAP_URL = "http://127.0.0.1:8000"

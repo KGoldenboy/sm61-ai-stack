@@ -59,7 +59,7 @@ Fixed prompt, `temperature=0`, `seed=42`, `max_tokens=128`.
 
 - `bash -n scripts/run_llama.sh scripts/verify.sh scripts/bootstrap.sh`: PASS
 - `./scripts/verify.sh --lite`: PASS (all checks OK)
-- `./scripts/verify.sh` (full): all llama/OCR/scripts checks PASS; FAIL remains on pre-existing unrelated items: missing `/home/arco/apps/polystrata/build-sm61-mmq/strata-poly` and missing TTI `TwinFlow_Z_Image_Turbo_exp-Q5_0.gguf`.
+- `./scripts/verify.sh` (full): all llama/OCR/scripts checks PASS; FAIL remains on pre-existing unrelated items: missing `$HOME/apps/polystrata/build-sm61-mmq/strata-poly` and missing TTI `TwinFlow_Z_Image_Turbo_exp-Q5_0.gguf`.
 
 ## Not changed / known limits
 

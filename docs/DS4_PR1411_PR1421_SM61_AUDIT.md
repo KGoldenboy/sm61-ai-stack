@@ -2,7 +2,7 @@
 
 Scope D audit for the ds4 -> sm_61 port. Initial inspection of the ds4
 reference branches, local engine checkouts, and synthetic PTX checks with
-`/home/arco/cuda-12.8/bin/nvcc` (`V12.8.61`) was static and read-only. The
+`$HOME/cuda-12.8/bin/nvcc` (`V12.8.61`) was static and read-only. The
 Verification subsection in Section 4 records the subsequent CUDA 12.8 `sm_61`
 Extensa compile, unit suite, and A/B run. No model weights were modified;
 PR #1421 was not built.
@@ -201,8 +201,8 @@ Opt-in and default behavior:
 
 ### Verification, parity, and measured results (2026-12-18)
 
-- Built `/home/arco/apps/extensa` at `6e01452` with
-  `/home/arco/cuda-12.8/bin/nvcc` (`V12.8.61`, `-gencode
+- Built `$HOME/apps/extensa` at `6e01452` with
+  `$HOME/cuda-12.8/bin/nvcc` (`V12.8.61`, `-gencode
   arch=compute_61,code=sm_61`) and `/usr/bin/ninja`: build succeeded
   (`build/extensa`, `build/extensa-test`).
 - `build/extensa-test`: **82 PASS, 3 SKIP, ALL EXTENSA UNIT TESTS PASSED**.
@@ -267,7 +267,7 @@ Opt-in and default behavior:
 | Runtime-wrong host selector: GLM indexer WMMA | `ds4_cuda.cu:32811-32868` (`glm_indexer_scores_launch`); one-token Spark path at `32837-32849` is Spark-gated, but the general path `if (!g_quality_mode)` at `32850-32868` launches `glm_indexer_scores_wmma128_kernel<__half/float>` with no arch check. Kernel guard at `32665` is `__CUDA_ARCH__ >= 700`, so sm_61 gets an empty kernel. | Compile-safe but runtime-wrong on sm_61. | Gate WMMA dispatch by device capability / sm_61 and use scalar `glm_indexer_scores_f32_kernel<__half/float>` at `32871-32880` on sm_61. |
 | BF16 cuBLAS GEMM | `ds4_cuda.cu:29869-29930` (`ds4_gpu_glm53_matmul_bf16`): `n_rows <= 8` uses scalar `glm53_matvec_bf16_f32_kernel` at `29898-29905`; `n_rows > 8` allocates `__nv_bfloat16` (`29907-29910`), converts (`29911-29917`), and calls `cublasGemmEx(... CUDA_R_16BF, ..., CUDA_R_32F)` at `29920-29930`. | No BF16 tensor core / BF16 GEMM on sm_61; this path is unsupported on Pascal. Scanner also reports `__nv_bfloat16` at `29800,29907,29908` per contract policy. Note a synthetic `__nv_bfloat16` scalar conversion does compile to sm_61 PTX via software emulation in V12.8.61, so this is specifically a cuBLAS BF16 GEMM blocker, not a proof that every scalar BF16 header use fails. | Force `ds4_gpu_glm53_matmul_bf16` on sm_61 to scalar uint16/F32 matvec for all row counts, or convert to F32 and call FP32 SGEMM; never call BF16 `cublasGemmEx` on sm_61. |
 | `ds4_mistral5_cuda.cuh` (Shortcut MoE/MXFP4/GDP) | New 1753-line file. Scalar FP32/FP4 paths: MXFP4 LUT `m5_mxfp4_lut` at `55-58`, `mxfp4_dot2` at `1052-1080` uses `float2` + `fmaf` LUT, `moe_up_sqrelu_mxfp4_kernel` / `moe_down_accum_mxfp4_kernel` at `1106,1130`; router warp reduction `__shfl_down_sync` at `973-981`; GDP scan kernels at `315-500`; no WMMA/`mma.sync`/`cp.async`/`__syncwarp`/`__nv_bfloat16`. Scanner result: 0 hits. | No static sm_61 kernel-construction blocker. `__shfl_down_sync` synthetic sm_61 PTX uses `shfl.sync.down` and ptxas accepts it. Full file was not compiled. Runtime note: `m5_use_mxfp4_mmq()` delegates to `cuda_use_mxfp4_mmq()` (`ds4_cuda.cu:1286-1311`), which returns true when `ds4_mmq_init` succeeds and is not itself arch-gated; PR #1421 also adds `ds4_mmq_q8_0_dense_vec` dispatch (`ds4_cuda.cu:16428-16435`) and MXFP4 MMQ paths. Those need sm_61 parity validation. | Keep scalar `moe_up_sqrelu_mxfp4_kernel`/`moe_down_accum_mxfp4_kernel` (or `__dp4a`/FP32) path available on sm_61 and verify `cuda_use_mxfp4_mmq`/MMQ dispatch does not choose an unsupported fast path on sm_61. |
-| `__syncwarp()` risk | Uses in `cuda/mmq/ds4_mmq.cu:650,668,697,806,4032,4039`; `ds4_cuda.cu:12756,13693,14415,32799,32804`; `ds4_qwen4_cuda.cuh:38,64`. | Static risk listed by contract. Synthetic compile with `/home/arco/cuda-12.8/bin/nvcc -ptx -arch=sm_61` emitted `bar.warp.sync`/`shfl.sync.down` and `ptxas -arch=sm_61` accepted it. This does not prove the full PR translation units compile. | Run real `nvcc`/`ptxas` sm_61 compile in Wave 2; if a site fails, replace with predicated/scalar or explicit warp-uniform code. |
+| `__syncwarp()` risk | Uses in `cuda/mmq/ds4_mmq.cu:650,668,697,806,4032,4039`; `ds4_cuda.cu:12756,13693,14415,32799,32804`; `ds4_qwen4_cuda.cuh:38,64`. | Static risk listed by contract. Synthetic compile with `$HOME/cuda-12.8/bin/nvcc -ptx -arch=sm_61` emitted `bar.warp.sync`/`shfl.sync.down` and `ptxas -arch=sm_61` accepted it. This does not prove the full PR translation units compile. | Run real `nvcc`/`ptxas` sm_61 compile in Wave 2; if a site fails, replace with predicated/scalar or explicit warp-uniform code. |
 | `cuda/mmq/ds4_mmq.cu` and `cuda/mmq/ds4_mmq.h` | PR adds +267 lines; scanner on extracted PR file reports 0 hits for the six contract constructs; new Q8 short-batch dp4a/MMQ paths use `ggml_cuda_dp4a` and `__syncwarp`; includes Q8_1 scratch allocation in `ds4_mmq_init` (`ds4_mmq.cu:361-412`). | No pattern blocker; `__syncwarp` compile check and runtime Q8 parity needed. | Validate sm_61 build and compare Q8 dense short-batch outputs against existing warp scalar path; `__dp4a` is supported on sm_61. |
 | Absent contract constructs | `git grep -E` on `pr-1421` for `L2::256B`, `ld.global.nc.L1::no_allocate`, and `ld.global.nc` returns 0 matches in CUDA/C/C++ sources. `ds4_cuda.cu` scanner finds no L2/no_allocate hits. `ds4_qwen4_cuda.cuh:364` has one `__nv_bfloat16` read in a pre-existing template `TYPE == 30` branch, unchanged by PR #1421 (scanner reports it conservatively). | No new cache-hint patterns in PR #1421. | No action beyond checking whether BF16 model formats are exposed on sm_61; scalar reader is only compiled where template instantiations use it. |
 
@@ -303,7 +303,7 @@ scripts/check-sm61-ptx.sh --help
 
 Behavior:
 
-- Requires `NVCC=/home/arco/cuda-12.8/bin/nvcc` by default and rejects a
+- Requires `NVCC=$HOME/cuda-12.8/bin/nvcc` by default and rejects a
   binary whose `--version` does not contain `release 12.8`. An `NVCC` env
   override is accepted only if it exists and reports release 12.8; CUDA 13.x
   (`/opt/cuda/bin/nvcc`, V13.1.115 on this host) is rejected with nonzero
@@ -321,7 +321,7 @@ Behavior:
   evaluated as inverse. Empty directories and missing paths fail clearly.
   This is a conservative lexical policy gate, not a compiler.
 - `--compile-ptx <file.cu>` compiles with
-  `/home/arco/cuda-12.8/bin/nvcc -ptx -arch=sm_61` in a temp dir under
+  `$HOME/cuda-12.8/bin/nvcc -ptx -arch=sm_61` in a temp dir under
   `/tmp` (cleaned on exit), fails on nvcc error, and fails if generated PTX
   contains `.target sm_80`, `cp.async`, or `mma.sync`. On this host it passes
   `-ccbin` to the installed conda g++ 14 because nvcc 12.8 rejects system g++
@@ -345,7 +345,7 @@ Observed verification results (this workspace):
 - `scripts/check-sm61-ptx.sh /tmp/pr1421_ds4_mmq.cu`: 0 hits.
 - `scripts/check-sm61-ptx.sh /tmp/pr1421_ds4_qwen4_cuda.cuh`: 1 hit at
   line 364 (`__nv_bfloat16`, pre-existing file not changed by PR #1421).
-- Synthetic compile checks with `/home/arco/cuda-12.8/bin/nvcc`
+- Synthetic compile checks with `$HOME/cuda-12.8/bin/nvcc`
   (`V12.8.61`):
   - plain `add_one` kernel compiles to `.target sm_61` and passes
     `--compile-ptx`;
@@ -354,7 +354,7 @@ Observed verification results (this workspace):
     works on Pascal);
   - `__syncwarp()` + `__shfl_down_sync` emits `bar.warp.sync` /
     `shfl.sync.down` and passes `ptxas -arch=sm_61`.
-- `git -C /home/arco/apps/extensa apply --check
+- `git -C $HOME/apps/extensa apply --check
   patches/ds4-sm61/pr1411-gdn-cudagraph-mtp.patch`: passed.
 
 ### Static audit versus actual compile

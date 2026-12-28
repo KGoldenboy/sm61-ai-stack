@@ -7,7 +7,7 @@ schemas exactly; never read or write model weights.
 
 - GPU: NVIDIA GTX 1080 8 GB, `sm_61` Pascal. No Tensor Cores, no BF16, no
   `cp.async`, no WMMA, no `sm_80+` instructions.
-- CUDA compiler: `/home/arco/cuda-12.8/bin/nvcc` only (`V12.8.61`). Never use
+- CUDA compiler: `$HOME/cuda-12.8/bin/nvcc` only (`V12.8.61`). Never use
   `/opt/cuda` (CUDA 13.1 dropped `sm_61`).
 - CPU: Intel i7-6700K, 4 cores / 4 threads, AVX2, no AVX-512, 31 GiB RAM.
 - `/mnt/ssd` is non-LUKS and must keep at least 40 GiB free.
@@ -44,8 +44,8 @@ Rules:
   --control-vector-scaled <vec.gguf>:<scale>` launch flags (colon form, plus
   optional `--control-vector-layer-range A B`). Use `--method mean` for a
   deterministic sign. Resolve the generator binary from
-  `/home/arco/apps/llama.cpp-stock/build/bin/llama-cvector-generator` or
-  `/home/arco/apps/llama-qwen4/build/bin/llama-cvector-generator` (neither is
+  `$HOME/apps/llama.cpp-stock/build/bin/llama-cvector-generator` or
+  `$HOME/apps/llama-qwen4/build/bin/llama-cvector-generator` (neither is
   built yet), allow env override, and fail clearly when missing outside
   `--dry-run`. `--dry-run` performs no model load and writes no `.gguf`.
 - Known upstream limits: `llama-cvector-generator` only captures `l_out`
@@ -130,7 +130,7 @@ upstream timing fields only when present.
 ## Gem #4: sm_61 audit and PTX checker contracts
 
 `scripts/check-sm61-ptx.sh <file.cu|dir>`:
-- Requires `NVCC=/home/arco/cuda-12.8/bin/nvcc`; exits non-zero on CUDA 13.x.
+- Requires `NVCC=$HOME/cuda-12.8/bin/nvcc`; exits non-zero on CUDA 13.x.
 - Scans `.cu`/`.cuh` files for unguarded Pascal-incompatible constructs:
   `cp.async`, `mma.sync`, `wmma::`, `__nv_bfloat16`, `L2::256B`,
   `ld.global.nc.L1::no_allocate`.
@@ -152,7 +152,7 @@ runtime behavior change is opt-in via environment variables.
   against control mean, and writes metadata JSON plus raw `.f32`. Runtime is
   projection `y = y - scale * dot(dir, y) * dir`.
 - Local `llama-cvector-generator` source exists in both
-  `/home/arco/apps/llama-qwen4` and `/home/arco/apps/llama.cpp-stock` but no
+  `$HOME/apps/llama-qwen4` and `$HOME/apps/llama.cpp-stock` but no
   binary is built. Flags: `-m`, `--positive-file`, `--negative-file`,
   `--method {pca,mean}` (default `pca` random sign; use `mean`),
   `-o/--output`. Inputs must have equal non-empty line counts; generator skips

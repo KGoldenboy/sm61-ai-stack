@@ -30,8 +30,8 @@ set -euo pipefail
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 REPO_ROOT="$(cd "$SCRIPT_DIR/.." && pwd)"
 BUILD_PAIRS="$SCRIPT_DIR/steering-build-pairs.py"
-STOCK_GENERATOR="/home/arco/apps/llama.cpp-stock/build/bin/llama-cvector-generator"
-QWEN4_GENERATOR="/home/arco/apps/llama-qwen4/build/bin/llama-cvector-generator"
+STOCK_GENERATOR="$HOME/apps/llama.cpp-stock/build/bin/llama-cvector-generator"
+QWEN4_GENERATOR="$HOME/apps/llama-qwen4/build/bin/llama-cvector-generator"
 
 usage() {
   cat <<'EOF'
@@ -55,8 +55,8 @@ Environment:
 
 Generator resolution:
   $LLAMA_CVECTOR_GENERATOR, else
-  /home/arco/apps/llama.cpp-stock/build/bin/llama-cvector-generator, else
-  /home/arco/apps/llama-qwen4/build/bin/llama-cvector-generator
+  $HOME/apps/llama.cpp-stock/build/bin/llama-cvector-generator, else
+  $HOME/apps/llama-qwen4/build/bin/llama-cvector-generator
 
 Known limits:
   - llama-cvector-generator captures only l_out and aborts on qwen4exp, which

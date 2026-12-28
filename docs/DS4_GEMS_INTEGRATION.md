@@ -11,7 +11,7 @@ Related files:
 - `scripts/ds4_common.py` - shared constants and helpers (`NVCC_SM61`, path constants, JSONL append, VRAM helper)
 
 Hardware invariants: GTX 1080 8 GB (`sm_61`), CUDA 12.8 at
-`/home/arco/cuda-12.8/bin/nvcc` (never CUDA 13.x), i7-6700K 4C/4T, 31 GiB RAM.
+`$HOME/cuda-12.8/bin/nvcc` (never CUDA 13.x), i7-6700K 4C/4T, 31 GiB RAM.
 Never run `stage_models_nvme.sh` unchanged; keep at least 40 GiB free on
 `/mnt/ssd`.
 
@@ -46,8 +46,8 @@ bash scripts/run-steering-vector.sh \
 
 The wrapper resolves `llama-cvector-generator` from
 `LLAMA_CVECTOR_GENERATOR`, then
-`/home/arco/apps/llama.cpp-stock/build/bin/llama-cvector-generator`, then
-`/home/arco/apps/llama-qwen4/build/bin/llama-cvector-generator`. It uses
+`$HOME/apps/llama.cpp-stock/build/bin/llama-cvector-generator`, then
+`$HOME/apps/llama-qwen4/build/bin/llama-cvector-generator`. It uses
 `--method mean` for a deterministic sign and prints the colon-form flag
 `--control-vector-scaled OUT.cvec.gguf:SCALE` plus
 `--control-vector-layer-range A B`. Output paths inside the repository or
@@ -195,11 +195,11 @@ bash scripts/check-sm61-ptx.sh path/to/dir
 bash scripts/check-sm61-ptx.sh --compile-ptx path/to/file.cu
 
 # Validate the Extensa patch without modifying the engine tree
-git -C /home/arco/apps/extensa apply --check \
-  /home/arco/apps/sm61-ai-stack/patches/ds4-sm61/pr1411-gdn-cudagraph-mtp.patch
+git -C $HOME/apps/extensa apply --check \
+  $HOME/apps/sm61-ai-stack/patches/ds4-sm61/pr1411-gdn-cudagraph-mtp.patch
 ```
 
-The checker requires CUDA 12.8 (`/home/arco/cuda-12.8/bin/nvcc` or an override
+The checker requires CUDA 12.8 (`$HOME/cuda-12.8/bin/nvcc` or an override
 reporting release 12.8) and rejects CUDA 13.x. Scan mode reports unguarded
 `cp.async`, `mma.sync`, `wmma::`, `__nv_bfloat16`, `L2::256B`, and
 `ld.global.nc.L1::no_allocate`. `--compile-ptx` fails on nvcc errors or on
@@ -262,7 +262,7 @@ until a clean idle benchmark shows a benefit.
 - `bash tests/test_check_sm61_ptx.sh`: `PASS=25 FAIL=0`.
 - `py_compile` and `bash -n` passed for all added scripts.
 - `/mnt/ssd`: 167 GiB used, 50 GiB free; `/`: 496 GiB free.
-- `/home/arco/apps/TTI/models`: 39 symlinks, 0 broken.
+- `$HOME/apps/TTI/models`: 39 symlinks, 0 broken.
 - GPU idle at 3 MiB VRAM.
 - No model weights or `/mnt/ssd/qwen4-nvme` files were modified; no `.gguf`,
   `.bin`, or trace logs were created inside the repository.

@@ -133,8 +133,8 @@ Independent confirmation on GTX 1080 8 GB (`sm_61`, 130 W, CUDA 12.8, Core +100 
 
 Reproduce:
 ```bash
-/home/arco/apps/polystrata-stq/build-stq-sm61/strata-poly \
-  --model /home/arco/models/Qwen4-35B-A3B-Sushi-STQ-4bpw --model-format stq \
+$HOME/apps/polystrata-stq/build-stq-sm61/strata-poly \
+  --model $HOME/models/Qwen4-35B-A3B-Sushi-STQ-4bpw --model-format stq \
   --kv q8_0 --vram-budget-mib 7200 --max-context 8192 --prompt-batch 256 \
   --window 1 --no-draft --no-graphs --tokens @/tmp/opencode/niah4k.ids \
   --max-new 16 --eos-ids 248044,248046

@@ -4,7 +4,7 @@
 Checks the frozen v2 contract:
   1. all 5 manifests exist and match the manifest schema
   2. no Co-authored-by: trailer in any markdown or patch under upstream-prs-v2/
-  3. no private local paths in upstream-prs-v2/ or docs/upstream-v2/
+  3. no private local paths or user emails in upstream-prs-v2/ or docs/upstream-v2/
   4. PR_DIRECT items have patch + draft; every patch passes git apply --check
      against the right mirror (parent repo or submodule)
   5. every draft exists, is non-empty, has no placeholder markers, and includes
@@ -51,7 +51,7 @@ DISPOSITIONS = {
 }
 PATCH_TARGETS = {"root", "ggml", "third_party/ggml"}
 SHA_RE = re.compile(r"^[0-9a-f]{40}$")
-PRIVATE_RE = re.compile(r"/home/arco|/mnt/ssd|arco@")
+PRIVATE_RE = re.compile(r"/home/[^/\s]+|/mnt/ssd|[A-Za-z0-9._%+-]+@")
 PLACEHOLDER_RE = re.compile(r"\b(TODO|TBD|FIXME|PLACEHOLDER)\b|<fill", re.IGNORECASE)
 VERIFY_RE = re.compile(r"(verif|validat|not run|unverified|check)", re.IGNORECASE)
 
