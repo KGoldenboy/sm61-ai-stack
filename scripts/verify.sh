@@ -22,7 +22,7 @@ bad() { printf '  MISS %s\n' "$*"; fail=1; }
 echo "[verify] stack=$STACK_DIR apps=$APPS_ROOT"
 if (( LITE )); then
   echo "[verify] lite binaries"
-  bin="$APPS_ROOT/llama.cpp-stock/build/bin/llama-server"
+  bin="$APPS_ROOT/llama-dflash2/build/bin/llama-server"
   [[ -x "$bin" ]] && ok "$bin" || bad "$bin"
   echo "[verify] configs"
   cfg="$STACK_DIR/configs/llama-swap.yaml"
@@ -33,7 +33,7 @@ else
   POLYSTRATA_DIR="${POLYSTRATA_DIR:-$APPS_ROOT/polystrata}"
   echo "[verify] binaries"
   for bin in \
-    "$APPS_ROOT/llama.cpp-stock/build/bin/llama-server" \
+    "$APPS_ROOT/llama-dflash2/build/bin/llama-server" \
     "$APPS_ROOT/llama-qwen4/build/bin/llama-server" \
     "$STRATA_DIR/build-q4lite/strata" \
     "$POLYSTRATA_DIR/build-sm61-mmq/strata-poly" \

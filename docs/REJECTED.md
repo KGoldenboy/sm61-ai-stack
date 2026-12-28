@@ -117,3 +117,26 @@ slower, unstable, or not reproducible; it is not a guess.
 | LightOn raw on the text wall | 0 % in 4.1 s | empty output; PP-OCRv6 bands are the fallback |
 | `llama.cpp-stock` (`f5b4584`, no `fattn-d72-sm61`, `MMQ=OFF`) on PaddleOCR-VL 1.8 | 25.8 s vs **22.3 s** (+15.7 % slower) on 3-page bench (`cgv/medium`, `devis/clean`, `photo-oblique/medium`); 808.7 vs 915.1 tok/s PP, 206.1 vs 226.3 tok/s gen | lacks `fattn-d72-sm61` INT8 dp4a ViT attention and `MMQ=ON`; `build-fa72` stays faster at identical recall |
 | `ggml-org/GLM-OCR-GGUF` (`0.9B Q8_0` + `mmproj Q8_0`) on `f5b4584` | 25.50 s vs **22.3 s** (+14.3 % slower); recall **88.5 / 92.5 / 85.3 %** vs **99.6 / 99.3 / 98.5 %** | −7 to −13 pts recall loss on dense/oblique French docs, flattens HTML/Markdown tables, misreads (`Ragrége`) |
+
+## LLM — Sushi STQ-4 (`Qwen4-35B-A3B-Sushi-STQ-4bpw`, 2026-12-28)
+
+Independent confirmation on GTX 1080 8 GB (`sm_61`, 130 W, CUDA 12.8, Core +100 / Mem +984 OC active) of `polystrata-stq` / `stq-sm61` M6 results. Pack is 57 GB on disk: ~18.4 GiB active weights (15.15 GiB routed experts + ~2.8 GiB dense) + 38.15 GiB BF16 PLE n-gram shards read by `pread()`.
+
+| Run | Measured | Notes |
+|---|---|---|
+| Chat 35 + 128 tok (`--kv q8_0 --vram-budget-mib 7200 --prompt-batch 128 --window 1 --no-draft --no-graphs`) | prefill **36.4 tok/s**, decode **21.04 tok/s**, 50.4 % VRAM expert hit | peak VRAM **7,713 MiB**, peak RSS **11.8 GiB**, `Swaps: 0`; load 30.7 s; 10.97 GiB pinned cold-expert mirror |
+| 4K NIAH (3,622 tok) | prefill **101.3 tok/s**, decode **16.95 tok/s**, recall exact `tundra-copper-431` | peak VRAM **7,767 MiB**, peak RSS **13.5 GiB**, `Swaps: 0`; load 25.1 s |
+| 16K / 32K NIAH (recorded M6) | prefill **99.5 / 101.1 tok/s**, decode **15.94 / 16.83 tok/s**, recall exact | peak RSS **13.7 / 13.9 GiB**; 32K VRAM-tight (one prior signal-11 crash at 7,961 MiB) |
+| Quality (recorded M6 KLD vs BF16) | KLD **0.0356–0.0499**, top-1 **93.68–94.34 %** | Not demonstrated to beat Extensa NVFP4 or Strata `IQ4_XS` |
+
+**Decision: ARCHIVE / RECLAIM 57 GB (not adopted).** Decode is 16–21 tok/s vs Extensa `69–75` short / `45.7–49.0 @16K`, Strata `46.4–47.5`, PolyStrata `35.0`; prefill is `101` vs `332–702`. Quality does not clearly beat production champions, and the 57 GB pack also pressures 31 GiB RAM (loading moved ~1.5 GiB of other processes to swap while the process itself had `Swaps: 0`). Keep `polystrata-stq` / `stq-sm61` code for reference; the 57 GB model is safe to delete after confirming no further quality study is wanted.
+
+Reproduce:
+```bash
+/home/arco/apps/polystrata-stq/build-stq-sm61/strata-poly \
+  --model /home/arco/models/Qwen4-35B-A3B-Sushi-STQ-4bpw --model-format stq \
+  --kv q8_0 --vram-budget-mib 7200 --max-context 8192 --prompt-batch 256 \
+  --window 1 --no-draft --no-graphs --tokens @/tmp/opencode/niah4k.ids \
+  --max-new 16 --eos-ids 248044,248046
+```
+

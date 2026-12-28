@@ -14,7 +14,7 @@ flowchart LR
     Client["Clients / CLI / UI"] -->|":8080"| Strata["Strata (strata-qwen4)<br/>Qwen4 35B-A3B 32K"]
     Client -->|":8081"| Poly["PolyStrata (strata-poly)<br/>Qwen4 35B-A3B 128K BasinKV"]
     Client -->|":8084"| Ext["Extensa (dp4a)<br/>Qwen4 35B-A3B NVFP4 128K<br/>75 tok/s · 46 @16K"]
-    Client -->|":8082"| LlamaSrv["llama-server b12974 sm_61<br/>12 profils (Spark, MiniCPM5, LFM2.5, Bolt, Ministral, Aion, Ornith, TwIL)"]
+    Client -->|":8082"| LlamaSrv["llama-server 80d05b1 sm_61<br/>18 profils (Spark, MiniCPM5, LFM2.5, Bolt, Ministral, Aion, Ornith, TwIL)"]
     Client -->|":8093"| Kindi["Kindi 0.9 (optional)<br/>Bonsai 64K / Zero-Cool 12K / etc."]
     Client -->|":5001"| Kobold["KoboldCpp<br/>Gemma 4 / Aurum / Vision"]
     Client -->|":1234 / CLI"| TTI["TTI (sd.cpp f036d77)<br/>TwinFlow / Z-Image / Qwen-2.1-Turbo / FLUX.3 Klein"]
@@ -74,9 +74,9 @@ flowchart LR
 - **Qualité / tests** : 63/63 PASS (top-64 lm_head bit-exact sur 248 320 tokens, IDs greedy exacts, LUT E2M1 exacte sur les 16 codes) ; rapport complet : [extensa/SM61_DP4A_REPORT.md](extensa/SM61_DP4A_REPORT.md).
 
 ### 2b. `llama-server` `sm_61` (`run_llama.sh`) — Port `8082`
-- **Binaire** : `$HOME/apps/llama-qwen4/build/bin/llama-server` (`b12974`, branche `feat/spark-dspark-aion` `bce709a`, CUDA `sm_61`, `--jinja -np 1 -ngl 999 -fa on -t 4`)
+- **Binaire** : `$HOME/apps/llama-dflash2/build/bin/llama-server` (`80d05b1`, clean upstream, CUDA `sm_61`, `FORCE_MMQ=ON`, `FA_ALL_QUANTS=ON`, `--jinja -np 1 -ngl 999 -fa on -t 4`)
 - **Lanceur** : [run_llama.sh](scripts/run_llama.sh) (inclut la vérification LUKS et `check_gpu_free`)
-- **12 profils actifs** :
+- **18 profils actifs** :
   - `spark` (`64K`, `--reasoning-effort low`) : `Spark-X2.6-4B-abliterated-Q4_K_M.gguf` + `Spark-X2.6-4B-DSpark.gguf` (`--spec-type draft-dspark --spec-draft-n-max 7`, `6 265 MiB`, `59,5 tok/s`).
   - `minicpm5` (`32K`) : `MiniCPM5-2B-heretic-abliterated-Q6_K.gguf` + `MiniCPM5-2B-DSpark-Q8_0.gguf` (`--spec-type draft-dspark --spec-draft-n-max 7`, `3 803 MiB`, `115,9 tok/s`).
   - `lfm25` (`128K`) : `lfm25-8b-abliterated-Q4_K_M.gguf` (`6 269 MiB`, `118,3 tok/s`).

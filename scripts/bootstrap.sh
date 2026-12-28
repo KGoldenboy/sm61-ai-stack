@@ -44,8 +44,8 @@ fi
 [[ -n "${CUDA_HOME:-}" ]] || { echo "CUDA_HOME not found; install CUDA 12.8 or set CUDA_HOME" >&2; exit 1; }
 
 build_llama_stock_lite() {
-  local llama_dir="$APPS_ROOT/llama.cpp-stock"
-  local commit="f5b4584c7f76af92728f642124a0043436cafbc3"
+  local llama_dir="$APPS_ROOT/llama-dflash2"
+  local commit="80d05b1e6341d6b2c40833417e9b9ce9ea82d3b7"
   if [[ ! -d "$llama_dir/.git" ]]; then
     run git clone https://github.com/ggml-org/llama.cpp "$llama_dir"
   fi
@@ -53,7 +53,8 @@ build_llama_stock_lite() {
   run git -C "$llama_dir" checkout "$commit"
   run "${CMAKE:-cmake}" -S "$llama_dir" -B "$llama_dir/build" \
     -DCMAKE_BUILD_TYPE=Release -DBUILD_SHARED_LIBS=ON \
-    -DGGML_CUDA=ON -DGGML_CUDA_FA=ON -DGGML_CCACHE=ON \
+    -DGGML_CUDA=ON -DGGML_CUDA_FA=ON -DGGML_CUDA_FORCE_MMQ=ON \
+    -DGGML_CUDA_FA_ALL_QUANTS=ON -DGGML_CCACHE=ON \
     -DCMAKE_CUDA_ARCHITECTURES=61 -DLLAMA_CURL=OFF
   run "${CMAKE:-cmake}" --build "$llama_dir/build" --target llama-server -j "$(nproc)"
 }

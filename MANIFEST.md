@@ -8,7 +8,7 @@
 
 | Composant | Version | Commit / tag | Chemin |
 |---|---|---|---|
-| `llama-server` (`sm_61`) | upstream `master` | `f5b4584` (`#31234` + `#34122`); `llama-qwen4` `bce709a` fallback for `aion` | `$HOME/apps/llama.cpp-stock` |
+| `llama-server` (`sm_61`) | upstream `master` | `80d05b1` (clean upstream, `FORCE_MMQ=ON`, `FA_ALL_QUANTS=ON`; Aion upstream) | `$HOME/apps/llama-dflash2` |
 | Strata Qwen4 | 0.1.77 (upstream v0.2.29) | tag `v0.2.29`, `3f72fa2`; no patch | `$HOME/apps/strata-qwen4` |
 | PolyStrata | upstream `main` (`3649b66fa`, prod) + `poly.14` (`f145c0a`, tested) | `-DSTRATA_POLY_MMQ=ON`; native `--ple-gguf` (PR #496) | `$HOME/apps/polystrata` / `$HOME/apps/polystrata-poly14` |
 | Extensa | upstream `main` ≥ `f69677e` (`sm61-opt-v2`) + `v0.7.0` (`92f6e3e`, tested) | sm_61 dp4a backend upstream; `v0.7.0` requires `--kv-mode int8` on `sm_61` at `>=32K` | `$HOME/apps/extensa` / `$HOME/apps/extensa-v0.7.0` |
@@ -71,7 +71,7 @@
 | 8000 | Router `llama-swap` (OpenAI) |
 | 8080 | Strata Qwen4 32K |
 | 8081 | PolyStrata Qwen4 128K |
-| 8082 | `llama-server` `sm_61` (`run_llama.sh`, 18 profils ; `llama.cpp` `f5b4584`, `aion` fallback `llama-qwen4` `bce709a`) |
+| 8082 | `llama-server` `sm_61` (`run_llama.sh`, 18 profils ; `llama.cpp` `80d05b1`, `llama-dflash2`) |
 | 8084 | Extensa Qwen4 128K |
 | 8093 | Kindi (optionnel) |
 | 8095 | Reverb TTS `audiocpp_server` |

@@ -13,8 +13,7 @@ set -euo pipefail
 SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
 source "$SCRIPT_DIR/check_gpu_free.sh"
 
-_EXPLICIT_LLAMA_SERVER="${LLAMA_SERVER:-}"
-LLAMA_SERVER="${LLAMA_SERVER:-$HOME/apps/llama.cpp-stock/build/bin/llama-server}"
+LLAMA_SERVER="${LLAMA_SERVER:-$HOME/apps/llama-dflash2/build/bin/llama-server}"
 MODELS_DIR="${MODELS_DIR:-$HOME/apps/koboldcpp/models}"
 LUKS_MOUNT="${LUKS_MOUNT:-/mnt/backup}"
 
@@ -127,10 +126,6 @@ done
 
 IFS='|' read -r PROF MODEL_FILE DEFAULT_CTX DRAFT_FILE SPEC_TYPE SPEC_N_MAX MMPROJ_FILE LORA_FILE XFLAGS DESC <<< "$ENTRY"
 CTX="${CTX_OVERRIDE:-$DEFAULT_CTX}"
-
-if [[ "$PROF" == "aion" && -z "$_EXPLICIT_LLAMA_SERVER" ]]; then
-  LLAMA_SERVER="$HOME/apps/llama-qwen4/build/bin/llama-server"
-fi
 
 if [[ ! -x "$LLAMA_SERVER" ]]; then
   echo "Erreur: llama-server introuvable ou non exécutable : $LLAMA_SERVER" >&2
