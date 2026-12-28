@@ -21,6 +21,7 @@ Method: [`docs/BENCH_METHOD.md`](docs/BENCH_METHOD.md). Rejected tweaks:
 | `spark` | Spark-X2.6-4B abliterated `Q4_K_M` + DSpark-lite32K | 64K | **103.8 code / 58.5 prose** | 4,939 MiB | `dspark-lite32K` (209 MiB) n-max 3 + p-min 0.75; −1,114 MiB vs 1.2 GB DSpark |
 | `minicpm5` | MiniCPM5-2B heretic `Q6_K` + DSpark `Q8_0` | 32K | **200.7 code / 65.3 prose** (115.9 warm) | 3,819 MiB | `DS2-d2t98k-Q4_0`: 203.5 code / 63.3 prose (1.77 s load vs 3.78 s) |
 | `minico-m2` | Minico-M2-1.7B `Q8_0` | 32K | **84.0–86.0 tok/s** | 2,193 MiB | 2,996 tok/s PP, `<think>` levels |
+| `nanbeige` | Nanbeige4.3-3B looped `Q4_K_M` | 16K | **36.3 tok/s** | 3,985 MiB | PP 396 code / 300 FR (53/21 tok); 128-token cap filled by `<think>`, empty `content`; 41 °C |
 | `lfm25` | LFM2.5-8B-A1B MoE `Q4_K_M` | 128K | **118.3–119.7 tok/s** | 6,059 MiB | EN/FR, fully VRAM-resident (−218 MiB on `llama.cpp` `f5b4584`) |
 | `aurum` | Aurum-2B `Q8_0` | 64K | **98 tok/s** | 2.2 GiB | KV q8_0 |
 | `nemotron-bolt` | Nemotron-3.5-Bolt-E4B Heretic `UD-Q4_K_XL` + MTP `Q8_0` | 32K | **110.5 code / 55.6–56.9 prose** | 4,109–4,111 MiB | `nerun` MTP `Q8_0` (94 MiB), n-max 4 (n-max 3: 97.2 code / 56.9 prose); −1,430 MiB vs DFlash |

@@ -624,6 +624,15 @@
       "sha256": "77e6ac99f54f7c0fe001a372d51f95f63dd8cac3b1e96b844e705686a7b2c835"
     },
     {
+      "role": "llama/nanbeige",
+      "dest": "apps/koboldcpp/models/nanbeige4.3-3b/Nanbeige4.3-3B-Q4_K_M.gguf",
+      "status": "direct",
+      "repo": "Nanbeige/Nanbeige4.3-3B-GGUF",
+      "file": "Nanbeige4.3-3B-Q4_K_M.gguf",
+      "revision": "fe50591c889c2beeb957f0bc39a9bec23783846f",
+      "sha256": "13e6af49c47760a4f05cb438ca6d0828ff351f937e9f3fd78ae87a54b23c67d8"
+    },
+    {
       "role": "llama/unimerge-0.8b",
       "dest": "apps/koboldcpp/models/unimerge-0.8b/gguf/Uni-Merge-Qwen3.5-0.8B-DomainMix-16in1-Q8_0.gguf",
       "status": "direct",

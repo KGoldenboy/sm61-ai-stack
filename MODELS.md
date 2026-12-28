@@ -28,6 +28,7 @@ Legend:
 | `unimerge-0.8b` mmproj | `unimerge-0.8b/gguf/mmproj-F16.gguf` | same repo (`gguf/`) | direct |
 | `unimerge-9b` | `Uni-Merge-Qwen3.5-9B-DomainMix-16in1.i1-IQ4_XS.gguf` | [ggufvault/Uni-Merge-Qwen3.5-9B-DomainMix-16in1-i1-GGUF](https://huggingface.co/ggufvault/Uni-Merge-Qwen3.5-9B-DomainMix-16in1-i1-GGUF) | verify |
 | `dory2` | `dory2/Dory2.0-4B-Q4_K_M.gguf` | [niruai/NVIDIA-Nemotron-Labs-Dory2.0-4B-GGUF](https://huggingface.co/niruai/NVIDIA-Nemotron-Labs-Dory2.0-4B-GGUF) | verify (needs Dory2 fork binary, branch `nemotron-academia` @ `c7a200958`) |
+| `nanbeige` | `nanbeige4.3-3b/Nanbeige4.3-3B-Q4_K_M.gguf` | [Nanbeige/Nanbeige4.3-3B-GGUF](https://huggingface.co/Nanbeige/Nanbeige4.3-3B-GGUF) | direct |
 | `lfm25` | `lfm25-8b-abliterated-Q4_K_M.gguf` | [DuoNeural/LFM2.5-8B-A1B-Abliterated-GGUF](https://huggingface.co/DuoNeural/LFM2.5-8B-A1B-Abliterated-GGUF) | verify |
 | `nemotron-bolt` | `Nemotron-3.5-Bolt-E4B-Heretic-UD-Q4_K_XL.gguf` | [grumd0/Nemotron-3.5-Bolt-E4B-Heretic-GGUF](https://huggingface.co/grumd0/Nemotron-3.5-Bolt-E4B-Heretic-GGUF) | verify |
 | `nemotron-bolt` drafter | `Nemotron-3.5-Bolt-E4B-MTP-Q8_0.gguf` | [nerun/Nemotron-3.5-Bolt-E4B-MTP-Drafter-GGUF](https://huggingface.co/nerun/Nemotron-3.5-Bolt-E4B-MTP-Drafter-GGUF) | direct |
