@@ -31,6 +31,7 @@ else
   STRATA_DIR="${STRATA_DIR:-$APPS_ROOT/strata-qwen4}"
   if [[ ! -x "$STRATA_DIR/build-q4lite/strata" && -x "$APPS_ROOT/strata-qwen4-0177/build-q4lite/strata" ]]; then STRATA_DIR="$APPS_ROOT/strata-qwen4-0177"; fi
   POLYSTRATA_DIR="${POLYSTRATA_DIR:-$APPS_ROOT/polystrata}"
+  if [[ ! -x "$POLYSTRATA_DIR/build-sm61-mmq/strata-poly" && -x "$APPS_ROOT/polystrata-main/build-sm61-mmq/strata-poly" ]]; then POLYSTRATA_DIR="$APPS_ROOT/polystrata-main"; fi
   echo "[verify] binaries"
   for bin in \
     "$APPS_ROOT/llama-dflash2/build/bin/llama-server" \
