@@ -28,7 +28,7 @@ PROFILES=(
   "nemotron-bolt|Nemotron-3.5-Bolt-E4B-Heretic-UD-Q4_K_XL.gguf|32768|Nemotron-3.5-Bolt-E4B-MTP-Q8_0.gguf|draft-mtp|4|||--chat-template-kwargs {\"conversational_mode\":true}|Gemma 4 E4B Heretic UD-Q4_K_XL + MTP Q8_0 (94 MiB, FR/EN, tools)"
   "ministral3|Ministral-3-8B-Uncensored.i1-Q4_K_M.gguf|16384|||||||8B Ministral 3 Uncensored i1-Q4_K_M (idiomatic FR/EN, zero CoT)"
   "aion|Aion-1.0-Instruct-2.3B-Uncensored-AD-Q6_K.gguf|32768|||||||2.3B Aion Uncensored AD-Q6_K (zero-think fast EN/FR, LUKS symlink)"
-  "ornith|Ornith-1.5-9B-uncensored.i1-IQ4_XS.gguf|16384|Ornith-1.5-9B-DFlash-Q4_K_M.gguf|draft-dflash|||||9B Qwen3.5 IQ4_XS + DFlash Q4_K_M drafter (coding, agents, reasoning)"
+  "ornith|Ornith-1.5-9B-uncensored.i1-IQ4_XS.gguf|16384|Ornith-1.5-9B-DFlash-Q4_K_M.gguf|draft-dflash|5||||9B Qwen3.5 IQ4_XS + DFlash Q4_K_M drafter (coding, agents, reasoning; n-max5 +7.3%, spot-check prose/FR)"
   "ornith-32k|Ornith-1.5-9B-uncensored.i1-IQ4_XS.gguf|32768||||||--spec-type ngram-mod --spec-ngram-mod-n-match 12 --spec-ngram-mod-n-min 8 --spec-ngram-mod-n-max 16|9B Qwen3.5 IQ4_XS + ngram-mod, 32K, 0 MiB drafter (Stage 2A: 86.7 tok/s code, 5,397 MiB)"
   "ornith-64k|Ornith-1.5-9B-uncensored.i1-IQ4_XS.gguf|65536||||||--spec-type ngram-mod --spec-ngram-mod-n-match 12 --spec-ngram-mod-n-min 8 --spec-ngram-mod-n-max 16|9B Qwen3.5 IQ4_XS + ngram-mod, 64K, 0 MiB drafter (Stage 2 probe: 86.8 tok/s code, 6,101 MiB)"
   "ornith-128k|Ornith-1.5-9B-uncensored.i1-IQ4_XS.gguf|131072||||||--spec-type ngram-mod --spec-ngram-mod-n-match 12 --spec-ngram-mod-n-min 8 --spec-ngram-mod-n-max 16|9B Qwen3.5 IQ4_XS + ngram-mod, 128K, 0 MiB drafter (Stage 2 probe: 86.8 tok/s code, 7,509 MiB, ~683 MiB margin)"
