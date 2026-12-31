@@ -118,6 +118,35 @@ A/B/B/A, idle GPU, temperature 0 / greedy, same binary
 - `--hz` prefill is ~27–35 % slower than BF16 on all three models (271-token
   prompt): the prefill path unpacks/uses `pf_*`/cuBLAS staging rather than
   the megakernel GEMV.
+
+### SASS `sm_61` and 400-token confirmation (2026-12-31)
+
+`~/cuda-12.8/bin` has no `cuobjdump`; Triton's bundled
+`~/.local/lib/python3.13/site-packages/triton/backends/nvidia/bin/{cuobjdump,nvdisasm}`
+(Jan 2025, CUDA 12.x) disassembles the `ptxas` 12.8 `sm_61` cubins.
+`mega_step` SASS is also nearly identical:
+
+| Opcode (`mega_step`) | HZ1 | HZ2 |
+|---|---:|---:|
+| `LDS` | 513 | 513 |
+| `SHF` | 556 | 556 |
+| `PRMT` | 243 | 243 |
+| `FFMA` / `FMUL` | 1,502 / 907 | 1,502 / 907 |
+| `LDG.E.CI` | 385 | 345 |
+| `LDG.E.CG` | 915 | 915 |
+| `BRA` | 505 | 514 |
+
+Whole-file `LDG.E.CI|CG`: 2,182 (HZ1) vs 2,045 (HZ2). So the static SASS
+does not explain the 14 % either: it is dynamic memory behaviour (paired
+forward/backward streams) or LUT bank conflicts. All three models are far
+larger than the 2 MiB L2 (1.1–2.3 GB weights), so the smaller % gain on 0.6B
+is dilution by fixed per-token work, not L2 residency.
+
+400-token run on LFM3-1.7B (same 271-token prompt, ctx 1024): HZ2
+`60.98 tok/s` (`16.40 ms`), HZ1 `69.54 tok/s` (`14.38 ms`), identical output
+sha256; `AMAF_HZ2_ANCHORS=1` changes nothing (HZ2 `60.92`, HZ1 `69.53`).
+A true forward-only HZ2 test needs re-encoding the paired layout
+(`hgemv2.rs`), not just a decoder switch, so it is not done yet.
 - Codec: `amafloat verify` on BF16 vs `.amaf`: `286 tensors bit-identical,
   3.458 GB decoded in 1.81 s (1.91 GB/s)`; fresh `compress` `3.39 s`
   (`1.02 GB/s`), same `2.325 GB` / `67.23 %` and verify `OK`.

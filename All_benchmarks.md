@@ -282,11 +282,16 @@ on `ld.global.nc`, 32-bit Huffman buffer; HZ v1 beats HZ2 by 14 % on Pascal
 (`AMAF_HZ2=0`). Cross-check: Qwen3-0.6B BF16 143.2 → `--hz --spec`
 **267.5 tok/s** (HZ1 273.9), bit-exact, `--spec` works; Qwen3.5-0.8B BF16
 129.0 → HZ1 **131.4** vs HZ2 124.5; `--no-mega --hz` rejected.
-**Verdict:** working and bit-exact, but 10.76 bpw vs ~4–5 bpw for `dp4a`
-4-bit: keep only as BF16 reference/archive or an upstream Pascal report, not
-a daily engine. Note: `LiquidAI/LFM3-1.7B` current config uses
-`rope_type: proportional`, unsupported by AmaFloat 0.3.0; use the AmaFloat
-config with `--weights` for the BF16 baseline.
+400-token confirmation: HZ2 `60.98` vs HZ1 `69.54 tok/s`, identical sha256;
+`AMAF_HZ2_ANCHORS=1` no-op (`60.92` / `69.53`). `sm_61` SASS (`mega_step`)
+is nearly identical (HZ1/HZ2: 513/513 `LDS`, 556/556 `SHF`, 243/243 `PRMT`,
+1,502/1,502 `FFMA`, 385/345 `LDG.E.CI`, 505/514 `BRA`), so HZ2's loss is
+dynamic memory behaviour, not instruction count. **Verdict:** working and
+bit-exact, but 10.76 bpw vs ~4–5 bpw for `dp4a` 4-bit: keep only as BF16
+reference/archive or an upstream Pascal report, not a daily engine. Note:
+`LiquidAI/LFM3-1.7B` current config uses `rope_type: proportional`,
+unsupported by AmaFloat 0.3.0; use the AmaFloat config with `--weights` for
+the BF16 baseline.
 
 ### 1.3g New models — 2026-12-28
 
