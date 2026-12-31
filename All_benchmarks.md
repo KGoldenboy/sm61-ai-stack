@@ -316,8 +316,14 @@ dynamic memory behaviour, not instruction count. Non-repetitive prompt
 differs as expected). `--profile` (LFM3 HZ1 14.37 ms): `mlp.gate_up` 5.72 ms
 (HZ2 6.90, BF16 6.51), `mlp.down` 3.04, `lm_head` 1.95, `conv.in_proj` 1.29.
 `AMAF_HZ_GPS=4` (no rebuild): LFM3 HZ1 **71.4–71.5 tok/s** (+2.8 %), HZ2 65.2
-(+7 %); mixed on Qwen3.5-0.8B HZ1 (128.1 vs 130.3). `AMAF_HZ_SPLIT` is a
-no-op here (`split_ops=0`: split-K only when row groups < warps).
+(+7 %); mixed on Qwen3.5-0.8B HZ1 (128.1 vs 130.3). LFM3 HZ1 GPS sweep
+plateaus at 4 (1 = 69.93, 2 = 70.81, 4 = 71.43, 16 = 69.47 tok/s).
+`AMAF_HZ_SPLIT` is a no-op here (`split_ops=0`: split-K only when row groups
+< warps). Micro-pass via `AMAF_MEGA_PTX` (all bit-exact): shared `u32`
+`hz1_lut[256]` cuts static smem 3,888→1,328 B but decode is flat
+(69.4–69.5 vs 69.6 tok/s, profile identical); prescaled `t.wi` flat
+(69.47); `__ldg` on `w1`/`w2`/`inv_freq` slightly worse (68.93). `hz_half`
+has no local memory; the `st.local.f32` block is the unused split-K branch.
 `amafloat-serve --parallel 2 --hz` with HZ1 works (falls back from missing
 `mega_hz*_spec2` to the 4-token spec build). `--spec` is prompt-lookup
 drafting, hence its win is on repetitive prompts only. **Verdict:** working

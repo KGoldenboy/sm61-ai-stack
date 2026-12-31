@@ -212,7 +212,34 @@ exceed the 320 warps of the GTX 1080.
 | Qwen3.5-0.8B HZ2 GPS 4 vs 16 | 128.9 vs 123.6 (+4.4 %) |
 
 GPS 4 helps LFM3 HZ1 and HZ2 on the small models, but slightly hurts
-Qwen3.5-0.8B HZ1: not a universal default.
+Qwen3.5-0.8B HZ1: not a universal default. LFM3 HZ1 GPS sweep:
+1 = 69.93, 2 = 70.81, 4 = 71.43, 6 = 71.07, 8 = 70.92, 12 = 69.78,
+16 = 69.47, 24 = 68.70 tok/s (plateau at 4).
+
+### Micro-pass: `u32` LUT, prescaled `wi`, `__ldg` (2026-12-31)
+
+Tested via `AMAF_MEGA_PTX` (PTX compiled with `nvcc -arch=sm_60 -DHZ -DSW`
+plus the `uncached_loads` rewrite), `AMAF_HZ2=0`, LFM3-1.7B, 100 tok,
+identical output sha256 (`db804649…`) for every variant:
+
+| Variant | Regs / stack / spills | static smem | Decode |
+|---|---|---:|---:|
+| base (`mega_hz_sw`) | 128 / 80 B / 20·16 B | 3,888 B | 69.61–69.65 tok/s |
+| V1: shared `u32 hz1_lut[256]` | 128 / 80 B / 20·16 B | 1,328 B | 69.40–69.48 tok/s |
+| V2: V1 + prescaled `t.wi += 128` | 128 / 80 B / 20·16 B | 1,328 B | 69.47 tok/s |
+| V3: V2 + `__ldg` on `w1`/`w2`/`inv_freq` | 128 / 80 B / 20·16 B | 1,328 B | 68.93 tok/s |
+
+`--profile` on V1 is identical to base (`mlp.gate_up` 5.715 vs 5.717 ms,
+`lm_head` 1.945 vs 1.948 ms, total 14.363 vs 14.370 ms). So the `u16` LUT
+bank-sharing was not the bottleneck; no speed gain to keep. The `u32`
+experiment still confirms the `mega_hz_sw` static smem can drop from 3,888 B
+(7 template copies of `lut[256]`) to ~816 B by sharing the existing `u16`
+table at module scope like `hz2_lut` — worth keeping in PR #1 for smem
+headroom, with no index-math change.
+
+The 4× `st.local.f32` in `mega_hz_sw` PTX are at `mega.cu:1418` inside the
+`if (op.sp)` split-K branch (not executed: `split_ops=0`); the remaining
+20/16 B spills are in `logits_tail`. `hz_half` itself has no local memory.
 
 ### Upstream PR notes
 
@@ -226,6 +253,10 @@ Qwen3.5-0.8B HZ1: not a universal default.
   formula (first `partial_rotary_factor` pairs, exponent over full
   `head_dim`). Allowing `"proportional"` next to `"default"` in
   `llama.rs:lfm3()` is a one-word upstream fix.
+- Rebuild with the project-local `.cuda12-libs` dir: the full `cargo build`
+  was stopped during the unrelated heavy `candle-kernels` recompile, but a
+  direct `rustc -L native=.../.cuda12-libs -l curand -l nvrtc` link passes
+  and the existing binaries run with the pip libs on `LD_LIBRARY_PATH`.
 
 ## Reproduce
 
