@@ -332,7 +332,13 @@ reference/archive or an upstream Pascal report, not a daily engine. Note:
 `LiquidAI/LFM3-1.7B` current config uses `rope_type: proportional` (same
 numbers as the AmaFloat config; `lfm3()` already implements the formula, so
 it is a one-word upstream accept fix); use the AmaFloat config with
-`--weights` for the BF16 baseline.
+`--weights` for the BF16 baseline. Local PR #1 branch
+`feat/pascal-hz1-lfm3-rope` (`6501dc4`, not pushed): defaults `--hz` to HZ1
+on `cap < 70`, accepts LFM3 `proportional`, shares `hz1_lut` (static smem
+3,888→816 B). Direct `models/lfm3-1.7b-bf16 --hz` loads with its real
+config at 70.06 tok/s (non-repetitive sha `59de3986…`), `AMAF_HZ2=1` gives
+61.02 tok/s same sha, `--parallel 2 --hz` OK; unit tests pass except
+unrelated `grammar::tests::json_schema`.
 
 ### 1.4 OCR — PaddleOCR-VL 1.8 / PP-OCRv6
 

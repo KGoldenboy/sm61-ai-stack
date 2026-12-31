@@ -24,7 +24,9 @@ mkdir -p ~/apps/amafloat/.cuda12-libs
 ln -sf ~/.local/lib/python3.13/site-packages/nvidia/cuda_nvrtc/lib/libnvrtc.so.12 ~/apps/amafloat/.cuda12-libs/libnvrtc.so
 ln -sf ~/.local/lib/python3.13/site-packages/nvidia/curand/lib/libcurand.so.10 ~/apps/amafloat/.cuda12-libs/libcurand.so
 
-export RUSTFLAGS="-L native=$HOME/apps/amafloat/.cuda12-libs"
+# LIBRARY_PATH reaches the linker without changing Cargo's RUSTFLAGS fingerprint
+# (RUSTFLAGS would recompile candle-kernels and every dependency).
+export LIBRARY_PATH="$HOME/apps/amafloat/.cuda12-libs"
 export CUDA_ROOT=$HOME/cuda-12.8 CUDA_PATH=$HOME/cuda-12.8
 export AMAF_PTX_ARCH=60 CUDA_COMPUTE_CAP=70 CUDARC_CUDA_VERSION=12080
 export CC=$HOME/.conda/envs/sdbuild/bin/x86_64-conda-linux-gnu-gcc
@@ -253,10 +255,32 @@ The 4× `st.local.f32` in `mega_hz_sw` PTX are at `mega.cu:1418` inside the
   formula (first `partial_rotary_factor` pairs, exponent over full
   `head_dim`). Allowing `"proportional"` next to `"default"` in
   `llama.rs:lfm3()` is a one-word upstream fix.
-- Rebuild with the project-local `.cuda12-libs` dir: the full `cargo build`
-  was stopped during the unrelated heavy `candle-kernels` recompile, but a
-  direct `rustc -L native=.../.cuda12-libs -l curand -l nvrtc` link passes
-  and the existing binaries run with the pip libs on `LD_LIBRARY_PATH`.
+- Rebuild with the project-local `.cuda12-libs` dir: `LIBRARY_PATH` reaches
+  the linker without changing Cargo's fingerprint, so `cargo build --release
+  -p amafloat-cli -p amafloat-engine` succeeded without recompiling
+  `candle-kernels`; `RUSTFLAGS=-L ...` also links but invalidates all deps.
+
+### PR #1 local validation (branch `feat/pascal-hz1-lfm3-rope`, commit `6501dc4`)
+
+Changes: `fast/load.rs` defaults `hz2` to `cap >= 70` (`AMAF_HZ2=1/0`
+overrides), `llama.rs:lfm3()` accepts `rope_type: "proportional"`,
+`mega.cu` shares one `u16 hz1_lut[256]` for HZ1 (`gemv_hz` and `gemv_hz_t`).
+`ptxas -arch=sm_61`: `mega_hz_sw` static smem **3,888 → 816 B**, 128 regs,
+2 blocks/SM, same 20/16 B spills. Not pushed upstream yet.
+
+- Direct load of `models/lfm3-1.7b-bf16` with its real
+  `rope_type: proportional` config, `--hz` default on Pascal: selects
+  `mega_hz_sw` (static 816 B), 70.06 tok/s on the non-repetitive 256-token
+  prompt, sha256 `59de3986…` (same as BF16/HZ1 before); repetitive prompt
+  99 tok = **69.84 tok/s**.
+- `AMAF_HZ2=1`: selects `mega_hz2_sw`, same sha256 `59de3986…`, 61.02 tok/s
+  non-repetitive / **61.09 tok/s** repetitive.
+- `amafloat-serve --parallel 2 --hz` (default HZ1): two concurrent requests
+  answered OK, `mega_hz` static 784 B.
+- `cargo test -p amafloat-core -p amafloat-cli -p amafloat-gpu --release`:
+  all pass. `cargo test -p amafloat-engine --no-default-features`: 60 pass,
+  1 failure `grammar::tests::json_schema` (unrelated grammar test, untouched
+  files).
 
 ## Reproduce
 

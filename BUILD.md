@@ -136,7 +136,7 @@ git checkout e0a1452
 mkdir -p "$HOME/apps/amafloat/.cuda12-libs"
 ln -sf ~/.local/lib/python3.13/site-packages/nvidia/cuda_nvrtc/lib/libnvrtc.so.12 ~/apps/amafloat/.cuda12-libs/libnvrtc.so
 ln -sf ~/.local/lib/python3.13/site-packages/nvidia/curand/lib/libcurand.so.10 ~/apps/amafloat/.cuda12-libs/libcurand.so
-export RUSTFLAGS="-L native=$HOME/apps/amafloat/.cuda12-libs"
+export LIBRARY_PATH="$HOME/apps/amafloat/.cuda12-libs"
 export CUDA_ROOT=$HOME/cuda-12.8 CUDA_PATH=$HOME/cuda-12.8
 export AMAF_PTX_ARCH=60 CUDA_COMPUTE_CAP=70 CUDARC_CUDA_VERSION=12080
 export CC=$HOME/.conda/envs/sdbuild/bin/x86_64-conda-linux-gnu-gcc
