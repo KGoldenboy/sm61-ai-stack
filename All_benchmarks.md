@@ -1,6 +1,6 @@
 # All benchmarks — current models
 
-Last updated: **2026-12-28**
+Last updated: **2026-12-31**
 Hardware: **GTX 1080 8 GB (sm_61)**, i7-6700K 4C/4T, 31 GiB DDR4-2666, NVMe,
 **PCIe Gen3 x16** (post-fix; idle Gen1 = ASPM).  
 Method: [`docs/BENCH_METHOD.md`](docs/BENCH_METHOD.md). Rejected tweaks:
@@ -21,7 +21,7 @@ Method: [`docs/BENCH_METHOD.md`](docs/BENCH_METHOD.md). Rejected tweaks:
 | `spark` | Spark-X2.6-4B abliterated `Q4_K_M` + DSpark-lite32K | 64K | **103.8 code / 58.5 prose** | 4,939 MiB | `dspark-lite32K` (209 MiB) n-max 3 + p-min 0.75; −1,114 MiB vs 1.2 GB DSpark |
 | `minicpm5` | MiniCPM5-2B heretic `Q6_K` + DSpark `Q8_0` | 32K | **200.7 code / 65.3 prose** (115.9 warm) | 3,819 MiB | `DS2-d2t98k-Q4_0`: 203.5 code / 63.3 prose (1.77 s load vs 3.78 s) |
 | `minico-m2` | Minico-M2-1.7B `Q8_0` | 32K | **84.0–86.0 tok/s** | 2,193 MiB | 2,996 tok/s PP, `<think>` levels |
-| `nanbeige` | Nanbeige4.3-3B looped `Q4_K_M` | 16K | **36.3 tok/s** | 3,985 MiB | PP 396 code / 300 FR (53/21 tok); 128-token cap filled by `<think>`, empty `content`; 41 °C |
+| `nanbeige` | Nanbeige4.3-3B looped `Q4_K_M` + DFlash2 `Q4_K_M` (n-max 7) | 16K | **~55 tok/s** code | 5,163 MiB | +51 % vs 36.3 tok/s (draft accept 0.441, mean len 4.09); 700-token cap filled by `<think>` by default, `--reasoning-budget 0` gives clean content |
 | `lfm25` | LFM2.5-8B-A1B MoE `Q4_K_M` | 128K | **118.3–119.7 tok/s** | 6,059 MiB | EN/FR, fully VRAM-resident (−218 MiB on `llama.cpp` `f5b4584`) |
 | `aurum` | Aurum-2B `Q8_0` | 64K | **98 tok/s** | 2.2 GiB | KV q8_0 |
 | `nemotron-bolt` | Nemotron-3.5-Bolt-E4B Heretic `UD-Q4_K_XL` + MTP `Q8_0` | 32K | **110.5 code / 55.6–56.9 prose** | 4,109–4,111 MiB | `nerun` MTP `Q8_0` (94 MiB), n-max 4 (n-max 3: 97.2 code / 56.9 prose); −1,430 MiB vs DFlash |
@@ -31,10 +31,24 @@ Method: [`docs/BENCH_METHOD.md`](docs/BENCH_METHOD.md). Rejected tweaks:
 | `ornith-vl` | Ornith-1.5-9B `i1-IQ4_XS` + DFlash + mmproj `Q8_0` | 16K | **55.0 tok/s** | 8,001 MiB peak | `-ctkd q4_0 -ctvd q4_0` required; real 256×256 PNG verified 2026-12-28 |
 | `twil` | TwIL-8B Heretic `Q4_K_M` | 16K | **45.0–55.6 tok/s** edit/code | 5,849 MiB | KV q8_0, ngram-mod 12/8/16; NIAH 4/4 |
 | `twil-hermes` | TwIL-8B + Harbor Hermes LoRA | 16K | **24.6 tok/s** | 6,053 MiB | LoRA F16 merge abandoned (see rejected) |
-| `voltron-1.1` | Voltron-1.1-Mini Uncensored `AD-Q6_K` | 32K | **80.1 tok/s** | 1,967 MiB | LUKS symlink |
+| `voltron-1.4` | Voltron-1.4-Mini `Q8_0` | 32K | **~75 tok/s** | 2,069 MiB | Replaces 1.1; 700-token cap filled by `<think>` by default, `--reasoning-budget 0` clean |
+| `occ-4b` | OCC-4B `Q6_K` | 16K | **~43 tok/s** | 3,981 MiB | RAG/tools; multi-turn JSON 2/2 valid (respects `max_results`, adds language/year filters); `--reasoning-budget 0` |
+| `minicpm5-15b` | MiniCPM5-15B-A2.5B MoE `Q4_K_M` + DSpark `Q4_K_M` | 16K | **39.4 tok/s** | 7,233 MiB | `--n-cpu-moe 12`, draft accept 0.913, `--chat-template-kwargs {"enable_thinking":false}`; kept (n-cpu-moe 10: 40.8 tok/s, 7,815 MiB) |
+| `qwythos-9b` | Qwythos-9B-v2 MTP `Q4_K_M` | 16K | **35.2 tok/s** | 5,913 MiB | native MTP `draft-mtp` n-max 3, accept 0.452; FR clean with `--reasoning-budget 0` |
 | `lfm3-atomic` | LFM3-1.7B Uncensored `AD-Q6_K` | 32K | **95.1 tok/s** | 1,967 MiB | LUKS symlink |
 
 Run: `./scripts/run_llama.sh <profile>` · full list: `./scripts/run_llama.sh list`
+
+**2026-12-31 8K mini-bench (ctx 8192, `--reasoning-budget 0`, temperature 0, seed 42, 120 tok max, single cold run per prompt):**
+
+| Profile | Code tok/s | FR tok/s | JSON tok/s | VRAM | Notes |
+|---|---:|---:|---:|---:|---|
+| `nanbeige` + DFlash2 | **55.3** | 25.1 | 59.2 | 4,271 MiB | FR slower (draft less effective on prose) |
+| `voltron-1.4` Q8_0 | **73.6** | 77.1 | 74.2 | 2,001 MiB | fastest, tiny |
+| `occ-4b` Q6_K | **43.7** | 43.5 | 41.4 | 3,687 MiB | JSON clean |
+| `unimerge-9b` + DFlash | 46.8 | **44.4** | 58.8 | 7,173 MiB | FR content 486 chars (gap closed with `--reasoning-budget 0`) |
+| `dory2` 2 loops | 30.5 | 33.5 | 29.6 | 2,765 MiB | |
+| `dory2` 4 loops | 30.6 | 33.3 | 29.6 | 2,765 MiB | throughput/VRAM identical; quality not assessed |
 
 **2026-12-28 `llama-dflash2 80d05b1` spot checks (GTX 1080 8 GB, `temperature=0`, `seed=42`, in-window P2 `clocks.mem` 5,005 MHz, 130 W):**
 
@@ -364,6 +378,25 @@ Both engines passed short EN/FR ASR content checks; sample outputs were compared
 
 > **2026-12-28 post-repaste + `+100/+984` OC canary (single cold runs, `TTI_FAN_HELPER=/nonexistent` so no fan ramp; in-window P2 `clocks.mem` 5,005 MHz, 130 W, GPU idle before each run, seed 42):** TTI `klein2 --i8` 512², 1 run: sampling **5.64 s**, VAE 0.52 s, wall **8.99 s** (VRAM peak 3,565 MiB, SM med 1,632 MHz, 57–59 °C, 80.4 W med / 130.3 W max) vs 4.61 s warm second run above — not directly comparable (cold process load, no fan ramp); do not replace the warm rows. Process `Swaps: 0`.
 
+### 2026-12-31 TTI smoke tests (single cold runs, seed 42, `sd.cpp-sm61-head` unless noted)
+
+| Profile / setup | Res | Steps | Wall | Result |
+|---|---|---:|---:|---|
+| `ideogram` + TurboTime v1 + TE abliterated v2 | 512² | 4 | **13.84 s** (TE GPU + `--flash-attn on`: encode_prompt 1.67 s vs 8.58 s on CPU) | 408/408 LoRA tensors; clean (single fox); `--flash-attn te=on` on CPU is slower (11.43 s) |
+| `ideogram` + TurboTime v1 + TE abliterated v2 | 1024² | 4 | **50.58 s** (TE CPU) / **62.66 s** (TE GPU + FA, seed 123) | vs 85.86 s (12 steps) = −41 %; seed 42 gives 2 merged foxes, seed 123 gives 1 clean fox; 6 steps still 2 foxes (seed-specific, not step count); TE GPU helps at 512² (13.84 s) but is neutral/slower at 1024² (encode_prompt 9.89 s, no OOM) |
+| `turbo` + `taeqi2_1` + spectrum | 512² | 8 | 18.30 s | clean typography (`CAFE PARIS`) |
+| `omni` + DMD2 v1_5 (`--sigmas 1.0,0.5,0.0`) + TAE | 512² | 2 | 15.28 s via `run-tti.sh omni --tae` (`sd.cpp-sm61`) | clean scene + sign; 256/256 LoRA; without fixed sigmas output is blurry/unusable |
+| `omni` + DMD2 v1_5 (`--sigmas 1.0,0.5,0.0`) + TAE | 1024² | 2 | **18.61 s** | vs 47.99 s (8 steps) = −61 %; minor duplicate secondary text on cabinet |
+| `fibo-edit` (Fibo 2.0 Edit-Turbo Q4_0 + Qwen3-VL-4B-Instruct-Uncensored AD-Q4_K + mmproj F16 + flux2-vae, `sd.cpp-sm61-head`) | 512² | 4 | 29.87 s direct / 38.28 s via `run-tti.sh fibo-edit` | edit applied (deep forest green, text preserved) |
+| `run-tti.sh sr -i img.png` (Kandinsky ImageSR DGL 2×, x1-Q8_0 + `flux1_ae.safetensors`) | 512²→1024² | 1 step | 13.54 s direct / 13.93 s via `sr` | architecture supported on `sd.cpp-sm61-head`; clean upscale; `--4x` untested |
+| `omni -r img.png` (edit mode, mmproj Qwen-Image-2.1) | 512² | 2 | 24.3 s | foreground chalkboard edited (BONJOUR…), main sign unchanged; secondary text garbled |
+| Ming-Image-0.2-Design (DiT Q4_K_M + Ling-Mini-2.0 Q3_K_M + Ming VAE + tokenizer, TE CPU) | 512² | 12 | 49.23 s | `sd.cpp-sm61-head` supports 0.2 (`ming_image_flow`); RGBA cat sticker clean |
+| `serve omni --tae` + `omni --warm` | 512² | 2 | **6.09 s** warm (server load excluded) | warm path OK |
+
+> Ideogram DMD2-2steps (`linoyts/Ideogram-4.6-dev-DMD2-2steps`) rejected: `LoRA has no matching model weights` (Diffusers `to_q/to_k/to_v` keys); removed. Qwen-Image-2.1 DMD2 v1_5 works (256/256).
+> `fibo-edit` requires `mmproj-F16.gguf` from `unsloth/Qwen3-VL-4B-Instruct-GGUF` (hidden 2560; the Klein mmproj is hidden 4096 and fails). Fibo licence: CC BY-NC 4.0.
+
+
 ## 3. TTV / I2V — `sd.cpp` (video)
 
 Binary: `sd.cpp-sm61/build-sm61/bin/sd-cli` (défaut depuis 2026-12-10 ; rollback `TTV_BIN_DIR=$HOME/apps/TTI/sd.cpp/build-cuda/bin`). GPU idle, fan 75 %, seed 42. Le sampling de `fast` a varié de 11 à 23 s : le run à 23 s avait un step 1 à 16,3 s/it (page faults `--mmap` après éviction du page cache par RelayVSR/VACE), pas un throttling — le VAE juste après était à 71,4 s.
@@ -488,8 +521,8 @@ profile copy per run. Prompts: 3,751 tok (`--ctx 4096`) and 32,237 tok
 - ASR WER on the 1,506 s post-x16 run not yet scored; speed is 243.8×.
 - OCR final 42-page run with the recommended config pending.
 - Kindi unverified (engine removed 2026-12-09).
-- Uni-Merge-9B FR decode was measured on English `<think>` reasoning (empty `content`); re-test with `max_tokens=512` or `/no_think` for final French output and quality.
-- Dory2 4-loop vs 2-loop quality is not established: both fill the token cap in reasoning (1024 and 2048 tested); re-test with a higher cap or reduced reasoning budget.
+- Uni-Merge-9B FR: closed 2026-12-31 with `--reasoning-budget 0` (44.4 tok/s, 486-char French answer).
+- Dory2 4-loop vs 2-loop: **UNVERIFIED** — the 2026-12-31 runs emitted identical outputs (184/525/62 chars) and speed (~30.5 tok/s) with a `DEPRECATED: --override-kv specified multiple times` warning, so the 4-loop override likely did not apply (both k=2). Keep default k=2; re-test with a single `--override-kv` to establish 2 vs 4 loops.
 - TTV has no sm_61 INT8 path yet.
 
 ## 6. Sources

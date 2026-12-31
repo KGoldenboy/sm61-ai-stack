@@ -8,6 +8,7 @@
 #   ./run_llama.sh spark --reasoning off
 #   ./run_llama.sh minicpm5 --port 8085
 #   ./run_llama.sh lfm25 --ctx 65536
+#   ./run_llama.sh nanbeige --reasoning-budget 0   # borne le <think> (0 = réponse directe)
 set -euo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
@@ -26,7 +27,7 @@ PROFILES=(
   "unimerge-0.8b|unimerge-0.8b/gguf/Uni-Merge-Qwen3.5-0.8B-DomainMix-16in1-Q8_0.gguf|16384||||unimerge-0.8b/gguf/mmproj-F16.gguf|||0.8B Qwen3.5 16-in-1 Q8_0 + mmproj-F16 (1.6 GiB multimodal, 170 tok/s)|"
   "unimerge-9b|Uni-Merge-Qwen3.5-9B-DomainMix-16in1.i1-IQ4_XS.gguf|16384|Ornith-1.5-9B-DFlash-Q4_K_M.gguf|draft-dflash|3||||9B Qwen3.5 16-in-1 i1-IQ4_XS + Ornith DFlash (60.7/56.2 tok/s, 7.3 GiB)|"
   "dory2|dory2/Dory2.0-4B-Q4_K_M.gguf|32768||||||--override-kv dory2.num_loops=int:2,dory2.recurrent_kv_cache_mode=str:last_loop|4B Dory 2.0 Q4_K_M looped GDP (k=2, 37 tok/s, 3.45 GiB, EN-only)|$HOME/apps/llama-dory2/build-cuda/bin/llama-server"
-  "nanbeige|nanbeige4.3-3b/Nanbeige4.3-3B-Q4_K_M.gguf|16384|||||||Nanbeige 3B looped Q4_K_M (code/agents, 16K KV q8_0)"
+  "nanbeige|nanbeige4.3-3b/Nanbeige4.3-3B-Q4_K_M.gguf|16384|new-dec26/nanbeige4.3-3b-dflash2/Nanbeige4.3-3B-Dflash2-Q4_K_M.gguf|draft-dflash2|7||||Nanbeige 3B looped Q4_K_M + DFlash2 Q4_K_M n-max7 (code ~55 tok/s, 5163 MiB, accept 0.44)"
   "lfm25|lfm25-8b-abliterated-Q4_K_M.gguf|131072|||||||8.3B/1.5B-active LFM2 MoE Q4_K_M (128K VRAM-resident, EN/FR)"
   "aurum|Aurum-2B-Q8_0.gguf|65536|||||||2B Qwen3.5 Q8_0 (2.2 GiB, 98+ tok/s, KV q8_0 at 64K/128K)"
   "nemotron-bolt|Nemotron-3.5-Bolt-E4B-Heretic-UD-Q4_K_XL.gguf|32768|Nemotron-3.5-Bolt-E4B-MTP-Q8_0.gguf|draft-mtp|4|||--chat-template-kwargs {\"conversational_mode\":true}|Gemma 4 E4B Heretic UD-Q4_K_XL + MTP Q8_0 (94 MiB, FR/EN, tools)"
@@ -39,7 +40,10 @@ PROFILES=(
   "ornith-vl|Ornith-1.5-9B-uncensored.i1-IQ4_XS.gguf|16384|Ornith-1.5-9B-DFlash-Q4_K_M.gguf|draft-dflash|3|Ornith-1.5-9B-uncensored.mmproj-Q8_0.gguf||-ctkd q4_0 -ctvd q4_0|9B Qwen3.5 IQ4_XS + DFlash Q4_K_M + mmproj Q8_0 (multimodal vision)"
   "twil|TwIL-8B-Q4_K_M-verbose-heretic.gguf|16384||||||--spec-type ngram-mod --spec-ngram-mod-n-match 12 --spec-ngram-mod-n-min 8 --spec-ngram-mod-n-max 16|8.8B Granite 4.2 Heretic Q4_K_M + ngram-mod (cyber, RE, STEM reasoning; KV q8_0 global)"
   "twil-hermes|TwIL-8B-Q4_K_M-verbose-heretic.gguf|16384|||||TwIL-8B-harbor-hermes-lora-F16.gguf|-ctk q4_0 -ctv q4_0|8.8B Granite 4.2 Heretic Q4_K_M + Harbor Hermes LoRA"
-  "voltron-1.1|Voltron-1.1-Mini-Uncensored-AD-Q6_K.gguf|32768|||||||2.0B LFM3 Voltron 1.1 Uncensored AD-Q6_K (AtomicChat, LUKS symlink)"
+  "voltron-1.4|new-dec26/voltron-1.4-mini/voltron-1.4-mini-Q8_0.gguf|32768|||||||2.0B LFM3 Voltron 1.4 Mini Q8_0 (~75 tok/s, 2069 MiB, remplace 1.1)"
+  "occ-4b|new-dec26/occ-4b/OCC-4B-Q6_K.gguf|16384|||||||4B OCC-4B Q6_K (RAG/tools, 3981 MiB, ~43 tok/s)"
+  "minicpm5-15b|minicpm5-15b/MiniCPM5-15B-A2.5B-Q4_K_M.gguf|16384|minicpm5-15b/MiniCPM5-15B-A2.5B-DSpark.gguf|draft-dspark|4|||--n-cpu-moe 12 --chat-template-kwargs {\"enable_thinking\":false}|15B-A2.5B MoE Q4_K_M + DSpark (39.4 tok/s, 7233 MiB, thinking off)"
+  "qwythos-9b|new-dec26/qwythos-9b-v2/Qwythos-9B-v2-MTP-Q4_K_M.gguf|16384||||||--spec-type draft-mtp --spec-draft-n-max 3|Qwen3.5-9B-v2 MTP Q4_K_M (35.2 tok/s, 5913 MiB, FR clean, accept 0.45)"
   "lfm3-atomic|LFM3-1.7B-Uncensored-AD-Q6_K.gguf|32768|||||||1.7B LFM3 Uncensored AD-Q6_K (AtomicChat, LUKS symlink)"
 )
 

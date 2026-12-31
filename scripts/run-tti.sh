@@ -8,13 +8,14 @@
 #   ./run_tti.sh edit -r input.png "modif..." [options...]
 #   ./run_tti.sh z-ctrl --control-image pose.png "prompt..." [options...]
 #   ./run_tti.sh upscale -i input.png [-o out.png]         # RealESRGAN x4 sur une image existante
+#   ./run_tti.sh sr -i input.png [-o out.png] [--4x]       # Kandinsky ImageSR 2.0 (DGL, 2x par défaut)
 #   ./run_tti.sh serve [profil] [--listen-port 1234] [options sd-server...]
 #   ./run_tti.sh stop                                     # arrête sd-server et libère la VRAM
 #   ./run_tti.sh profiles                                 # liste les profils configurés
 #   ./run_tti.sh --dry-run [profil] "prompt..."
 #   TTI_DISABLE_I8=1 ./run_tti.sh <profil> ...            # A/B raw vs --i8
 #
-# Profils : klein2 (défaut), z, z-nsfw, z-ctrl, turbo, edit, klein, anima, sdxl-nsfw, base, ideogram
+# Profils : klein2 (défaut), z, z-nsfw, z-ctrl, turbo, omni, edit, fibo-edit, klein, anima, sdxl-nsfw, base, ideogram
 set -euo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "$(readlink -f "$0")")" && pwd)"
@@ -73,18 +74,20 @@ Profils disponibles :
   z-nsfw           Z-Image-Turbo + ZITnsfwLoRA  | 8 steps,  CFG 1.0, 1024x1024 | NSFW photoréaliste + TE débridé (TAE: taef1)
   z-ctrl           Z-Image-Turbo + ControlNet   | 8 steps,  CFG 1.0, 1024x1024 | Union 2.1 Lite (--control-image requis)
   turbo            Qwen-Image-2.1-Turbo AD-Q4_K | 8 steps,  CFG 1.0, spectrum  | Texte / fidélité (+ TE débridé, TAE: taeqi2_1)
+  omni             Qwen-Image-2.1 Omni Q4_K_M   | 2 steps i8, CFG 1.0, DMD2 v1_5 | Scènes riches + texte net (sigmas 1.0,0.5,0.0, 18.6 s @1024²)
   edit             Qwen-Image-2.1-Turbo + Vision| 8 steps,  CFG 1.0, 1024x1024 | Édition d'image (-r img.png)
+  fibo-edit        Fibo 2.0 Edit-Turbo Q4_0       | 4 steps,  CFG 1.0, 512²      | Édition -r img.png, TE Qwen3-VL-4B + mmproj F16, VAE flux2 (29.9 s)
   klein            FLUX.3 Image Klein AD-Q4_K   | 12 steps, CFG 1.0, spectrum  | VAE flux2_small_decoder (TAE: taef2)
   klein2 (défaut)  FLUX.2 Klein 4B Q5_K_M       | 4 steps i8, CFG 1.0, 1024x1024 | Ultra-rapide + multi-ref (-r), TE débridé
   anima            Anima Turbo v1.2b Q8_0       | 8 steps i8, CFG 1.0, 1024x1024 | Anime / illustration / NSFW natif (TAE: taew2_1)
   sdxl-nsfw        BigASP v2.5 + DMD2 4-step    | 4 steps,  CFG 1.0, 1024x1024 | Photoréalisme NSFW ultra-rapide (TAE: taesdxl)
   base             Qwen-Image-2.1 base Q4_K_M   | 30 steps, CFG 6.0, spectrum  | Checkpoint de base historique (TAE: taeqi2_1)
-  ideogram         Ideogram 4.6 Dev Q4_K_S      | 12 steps i8, CFG 1.0, spectrum | TTI + édition -r, sm61-head, TE Qwen3-VL-8B CPU
+  ideogram         Ideogram 4.6 Dev Q4_K_S      | 4 steps i8, CFG 1.0, TurboTime | TTI + édition -r, sm61-head, TE Qwen3-VL-8B abliterated v2 CPU (50.6 s @1024²)
 
 Options wrapper supplémentaires :
   --tae, --fast-vae Utilise le Tiny AutoEncoder adapté au profil (remplace --vae + --vae-tiling)
   --no-cache        Désactive le --cache-mode par défaut (sur klein / base)
-  --no-dmd          Désactive l'injection automatique du LoRA DMD2 4-step sur sdxl-nsfw
+  --no-dmd          Désactive l'injection automatique du LoRA (sdxl-nsfw DMD2, ideogram TurboTime, omni DMD2)
   --pup             Active le Prompt Upsampler local sur GPU (one-shot avant sd-cli, puis libère la VRAM)
   --pup-cpu         Active le Prompt Upsampler en RAM/CPU uniquement (-ngl 0 -t 4, 0 MiB VRAM)
   --pup-extensa     Caption via un Extensa déjà lancé (:8087/:8080) au lieu de charger 5 GiB
@@ -92,6 +95,7 @@ Options wrapper supplémentaires :
   --warm            Envoie la requête au sd-server déjà chaud sur :1234 (0 s de chargement, TE en cache)
   --i8              Active --linear-type dit=i8 (requantification INT8 runtime / dp4a sur Pascal sm_61)
   --upscale         Chaîne RealESRGAN_x4plus.pth (x4, tuiles 128) à la fin de la génération
+  sr -i img.png [--4x]  Kandinsky ImageSR 2.0 via DGL (2x par défaut, --4x pour x4)
   --dry-run         Affiche la commande complète sans l'exécuter
 EOF
 }
@@ -179,6 +183,66 @@ case "${1:-}" in
     "${UP_CMD[@]}"
     exit $?
     ;;
+  sr)
+    shift
+    SR_IN=""; SR_OUT=""; SR_4X=0; SR_DRY=0
+    while [[ $# -gt 0 ]]; do
+      case "$1" in
+        -i|--input) SR_IN="${2:?$1 requiert une valeur}"; shift 2 ;;
+        --input=*) SR_IN="${1#*=}"; shift ;;
+        -o|--output) SR_OUT="${2:?$1 requiert une valeur}"; shift 2 ;;
+        --output=*) SR_OUT="${1#*=}"; shift ;;
+        --4x) SR_4X=1; shift ;;
+        --dry-run) SR_DRY=1; shift ;;
+        -h|--help) echo "Usage: ./run_tti.sh sr -i input.png [-o output.png] [--4x] [--dry-run]"; exit 0 ;;
+        *) echo "Erreur: option sr inconnue: $1" >&2; exit 1 ;;
+      esac
+    done
+    [[ -n "$SR_IN" && -f "$SR_IN" ]] || { echo "Erreur: image introuvable: ${SR_IN:-<vide>}" >&2; exit 1; }
+    SR_IN="$(readlink -f "$SR_IN")"
+    if [[ -z "$SR_OUT" ]]; then
+      SR_OUT="$OUT_DIR/sr_$(date +%Y%m%d_%H%M%S).png"
+    fi
+    mkdir -p "$(dirname "$SR_OUT")"
+    SR_OUT="$(readlink -f "$(dirname "$SR_OUT")")/$(basename "$SR_OUT")"
+    SR_DIT="$MODELS_DIR/new-dec26/kandinsky-imagesr-2.0/Kandinsky-ImageSR-2.0-x1-Q8_0.gguf"
+    SR_VAE="$MODELS_DIR/vae/flux1_ae.safetensors"
+    SR_HEAD="$TTI_DIR/sd.cpp-sm61-head/build-sm61/bin/sd-cli"
+    [[ -x "$SR_HEAD" ]] || { echo "Erreur: sd.cpp-sm61-head introuvable: $SR_HEAD" >&2; exit 1; }
+    check_luks_mount "$SR_DIT" "$SR_VAE"
+    SR_TMPDIR="$(mktemp -d /tmp/kandinsky_sr_XXXXXX)"
+    SR_SCRIPT="$SR_TMPDIR/sr.dgl"
+    SR_BOOL="false"; [[ "$SR_4X" -eq 1 ]] && SR_BOOL="true"
+    sed -e "s#^\( *\)dit_path = .*#\1dit_path = \"$SR_DIT\"#" \
+        -e "s#^\( *\)vae_path = .*#\1vae_path = \"$SR_VAE\"#" \
+        -e "s#^\( *\)input_path = .*#\1input_path = \"$SR_IN\"#" \
+        -e "s#^\( *\)output_path = .*#\1output_path = \"$SR_TMPDIR/out_%05d.png\"#" \
+        -e "s#^\( *\)upscale_4x = .*#\1upscale_4x = $SR_BOOL#" \
+        "$SCRIPT_DIR/kandinsky_upscale.dgl" > "$SR_SCRIPT"
+    SR_CMD=("$SR_HEAD" -M dgl --script "$SR_SCRIPT")
+    if [[ "$SR_DRY" -eq 1 ]]; then
+      printf '%q ' "${SR_CMD[@]}"
+      echo ""
+      rm -rf "$SR_TMPDIR"
+      exit 0
+    fi
+    fan_on
+    trap 'fan_off; rm -rf "$SR_TMPDIR"' EXIT
+    if [[ -f "$GPU_CHECK_SCRIPT" ]]; then
+      # shellcheck disable=SC1090
+      source "$GPU_CHECK_SCRIPT"
+      check_gpu_free 6500 || exit 1
+    fi
+    "${SR_CMD[@]}"
+    SR_GOT="$(ls "$SR_TMPDIR"/out_*.png 2>/dev/null | head -n 1 || true)"
+    if [[ -z "$SR_GOT" ]]; then
+      echo "Erreur: Kandinsky ImageSR n'a produit aucune image." >&2
+      exit 1
+    fi
+    mv "$SR_GOT" "$SR_OUT"
+    echo "ImageSR -> $SR_OUT"
+    exit 0
+    ;;
 esac
 
 DRY_RUN=0
@@ -212,7 +276,7 @@ fi
 PROFILE="klein2"
 if [[ $# -gt 0 ]]; then
   case "$1" in
-    z|z-nsfw|z-ctrl|turbo|edit|klein|klein2|anima|sdxl-nsfw|base|ideogram)
+    z|z-nsfw|z-ctrl|turbo|omni|edit|fibo-edit|klein|klein2|anima|sdxl-nsfw|base|ideogram)
       PROFILE="$1"
       shift
       ;;
@@ -231,6 +295,7 @@ USE_WARM=0
 USE_TAE=0
 CUSTOM_TAE=""
 NO_CACHE=0
+SKIP_DEFAULT_FA=0
 NO_DMD=0
 USE_I8=0
 USE_UPSCALE=0
@@ -771,6 +836,36 @@ case "$PROFILE" in
       PROFILE_ARGS+=(--cache-mode spectrum)
     fi
     ;;
+  fibo-edit)
+    if [[ -x "$TTI_DIR/sd.cpp-sm61-head/build-sm61/bin/sd-cli" ]]; then
+      SD_CLI="$TTI_DIR/sd.cpp-sm61-head/build-sm61/bin/sd-cli"
+      SD_SERVER="$TTI_DIR/sd.cpp-sm61-head/build-sm61/bin/sd-server"
+    fi
+    DIFF_MODEL="$MODELS_DIR/new-dec26/fibo-2.0-edit-turbo/fibo2_edit_turbo-q4_0.gguf"
+    LLM_MODEL="$MODELS_DIR/llm/Qwen3-VL-4B-Instruct-Uncensored-AD-Q4_K.gguf"
+    LLM_VISION="$MODELS_DIR/new-dec26/text-encoders/qwen3-vl-4b/mmproj-F16.gguf"
+    VAE_MODEL="$MODELS_DIR/ideogram-4.6/vae/flux2-vae.safetensors"
+    DEFAULT_STEPS=4
+    DEFAULT_CFG="1.0"
+    DEFAULT_SAMPLER="euler"
+    ;;
+  omni)
+    DIFF_MODEL="$MODELS_DIR/new-dec26/qwen-image-2.1-omni/qwen-image-2.1-step90000-Q4_K_M.gguf"
+    LLM_MODEL="$MODELS_DIR/llm/Qwen-Image-2.1-Turbo-Uncensored-AD-Q4_K.gguf"
+    VAE_MODEL="$TTI_DIR/qwen_image_2.1_vae_bf16.safetensors"
+    TAE_MODEL="$TAEQI21_MODEL"
+    DEFAULT_STEPS=2
+    DEFAULT_CFG="1.0"
+    DEFAULT_SAMPLER="euler"
+    USE_I8=1
+    USE_TAE=1
+    if (( ${#REF_IMAGES[@]} > 0 )) && ! has_arg --llm_vision --qwen2vl_vision; then
+      LLM_VISION="$MODELS_DIR/llm/mmproj-Qwen-Image-2.1-Turbo-Uncensored-BF16.gguf"
+    fi
+    PROFILE_ARGS+=(--lora-model-dir "$MODELS_DIR/new-dec26/qwen-image-2.1/dmd2-2steps")
+    has_arg --sigmas || PROFILE_ARGS+=(--sigmas "1.0,0.5,0.0")
+    has_arg --model-args || PROFILE_ARGS+=(--model-args qwen_image_2_1_prefix_cache_type=q8_0)
+    ;;
   ideogram)
     if [[ -x "$TTI_DIR/sd.cpp-sm61-head/build-sm61/bin/sd-cli" ]]; then
       SD_CLI="$TTI_DIR/sd.cpp-sm61-head/build-sm61/bin/sd-cli"
@@ -780,16 +875,15 @@ case "$PROFILE" in
       SD_SERVER="$TTI_DIR/sd.cpp-ideogram46/build-cuda/bin/sd-server"
     fi
     DIFF_MODEL="$MODELS_DIR/ideogram-4.6/gguf_out/ideogram-4.6-dev-Q4_K_S.gguf"
-    LLM_MODEL="$MODELS_DIR/ideogram-4.6/text_encoders/Qwen_Qwen3-VL-8B-Instruct-Q4_K_M.gguf"
+    LLM_MODEL="$MODELS_DIR/new-dec26/text-encoders/qwen3-vl-8b-abliterated-v2/Qwen3-VL-8B-Instruct-abliterated-v2.0.Q4_K_M.gguf"
     VAE_MODEL="$MODELS_DIR/ideogram-4.6/vae/flux2-vae.safetensors"
-    DEFAULT_STEPS=12
+    DEFAULT_STEPS=4
     DEFAULT_CFG="1.0"
     DEFAULT_SAMPLER="euler"
     USE_I8=1
-    if [[ "$NO_CACHE" -eq 0 ]] && ! has_arg --cache-mode; then
-      PROFILE_ARGS+=(--cache-mode spectrum)
-    fi
-    PROFILE_ARGS+=(--backend te=cpu)
+    PROFILE_ARGS+=(--lora-model-dir "$MODELS_DIR/new-dec26/ideogram-4.6/turbotime")
+    PROFILE_ARGS+=(--flash-attn on)
+    SKIP_DEFAULT_FA=1
     [[ "$MODE" == "serve" ]] || PROFILE_ARGS+=(--vae-tiling)
     ;;
 esac
@@ -872,7 +966,9 @@ fi
 
 [[ -n "$LLM_VISION" ]] && BASE_ARGS+=(--llm_vision "$LLM_VISION")
 has_arg --offload-to-cpu --params-backend || BASE_ARGS+=(--offload-to-cpu)
-has_arg --flash-attn --fa --diffusion-fa || BASE_ARGS+=(--flash-attn off,diffusion=on)
+if (( SKIP_DEFAULT_FA == 0 )) && ! has_arg --flash-attn --fa --diffusion-fa; then
+  BASE_ARGS+=(--flash-attn off,diffusion=on)
+fi
 has_arg --mmap || BASE_ARGS+=(--mmap)
 has_arg -t --threads || BASE_ARGS+=(-t 4)
 if [[ "$USE_I8" -eq 1 && "${TTI_DISABLE_I8:-0}" != 1 ]] && ! has_arg --linear-type; then
@@ -964,6 +1060,16 @@ elif [[ "$PROFILE" == "sdxl-nsfw" && "$NO_DMD" -eq 0 ]]; then
   CUR_P="$(get_arg_val "" -p --prompt)"
   if [[ "$CUR_P" != *"<lora:"* ]]; then
     set_prompt_arg "${CUR_P}, <lora:${SDXL_DMD2_LORA}:1.0>"
+  fi
+elif [[ "$PROFILE" == "ideogram" && "$NO_DMD" -eq 0 ]]; then
+  CUR_P="$(get_arg_val "" -p --prompt)"
+  if [[ "$CUR_P" != *"<lora:"* ]]; then
+    set_prompt_arg "${CUR_P}, <lora:ideogram_4_turbotime_v1:1.0>"
+  fi
+elif [[ "$PROFILE" == "omni" && "$NO_DMD" -eq 0 ]]; then
+  CUR_P="$(get_arg_val "" -p --prompt)"
+  if [[ "$CUR_P" != *"<lora:"* ]]; then
+    set_prompt_arg "${CUR_P}, <lora:pytorch_lora_weights_v1_5:1.0>"
   fi
 fi
 

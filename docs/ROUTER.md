@@ -20,7 +20,7 @@ are gitignored; only the `.in` templates are committed.
 | Group | IDs | Engine |
 |---|---|---|
 | Qwen4 35B | `qwen4`, `qwen4-128k`, `extensa` | Strata, PolyStrata, Extensa |
-| llama.cpp | `spark`, `minicpm5`, `lfm25`, `aurum`, `nemotron-bolt`, `ministral3`, `aion`, `ornith`, `ornith-vl`, `twil`, `twil-hermes`, `voltron-1.1`, `lfm3-atomic` | `run_llama.sh` |
+| llama.cpp | `spark`, `minicpm5`, `lfm25`, `aurum`, `nemotron-bolt`, `ministral3`, `aion`, `ornith`, `ornith-vl`, `twil`, `twil-hermes`, `voltron-1.4`, `occ-4b`, `minicpm5-15b`, `qwythos-9b`, `lfm3-atomic` | `run_llama.sh` |
 | OCR | `ocr-paddle`, `ocr-lighton` | `llama-server` + mmproj |
 | TTS | `reverb` | `audiocpp_server` |
 | ASR | `parakeet` | `parakeet-server` (WAV) |

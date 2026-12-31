@@ -95,8 +95,14 @@ models:
     cmd: ${guard} ${stack}/scripts/run_llama.sh twil --port ${PORT}
   twil-hermes:
     cmd: ${guard} ${stack}/scripts/run_llama.sh twil-hermes --port ${PORT}
-  voltron-1.1:
-    cmd: ${guard} ${stack}/scripts/run_llama.sh voltron-1.1 --port ${PORT}
+  voltron-1.4:
+    cmd: ${guard} ${stack}/scripts/run_llama.sh voltron-1.4 --port ${PORT}
+  occ-4b:
+    cmd: ${guard} ${stack}/scripts/run_llama.sh occ-4b --port ${PORT}
+  minicpm5-15b:
+    cmd: ${guard} ${stack}/scripts/run_llama.sh minicpm5-15b --port ${PORT}
+  qwythos-9b:
+    cmd: ${guard} ${stack}/scripts/run_llama.sh qwythos-9b --port ${PORT}
   lfm3-atomic:
     cmd: ${guard} ${stack}/scripts/run_llama.sh lfm3-atomic --port ${PORT}
 
