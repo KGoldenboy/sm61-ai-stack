@@ -258,6 +258,30 @@ Verified in a local `Ult` checkout (`Ult-main`, `3da0e29`, results from PR A `f7
 
 **Verdict:** `Ult-pr` PR #4 gives exact decode parity on `Q4_K`/`Q6_K` LFM3 at ~177 tok/s (LFM3) and ~128 tok/s (Minico M2.1 Q6_K), but **does not add Q8_0/Q4_0/Nanbeige/Qwen4 on sm_61** (Qwen4 8 GB budgeting + NVRTC BF16 intrinsics explicitly deferred), and its **prefill TC path is 4.1× slower than `Ult-main`** — keep `Ult-main` for LFM3 prefill, the prefill regression is fixed by the 2026-12-31 cherry-picks above. `voltron-1.4-mini-Q6_K` now works in `Ult-main` at ~135 tok/s (2,940 tok/s prefill); Q8_0 stays on `llama-server`.
 
+### 1.3i AmaFloat (`sm_60` PTX) — LFM3-1.7B lossless BF16 — 2026-12-31
+
+First run of the AmaFloat Pascal build (`AmaLS367/AmaFloat` `e0a1452`,
+`AMAF_PTX_ARCH=60`, CUDA 12.8, GTX 1080 8 GB, 130 W, idle 3 MiB). Model
+`AmaLS367/LFM3-1.7B-AmaFloat` (`2.325 GB` `.amaf`, 67.23 % of `3.458 GB`
+BF16); prompt 271 tok, 99 decoded, `--ctx 1024`, greedy, A/B/B/A. Full recipe:
+[`docs/AMAFLOAT.md`](docs/AMAFLOAT.md).
+
+| Variant | Load | Prefill | Decode | Peak VRAM | Output |
+|---|---:|---:|---:|---:|---|
+| BF16 baseline | 2.63–2.71 s | 960.9–963.5 tok/s | **62.50–62.51 tok/s** | 3,542 MiB | reference |
+| `--hz` lossless | 5.26–5.38 s | 639.0–639.3 tok/s | 60.96–60.99 tok/s | **2,646 MiB** | identical (sha256) |
+| `--hz --kvz` | 17.06 s | 637.2 tok/s | 57.72 tok/s | 2,648 MiB | identical |
+| `--hz` `AMAF_PREFILL=0` | 5.31 s | 71.5 tok/s | 61.01 tok/s | 2,412 MiB | identical |
+| `--hz --spec` | 5.43 s | 644.1 tok/s | 61.07 tok/s | 2,646 MiB | unsupported for LFM3 (fallback) |
+
+Codec: `amafloat verify` 286 tensors bit-identical (1.81 s, 1.91 GB/s);
+fresh compress 3.39 s (1.02 GB/s), 67.23 %, verify OK. Batched prefill works
+on Pascal. **Verdict:** working and bit-exact, but 10.76 bpw vs ~4–5 bpw for
+`dp4a` 4-bit: keep only as BF16 reference/archive or an upstream Pascal
+report, not a daily engine. Note: `LiquidAI/LFM3-1.7B` current config uses
+`rope_type: proportional`, unsupported by AmaFloat 0.3.0; use the AmaFloat
+config with `--weights` for the BF16 baseline.
+
 ### 1.3g New models — 2026-12-28
 
 Measured on GTX 1080 8 GB (`sm_61`), one engine at a time, idle GPU before each run (3 MiB), `llama-dflash2 80d05b1` unless noted. Peak temperature is under load; pre-run check was ≤55 °C.

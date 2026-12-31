@@ -17,6 +17,7 @@ NVCC. The system GCC 16 is rejected by nvcc, and `/opt/cuda` 13.1 drops `sm_61`.
 | stable-diffusion.cpp | `leejet/stable-diffusion.cpp` | `f036d77` | `patches/sd.cpp/ttv-cumulative.patch` + `ttv-ggml-cumulative.patch` |
 | parakeet.cpp | `mudler/parakeet.cpp` | `2eac2e7` | `patches/parakeet/0000..0003` |
 | audio.cpp | `0xShug0/audio.cpp` | `5b1cd7d` + local | `patches/audio.cpp/0001-reverb-wave2.patch` |
+| AmaFloat (optional, BF16 reference) | `AmaLS367/AmaFloat` | `e0a1452` (`v0.3.0`) | none; `AMAF_PTX_ARCH=60` |
 
 > The old `patches/historical/strata-qwen4` and `poly-gguf` patches are
 > rollback-only. Do not apply them to current builds.
@@ -124,6 +125,27 @@ cmake --build build-cuda-sm61 --target audiocpp_server audiocpp_cli -j"$(nproc)"
 ```
 
 `reverb_sm61` is built separately: `tts/reverb_sm61/build.sh`.
+
+## AmaFloat (optional — BF16 reference/archive)
+
+```bash
+git clone https://github.com/AmaLS367/AmaFloat "$HOME/apps/amafloat"
+cd "$HOME/apps/amafloat"
+git checkout e0a1452
+# ~/cuda-12.8 is stripped of libnvrtc/libcurand; link CUDA 12 pip libs
+ln -sf ~/.local/lib/python3.13/site-packages/nvidia/cuda_nvrtc/lib/libnvrtc.so.12 ~/cuda-12.8/lib/libnvrtc.so
+ln -sf ~/.local/lib/python3.13/site-packages/nvidia/curand/lib/libcurand.so.10 ~/cuda-12.8/lib/libcurand.so
+export CUDA_ROOT=$HOME/cuda-12.8 CUDA_PATH=$HOME/cuda-12.8
+export AMAF_PTX_ARCH=60 CUDA_COMPUTE_CAP=70 CUDARC_CUDA_VERSION=12080
+export CC=$HOME/.conda/envs/sdbuild/bin/x86_64-conda-linux-gnu-gcc
+export CXX=$HOME/.conda/envs/sdbuild/bin/x86_64-conda-linux-gnu-g++
+export NVCC_CCBIN=$CXX
+export PATH=$CUDA_ROOT/bin:$HOME/.conda/envs/sdbuild/bin:$PATH
+cargo build --release -p amafloat-cli -p amafloat-engine
+```
+
+Runtime needs `LD_LIBRARY_PATH=$HOME/cuda-12.8/lib64:$HOME/.local/lib/python3.13/site-packages/nvidia/cuda_nvrtc/lib:$HOME/.local/lib/python3.13/site-packages/nvidia/curand/lib`.
+Results and caveats: [`docs/AMAFLOAT.md`](docs/AMAFLOAT.md).
 
 ## OCR
 

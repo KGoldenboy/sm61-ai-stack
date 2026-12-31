@@ -1,0 +1,89 @@
+# AmaFloat on Pascal (`sm_61`) — LFM3-1.7B validation
+
+Tested **2026-12-31** on the GTX 1080 8 GB (`sm_61`, driver `580.196.11`,
+CUDA 12.8, 130 W, idle GPU 3 MiB). Upstream:
+[`AmaLS367/AmaFloat`](https://github.com/AmaLS367/AmaFloat), Apache-2.0,
+pin `e0a1452` (`v0.3.0`, Pascal `sm_60` PTX build).
+
+**Verdict:** the Pascal build works on a real GTX 1080 and is **bit-exact**
+against BF16, but it is **not a daily driver** here: lossless BF16 is
+10.76 bits/weight vs ~4–5 bpw for the `dp4a` 4-bit stack, so it is slower and
+holds fewer models in 8 GB. Keep it as a **BF16 reference / archive** tool
+and as a candidate upstream Pascal report.
+
+## Build (`sm_60` PTX with CUDA 12.8)
+
+CUDA 13 dropped `sm_60`; `/opt/cuda` is 13.1, so use `~/cuda-12.8` and the
+conda GCC 14 (`~/.conda/envs/sdbuild`) like the other engines. This
+machine's `~/cuda-12.8` is stripped of `libnvrtc`/`libcurand`; symlink the
+CUDA 12 pip libraries before building (runtime also needs them on
+`LD_LIBRARY_PATH`):
+
+```bash
+ln -sf ~/.local/lib/python3.13/site-packages/nvidia/cuda_nvrtc/lib/libnvrtc.so.12 ~/cuda-12.8/lib/libnvrtc.so
+ln -sf ~/.local/lib/python3.13/site-packages/nvidia/curand/lib/libcurand.so.10 ~/cuda-12.8/lib/libcurand.so
+
+export CUDA_ROOT=$HOME/cuda-12.8 CUDA_PATH=$HOME/cuda-12.8
+export AMAF_PTX_ARCH=60 CUDA_COMPUTE_CAP=70 CUDARC_CUDA_VERSION=12080
+export CC=$HOME/.conda/envs/sdbuild/bin/x86_64-conda-linux-gnu-gcc
+export CXX=$HOME/.conda/envs/sdbuild/bin/x86_64-conda-linux-gnu-g++
+export NVCC_CCBIN=$CXX
+export PATH=$CUDA_ROOT/bin:$HOME/.conda/envs/sdbuild/bin:$PATH
+cargo build --release -p amafloat-cli -p amafloat-engine
+```
+
+Runtime wrapper (the binaries link `libcublas.so.12` from CUDA 12.8 and
+`libnvrtc`/`libcurand` from the pip dirs):
+
+```bash
+export LD_LIBRARY_PATH=$HOME/cuda-12.8/lib64:$HOME/.local/lib/python3.13/site-packages/nvidia/cuda_nvrtc/lib:$HOME/.local/lib/python3.13/site-packages/nvidia/curand/lib
+```
+
+## Model and config caveat
+
+- `AmaLS367/LFM3-1.7B-AmaFloat`: `model.amaf` `2.325 GB` (67.23 % of the
+  `3.458 GB` BF16, 286 tensors, `bf16_hi_huff`, 10.756 bits/weight).
+- `LiquidAI/LFM3-1.7B` BF16: `3.458 GB`. Its current `config.json` uses
+  `rope_type: "proportional"`, which AmaFloat `0.3.0` rejects
+  (`LFM3 full_attention: only default RoPE`). Use the AmaFloat repo's
+  `config.json`/tokenizer and pass the BF16 file via `--weights` for the
+  baseline:
+  `--model models/lfm3-1.7b-amaf --weights models/lfm3-1.7b-bf16/model.safetensors`.
+
+## Results — LFM3-1.7B, prompt 271 tokens, 99 decoded, `--ctx 1024`
+
+A/B/B/A, idle GPU, temperature 0 / greedy, same binary
+(`target/release/amafloat-run`).
+
+| Run | Load | Prefill | Decode | Peak VRAM | Output |
+|---|---:|---:|---:|---:|---|
+| BF16 | 2.63–2.71 s | 960.9–963.5 tok/s | **62.50–62.51 tok/s** | 3,542 MiB | reference |
+| `--hz` (lossless compressed) | 5.26–5.38 s | 639.0–639.3 tok/s | 60.96–60.99 tok/s | **2,646 MiB** | identical |
+| `--hz --kvz` | 17.06 s | 637.2 tok/s | 57.72 tok/s | 2,648 MiB | identical |
+| `--hz` + `AMAF_PREFILL=0` | 5.31 s | 71.5 tok/s | 61.01 tok/s | 2,412 MiB | identical |
+| `--hz --spec` | 5.43 s | 644.1 tok/s | 61.07 tok/s | 2,646 MiB | not supported for LFM3 (falls back) |
+
+- Output text is byte-identical across all runs (sha256 of the 621-byte
+  output: `db8046495076e015fd837bd76a0937444d9663359d6187d129c52c0fd24e4d14`).
+- Batched prefill **works** on Pascal (the docs ask for a report; no
+  "batched prefill off" message). `--kvz` is lossless but ~5 % slower here.
+- Codec: `amafloat verify` on BF16 vs `.amaf`: `286 tensors bit-identical,
+  3.458 GB decoded in 1.81 s (1.91 GB/s)`; fresh `compress` `3.39 s`
+  (`1.02 GB/s`), same `2.325 GB` / `67.23 %` and verify `OK`.
+
+## Reproduce
+
+```bash
+P="$(printf 'The history of computing began long before electronics. %.0s' {1..30})"
+R=./target/release/amafloat-run
+$R --model models/lfm3-1.7b-amaf --weights models/lfm3-1.7b-bf16/model.safetensors \
+  --ctx 1024 --max-tokens 100 --ignore-eos --prompt "$P"          # BF16
+$R --model models/lfm3-1.7b-amaf --weights models/lfm3-1.7b-bf16/model.safetensors \
+  --ctx 1024 --max-tokens 100 --ignore-eos --prompt "$P" --hz     # compressed
+./target/release/amafloat verify models/lfm3-1.7b-bf16/model.safetensors \
+  models/lfm3-1.7b-amaf/model.amaf
+```
+
+Upstream "first Pascal report" commands from `docs/older-gpus.md`:
+`run`, `run --hz`, `run --hz --spec`, `AMAF_PREFILL=0 run --hz` — all four
+pass here (with `--spec` reported as unsupported for LFM3).

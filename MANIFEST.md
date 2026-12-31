@@ -20,6 +20,7 @@
 | audio.cpp | `d96163e` (local) | Wave-2 patch in `patches/audio.cpp/` | `$HOME/apps/TTS/newModels/tts/audio.cpp` |
 | OCR | no upstream pin | PaddleOCR-VL 1.8 Q8_0 + `800k4320`, llama.cpp `bce709a` + `fattn-d72-sm61`, `build-fa72` | `$HOME/apps/OCR` |
 | DUNNO proxy (add-on) | upstream `main` (`v1.0.2` + PRs `#7`/`#9`) | pin `2f7bcb8` (Apache-2.0), vendorisé localement, non redistribué | `addons/dunno-proxy/` |
+| AmaFloat (optional, BF16 référence) | 0.3.0 | `e0a1452`, build Pascal `AMAF_PTX_ARCH=60` CUDA 12.8 | `$HOME/apps/amafloat` |
 
 ## Qwen4 — artefacts (`benthecarman/Qwen4-35B-A3B-uncensored-GGUF` → trunk40)
 
