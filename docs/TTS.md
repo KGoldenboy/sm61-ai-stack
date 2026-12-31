@@ -104,6 +104,35 @@ to `LD_LIBRARY_PATH`):
 Use it as a parallel/low-VRAM TTS fallback to `reverb_sm61`; it shares the
 `audio.cpp` custom build `build-gradium-cohere/bin/audiocpp_cli`.
 
+## NeuTTS Mini 1 comparison (validated 2026-12-22)
+
+NeuTTS Mini 1 (`neutts==2.0.0`, `libneutts.so` + ggml) is a **CPU-only**
+runtime: no PyTorch, no CUDA link, no GPU backend. CUDA 12.8 compatibility is
+therefore trivial, but it cannot use the GTX 1080. Installed in
+`~/apps/TTS/newModels/neutts` (venv + 122 MB CPU/cloning model files; 0.14 s
+load). Voice cloning costs ~2–4 s once per reference, then `.mtv` reuse.
+
+Same-day A/B on cloned `nico_en_7s` / `nico_fr_7s`, `seed=42`, step 6 for
+Reverb, default threads for NeuTTS; long doc split into 19 chunks of ≤300
+chars (NeuTTS max 30 s per call). Desktop load average was 5–7 on the
+4C/4T i7-6700K, so CPU times carry ±30–50 % noise.
+
+| Workload | Reverb `sm61` | NeuTTS Mini 1 CPU |
+|---|---:|---:|
+| Load / clone init | ~0.5 s fast cache | 0.14 s load, 1.9–4.7 s clone |
+| EN single (6.8 s audio) | **187 ms** (`36.3× RT`) | 776 ms med / 632 ms min (`8.7×`) |
+| FR single (7.4 s audio) | **182 ms** (`36.3× RT`) | 842 ms med / 771 ms min (`8.8×`) |
+| C4 16 sentences (73 vs 83 s) | **1.959 s** (`42.2× RT`) | 8.03 s med (`9.1× RT`) |
+| `Neville-EN.md` (329 vs 347 s) | **7.33 s** (`47.4× RT`) | 43.2 s best / ~54.5 s med (`6.0×`) |
+| Streaming TTFA EN | not measured | **64 ms** med |
+| Peak memory | 658 MiB GPU alloc / 890 MiB reserved | **446 MiB RSS, 0 VRAM** |
+
+Reverb is 4–6.5× faster on every complete clip and batch. NeuTTS's advantage is
+its ~64 ms first chunk, low memory, and CPU-only execution. Short EN/FR samples
+from both engines transcribe correctly with Fluid-Q8. Samples live outside git:
+`~/apps/TTS/newModels/neutts/bench_out/` and `.../reverb_bench_out/`. Benchmark
+script: `~/apps/TTS/newModels/neutts/bench.py`.
+
 ## Caveats
 
 - The `audiocpp_server` and `reverb_sm61` live in the external TTS tree; this
