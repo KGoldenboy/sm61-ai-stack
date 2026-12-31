@@ -279,9 +279,12 @@ Codec: `amafloat verify` 286 tensors bit-identical (1.81 s, 1.91 GB/s);
 fresh compress 3.39 s (1.02 GB/s), 67.23 %, verify OK. Batched prefill works
 on Pascal. `ptxas` diagnostic: 128 regs / 2 blocks per SM, 0 FP16 ops, weights
 on `ld.global.nc`, 32-bit Huffman buffer; HZ v1 beats HZ2 by 14 % on Pascal
-(`AMAF_HZ2=0`). **Verdict:** working and bit-exact, but 10.76 bpw vs ~4–5 bpw
-for `dp4a` 4-bit: keep only as BF16 reference/archive or an upstream Pascal
-report, not a daily engine. Note: `LiquidAI/LFM3-1.7B` current config uses
+(`AMAF_HZ2=0`). Cross-check: Qwen3-0.6B BF16 143.2 → `--hz --spec`
+**267.5 tok/s** (HZ1 273.9), bit-exact, `--spec` works; Qwen3.5-0.8B BF16
+129.0 → HZ1 **131.4** vs HZ2 124.5; `--no-mega --hz` rejected.
+**Verdict:** working and bit-exact, but 10.76 bpw vs ~4–5 bpw for `dp4a`
+4-bit: keep only as BF16 reference/archive or an upstream Pascal report, not
+a daily engine. Note: `LiquidAI/LFM3-1.7B` current config uses
 `rope_type: proportional`, unsupported by AmaFloat 0.3.0; use the AmaFloat
 config with `--weights` for the BF16 baseline.
 

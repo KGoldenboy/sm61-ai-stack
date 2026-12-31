@@ -72,6 +72,27 @@ A/B/B/A, idle GPU, temperature 0 / greedy, same binary
 - Batched prefill **works** on Pascal (the docs ask for a report; no
   "batched prefill off" message). `--kvz` is lossless but ~5 % slower here.
 
+## Cross-check: Qwen3-0.6B and Qwen3.5-0.8B (same prompt, ctx 1024)
+
+| Model | Run | Prefill | Decode | Peak VRAM | Output |
+|---|---|---:|---:|---:|---|
+| Qwen3-0.6B BF16 | plain | 2,676 tok/s | 143.23 tok/s | 1,430 MiB | reference |
+| Qwen3-0.6B | `--hz` (HZ2) | 1,785 tok/s | 136.78 tok/s | 1,142 MiB | identical |
+| Qwen3-0.6B | `--hz` + `AMAF_HZ2=0` | 1,920 tok/s | 139.86 tok/s | 1,174 MiB | identical |
+| Qwen3-0.6B | `--hz --spec` (HZ2) | 1,926 tok/s | **267.48 tok/s** | 1,176 MiB | identical |
+| Qwen3-0.6B | `--hz --spec` + `AMAF_HZ2=0` | 1,813–1,913 tok/s | **272.7–273.9 tok/s** | 1,176 MiB | identical |
+| Qwen3-0.6B | `--hz` `AMAF_PREFILL=0` | 171.3 tok/s | 137.17 tok/s | 1,036 MiB | identical |
+| Qwen3.5-0.8B BF16 | plain | 2,016 tok/s | 129.01 tok/s | 1,750 MiB | reference |
+| Qwen3.5-0.8B | `--hz` (HZ2) | 1,469 tok/s | 124.51 tok/s | 1,366 MiB | identical |
+| Qwen3.5-0.8B | `--hz` + `AMAF_HZ2=0` | 1,468 tok/s | **131.41 tok/s** | 1,398 MiB | identical |
+
+- `--spec` **works** on Pascal with Qwen3-0.6B (x1.87 over HZ2 plain, x1.91
+  over BF16) and stays bit-identical; HZ1 is also slightly faster with
+  `--spec`. The tiny 0.6B model is ALU-bound as upstream predicts, so `--hz`
+  is slightly slower than BF16 there.
+- `--no-mega --hz` is rejected before loading (`--hz on BF16 needs the
+  megakernel`), so `AMAF_HZ2` does not apply to the `hgemv.cu` path.
+
 ## Diagnostic (`ptxas` on the `sm_61` JIT)
 
 - `mega_step` uses **128 registers** (2 blocks/SM = 40 blocks, 25 % occupancy)
@@ -87,6 +108,16 @@ A/B/B/A, idle GPU, temperature 0 / greedy, same binary
   bypassing stale L1. `uncached_loads()` only rewrites `mega.cu` PTX, not the
   weights path. `hgemv.cu` is the `--no-mega`/graph path, not the megakernel
   decoder (`gemv_hz`/`hz_half` in `mega.cu`).
+- Static PTX of `mega_step` is nearly identical between `mega_hz_sw` and
+  `mega_hz2_sw` (both: 718 `shf`, 270 `prmt`, 996 `ld.shared`, 80 B stack,
+  20/16 B spills; HZ2 only +4 `ld.global.nc`, +19 branches), so the HZ2
+  penalty is not instruction count: it points to the paired-stream memory
+  pattern (forward/backward columns) or shared-LUT access/bank behaviour on
+  GP104. `mega_hz2_sw` has 1,328 B static smem vs 3,888 B for `mega_hz_sw`
+  (v1 template LUTs), both still 2 blocks/SM.
+- `--hz` prefill is ~27–35 % slower than BF16 on all three models (271-token
+  prompt): the prefill path unpacks/uses `pf_*`/cuBLAS staging rather than
+  the megakernel GEMV.
 - Codec: `amafloat verify` on BF16 vs `.amaf`: `286 tensors bit-identical,
   3.458 GB decoded in 1.81 s (1.91 GB/s)`; fresh `compress` `3.39 s`
   (`1.02 GB/s`), same `2.325 GB` / `67.23 %` and verify `OK`.
