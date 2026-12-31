@@ -233,6 +233,30 @@ Verified in a local `Ult` checkout (`Ult-main`, `3da0e29`, results from PR A `f7
 
 **Verdict:** `Ult` `B=1` decode is **1.57× faster** (`195.3–195.7` vs `124.8 tok/s`) with Pulse spanning **338.6–839.8 tok/s**; `llama-dflash2 80d05b1` `pp512` is **3,017.8 tok/s** vs `Ult` `pp512` **2,835.6 (q8_0) / 2,929.6 (f16)** — same prefill class, while `Ult` leads decode.
 
+### 1.3g New models — 2026-12-28
+
+Measured on GTX 1080 8 GB (`sm_61`), one engine at a time, idle GPU before each run (3 MiB), `llama-dflash2 80d05b1` unless noted. Peak temperature is under load; pre-run check was ≤55 °C.
+
+| Profile / model | Quant / size | Context | Prefill | Decode | Peak VRAM | Notes |
+|---|---|---:|---:|---:|---:|---|
+| `minico-m2.1` — Minico-M2.1-1.7B | `Q6_K`, 1.43 GB | 32K | 582 | **100 tok/s** | 1,961 MiB | Exact `OK`; coherent CoT; 37 °C |
+| `unimerge-0.8b` — Uni-Merge-Qwen3.5-0.8B + mmproj | `Q8_0` + `mmproj-F16` | 16K | 894 | **170 tok/s** | 1,601 MiB | Read `BENCH 42` from a 256×256 PNG; 38 °C |
+| `unimerge-9b` — Uni-Merge-Qwen3.5-9B | `i1-IQ4_XS`, 6.21 GB | 16K, KV `q8_0` | 236 / 196 | **38.4 code / 38.3 FR** | 5,323 MiB | Coherent reasoning; 128-token cap filled by `<think>` (empty `content`); 60 °C |
+| `unimerge-9b` + Ornith DFlash `Q4_K_M` | `n-max=3` | 16K, KV `q8_0` | 125 / 184 | **60.7 code / 56.2 FR** | 7,343 MiB | Acceptance 0.70 code / 0.63 FR; 60 °C. FR run was English `<think>` reasoning, not final French output — re-test with `max_tokens=512` or `/no_think` before treating the +57 % vs `ornith` as final |
+| `dory2` — Dory2.0-4B, `num_loops=2` | `Q4_K_M`, 2.69 GB | 32K, `last_loop` KV | 199 | **36.9 tok/s** | 3,453 MiB | Coherent plan; 256-token cap filled by reasoning; 55 °C |
+| `dory2` — Dory2.0-4B, `num_loops=4` | `Q4_K_M`, 2.69 GB | 32K, `last_loop` KV | 118 | **22.9 tok/s** | 3,479 MiB | Coherent; ~38 % slower than 2 loops; 60 °C |
+
+**Dory2 loop A/B — hard EN coding/math prompt (train meeting + Python function, `max_tokens=1024`, `temperature=1.0`, `seed=42`):**
+
+| Loops | Decode | Tokens | Peak VRAM | Result |
+|---|---:|---:|---:|---|
+| 2 | **36.8 tok/s** | 1024 (cap) | 3,455 MiB | Reasoning derived the correct answer (`17/7 h` after 9:00 = ~11:25:43, `1020/7 km` ≈ 145.7 km) before hitting the cap; `content` empty |
+| 4 | 22.7 tok/s | 1024 (cap) | 3,481 MiB | Still setting up the solution at the cap; `content` empty; slower and more verbose |
+
+Both 2- and 4-loop modes consume the whole token budget in `<think>` reasoning on this prompt. At `max_tokens=2048`, 2 loops reached 36.2 tok/s and had already derived the answer plus started the Python function in reasoning; 4 loops reached 22.4 tok/s and was still designing the function interface; both still left `content` empty. Keep `num_loops=2` as default; 4 loops did not show a quality win in this test. The `dory2` launcher profile passes KV `q8_0` and passed a startup health check at 3,125 MiB; the benchmark rows above used the default f16 KV.
+
+**Step 4 — Peel Listen 1 (`71mb`, CPU ONNX via `sherpa-onnx`, 0 GPU):** transcribed the noisy EN sample exactly (`How many liters are there in 53 tablespoons?`) in ~3 s cold wall. Kept as always-ready CPU English voice-command ASR.
+
 ### 1.3h `Ult-pr` (PR #4 Pascal port) — LFM3 / quants — 2026-12-31
 
 `Ult-pr` checkout `3ce70d1` (`build/bin/ult_run`, Linux + sm_61 port) vs `Ult-main` (archived binary), same `LFM3-1.7B-Q4_K_M.gguf`, GTX 1080 8 GB, idle GPU 3 MiB, `ult_run` default CUDA Graph. `Ult-pr` is **CLI-only** (dashboard/`ult_serve` not exercised).
@@ -286,36 +310,23 @@ on `ld.global.nc`, 32-bit Huffman buffer; HZ v1 beats HZ2 by 14 % on Pascal
 `AMAF_HZ2_ANCHORS=1` no-op (`60.92` / `69.53`). `sm_61` SASS (`mega_step`)
 is nearly identical (HZ1/HZ2: 513/513 `LDS`, 556/556 `SHF`, 243/243 `PRMT`,
 1,502/1,502 `FFMA`, 385/345 `LDG.E.CI`, 505/514 `BRA`), so HZ2's loss is
-dynamic memory behaviour, not instruction count. **Verdict:** working and
-bit-exact, but 10.76 bpw vs ~4–5 bpw for `dp4a` 4-bit: keep only as BF16
+dynamic memory behaviour, not instruction count. Non-repetitive prompt
+(binary search + Python, ctx 4096, 256 tok): BF16 = HZ2 = HZ1 = HZ1 repeat =
+`--kvz` = `--spec` sha256 on Qwen3-0.6B and LFM3-1.7B (`AMAF_PREFILL=0`
+differs as expected). `--profile` (LFM3 HZ1 14.37 ms): `mlp.gate_up` 5.72 ms
+(HZ2 6.90, BF16 6.51), `mlp.down` 3.04, `lm_head` 1.95, `conv.in_proj` 1.29.
+`AMAF_HZ_GPS=4` (no rebuild): LFM3 HZ1 **71.4–71.5 tok/s** (+2.8 %), HZ2 65.2
+(+7 %); mixed on Qwen3.5-0.8B HZ1 (128.1 vs 130.3). `AMAF_HZ_SPLIT` is a
+no-op here (`split_ops=0`: split-K only when row groups < warps).
+`amafloat-serve --parallel 2 --hz` with HZ1 works (falls back from missing
+`mega_hz*_spec2` to the 4-token spec build). `--spec` is prompt-lookup
+drafting, hence its win is on repetitive prompts only. **Verdict:** working
+and bit-exact, but 10.76 bpw vs ~4–5 bpw for `dp4a` 4-bit: keep only as BF16
 reference/archive or an upstream Pascal report, not a daily engine. Note:
-`LiquidAI/LFM3-1.7B` current config uses `rope_type: proportional`,
-unsupported by AmaFloat 0.3.0; use the AmaFloat config with `--weights` for
-the BF16 baseline.
-
-### 1.3g New models — 2026-12-28
-
-Measured on GTX 1080 8 GB (`sm_61`), one engine at a time, idle GPU before each run (3 MiB), `llama-dflash2 80d05b1` unless noted. Peak temperature is under load; pre-run check was ≤55 °C.
-
-| Profile / model | Quant / size | Context | Prefill | Decode | Peak VRAM | Notes |
-|---|---|---:|---:|---:|---:|---|
-| `minico-m2.1` — Minico-M2.1-1.7B | `Q6_K`, 1.43 GB | 32K | 582 | **100 tok/s** | 1,961 MiB | Exact `OK`; coherent CoT; 37 °C |
-| `unimerge-0.8b` — Uni-Merge-Qwen3.5-0.8B + mmproj | `Q8_0` + `mmproj-F16` | 16K | 894 | **170 tok/s** | 1,601 MiB | Read `BENCH 42` from a 256×256 PNG; 38 °C |
-| `unimerge-9b` — Uni-Merge-Qwen3.5-9B | `i1-IQ4_XS`, 6.21 GB | 16K, KV `q8_0` | 236 / 196 | **38.4 code / 38.3 FR** | 5,323 MiB | Coherent reasoning; 128-token cap filled by `<think>` (empty `content`); 60 °C |
-| `unimerge-9b` + Ornith DFlash `Q4_K_M` | `n-max=3` | 16K, KV `q8_0` | 125 / 184 | **60.7 code / 56.2 FR** | 7,343 MiB | Acceptance 0.70 code / 0.63 FR; 60 °C. FR run was English `<think>` reasoning, not final French output — re-test with `max_tokens=512` or `/no_think` before treating the +57 % vs `ornith` as final |
-| `dory2` — Dory2.0-4B, `num_loops=2` | `Q4_K_M`, 2.69 GB | 32K, `last_loop` KV | 199 | **36.9 tok/s** | 3,453 MiB | Coherent plan; 256-token cap filled by reasoning; 55 °C |
-| `dory2` — Dory2.0-4B, `num_loops=4` | `Q4_K_M`, 2.69 GB | 32K, `last_loop` KV | 118 | **22.9 tok/s** | 3,479 MiB | Coherent; ~38 % slower than 2 loops; 60 °C |
-
-**Dory2 loop A/B — hard EN coding/math prompt (train meeting + Python function, `max_tokens=1024`, `temperature=1.0`, `seed=42`):**
-
-| Loops | Decode | Tokens | Peak VRAM | Result |
-|---|---:|---:|---:|---|
-| 2 | **36.8 tok/s** | 1024 (cap) | 3,455 MiB | Reasoning derived the correct answer (`17/7 h` after 9:00 = ~11:25:43, `1020/7 km` ≈ 145.7 km) before hitting the cap; `content` empty |
-| 4 | 22.7 tok/s | 1024 (cap) | 3,481 MiB | Still setting up the solution at the cap; `content` empty; slower and more verbose |
-
-Both 2- and 4-loop modes consume the whole token budget in `<think>` reasoning on this prompt. At `max_tokens=2048`, 2 loops reached 36.2 tok/s and had already derived the answer plus started the Python function in reasoning; 4 loops reached 22.4 tok/s and was still designing the function interface; both still left `content` empty. Keep `num_loops=2` as default; 4 loops did not show a quality win in this test. The `dory2` launcher profile passes KV `q8_0` and passed a startup health check at 3,125 MiB; the benchmark rows above used the default f16 KV.
-
-**Step 4 — Peel Listen 1 (`71mb`, CPU ONNX via `sherpa-onnx`, 0 GPU):** transcribed the noisy EN sample exactly (`How many liters are there in 53 tablespoons?`) in ~3 s cold wall. Kept as always-ready CPU English voice-command ASR.
+`LiquidAI/LFM3-1.7B` current config uses `rope_type: proportional` (same
+numbers as the AmaFloat config; `lfm3()` already implements the formula, so
+it is a one-word upstream accept fix); use the AmaFloat config with
+`--weights` for the BF16 baseline.
 
 ### 1.4 OCR — PaddleOCR-VL 1.8 / PP-OCRv6
 

@@ -132,9 +132,11 @@ cmake --build build-cuda-sm61 --target audiocpp_server audiocpp_cli -j"$(nproc)"
 git clone https://github.com/AmaLS367/AmaFloat "$HOME/apps/amafloat"
 cd "$HOME/apps/amafloat"
 git checkout e0a1452
-# ~/cuda-12.8 is stripped of libnvrtc/libcurand; link CUDA 12 pip libs
-ln -sf ~/.local/lib/python3.13/site-packages/nvidia/cuda_nvrtc/lib/libnvrtc.so.12 ~/cuda-12.8/lib/libnvrtc.so
-ln -sf ~/.local/lib/python3.13/site-packages/nvidia/curand/lib/libcurand.so.10 ~/cuda-12.8/lib/libcurand.so
+# ~/cuda-12.8 is stripped of libnvrtc/libcurand; keep CUDA 12 pip links project-local
+mkdir -p "$HOME/apps/amafloat/.cuda12-libs"
+ln -sf ~/.local/lib/python3.13/site-packages/nvidia/cuda_nvrtc/lib/libnvrtc.so.12 ~/apps/amafloat/.cuda12-libs/libnvrtc.so
+ln -sf ~/.local/lib/python3.13/site-packages/nvidia/curand/lib/libcurand.so.10 ~/apps/amafloat/.cuda12-libs/libcurand.so
+export RUSTFLAGS="-L native=$HOME/apps/amafloat/.cuda12-libs"
 export CUDA_ROOT=$HOME/cuda-12.8 CUDA_PATH=$HOME/cuda-12.8
 export AMAF_PTX_ARCH=60 CUDA_COMPUTE_CAP=70 CUDARC_CUDA_VERSION=12080
 export CC=$HOME/.conda/envs/sdbuild/bin/x86_64-conda-linux-gnu-gcc

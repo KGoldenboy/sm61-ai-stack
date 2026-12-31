@@ -81,3 +81,9 @@ addons/dunno-proxy/.runtime/
 
 # Shallow read-only upstream mirrors (never commit)
 .upstream-cache/
+
+# Local benchmark/session artifacts
+.idle.csv
+.telemetry.csv
+.result.log
+session-*.md
