@@ -269,15 +269,18 @@ BF16); prompt 271 tok, 99 decoded, `--ctx 1024`, greedy, A/B/B/A. Full recipe:
 | Variant | Load | Prefill | Decode | Peak VRAM | Output |
 |---|---:|---:|---:|---:|---|
 | BF16 baseline | 2.63–2.71 s | 960.9–963.5 tok/s | **62.50–62.51 tok/s** | 3,542 MiB | reference |
-| `--hz` lossless | 5.26–5.38 s | 639.0–639.3 tok/s | 60.96–60.99 tok/s | **2,646 MiB** | identical (sha256) |
+| `--hz` lossless (HZ2 default) | 5.26–5.38 s | 639.0–639.3 tok/s | 60.96–60.99 tok/s | **2,646 MiB** | identical (sha256) |
+| `--hz` + `AMAF_HZ2=0` (HZ v1) | 12.69 s | 628.1–628.5 tok/s | **69.68–69.79 tok/s** | 2,678 MiB | identical (sha256) |
 | `--hz --kvz` | 17.06 s | 637.2 tok/s | 57.72 tok/s | 2,648 MiB | identical |
 | `--hz` `AMAF_PREFILL=0` | 5.31 s | 71.5 tok/s | 61.01 tok/s | 2,412 MiB | identical |
 | `--hz --spec` | 5.43 s | 644.1 tok/s | 61.07 tok/s | 2,646 MiB | unsupported for LFM3 (fallback) |
 
 Codec: `amafloat verify` 286 tensors bit-identical (1.81 s, 1.91 GB/s);
 fresh compress 3.39 s (1.02 GB/s), 67.23 %, verify OK. Batched prefill works
-on Pascal. **Verdict:** working and bit-exact, but 10.76 bpw vs ~4–5 bpw for
-`dp4a` 4-bit: keep only as BF16 reference/archive or an upstream Pascal
+on Pascal. `ptxas` diagnostic: 128 regs / 2 blocks per SM, 0 FP16 ops, weights
+on `ld.global.nc`, 32-bit Huffman buffer; HZ v1 beats HZ2 by 14 % on Pascal
+(`AMAF_HZ2=0`). **Verdict:** working and bit-exact, but 10.76 bpw vs ~4–5 bpw
+for `dp4a` 4-bit: keep only as BF16 reference/archive or an upstream Pascal
 report, not a daily engine. Note: `LiquidAI/LFM3-1.7B` current config uses
 `rope_type: proportional`, unsupported by AmaFloat 0.3.0; use the AmaFloat
 config with `--weights` for the BF16 baseline.

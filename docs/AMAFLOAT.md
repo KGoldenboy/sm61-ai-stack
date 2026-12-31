@@ -58,15 +58,35 @@ A/B/B/A, idle GPU, temperature 0 / greedy, same binary
 | Run | Load | Prefill | Decode | Peak VRAM | Output |
 |---|---:|---:|---:|---:|---|
 | BF16 | 2.63–2.71 s | 960.9–963.5 tok/s | **62.50–62.51 tok/s** | 3,542 MiB | reference |
-| `--hz` (lossless compressed) | 5.26–5.38 s | 639.0–639.3 tok/s | 60.96–60.99 tok/s | **2,646 MiB** | identical |
+| `--hz` (HZ2 default) | 5.26–5.38 s | 639.0–639.3 tok/s | 60.96–60.99 tok/s | **2,646 MiB** | identical |
+| `--hz` + `AMAF_HZ2=0` (HZ v1) | 12.69 s | 628.1–628.5 tok/s | **69.68–69.79 tok/s** | 2,678 MiB | identical |
 | `--hz --kvz` | 17.06 s | 637.2 tok/s | 57.72 tok/s | 2,648 MiB | identical |
 | `--hz` + `AMAF_PREFILL=0` | 5.31 s | 71.5 tok/s | 61.01 tok/s | 2,412 MiB | identical |
 | `--hz --spec` | 5.43 s | 644.1 tok/s | 61.07 tok/s | 2,646 MiB | not supported for LFM3 (falls back) |
 
 - Output text is byte-identical across all runs (sha256 of the 621-byte
   output: `db8046495076e015fd837bd76a0937444d9663359d6187d129c52c0fd24e4d14`).
+- **HZ v1 is 14 % faster than the default HZ2 layout on Pascal**
+  (`69.7` vs `61.0 tok/s`, same bits, `+32 MiB` VRAM): `AMAF_HZ2=0` is the
+  Pascal workaround until the HZ2 decoder is tuned for `sm_60`.
 - Batched prefill **works** on Pascal (the docs ask for a report; no
   "batched prefill off" message). `--kvz` is lossless but ~5 % slower here.
+
+## Diagnostic (`ptxas` on the `sm_61` JIT)
+
+- `mega_step` uses **128 registers** (2 blocks/SM = 40 blocks, 25 % occupancy)
+  with 80 B stack, 20 B spill stores / 16 B spill loads for `mega_hz2_sw`
+  (and `mega_hz_sw`). Forcing `SPEC_MINB=3` (80 regs) explodes to 812 B spill
+  stores / 1,772 B spill loads — not the free win.
+- **0 FP16 instructions** in all builds: the `sm_60`/`sm_61` FP16 fear does
+  not apply here.
+- The Huffman decoder uses **32-bit** `hi/lo` buffers and 32-bit funnel
+  shifts, not `uint64_t`; only the grid barrier uses 64-bit.
+- Weight/stream/LUT loads already use `__ldg` (`ld.global.nc`); `ld.global.cg`
+  (1,295 in `mega_hz2_sw`) is mostly activations/KV/attention, intentionally
+  bypassing stale L1. `uncached_loads()` only rewrites `mega.cu` PTX, not the
+  weights path. `hgemv.cu` is the `--no-mega`/graph path, not the megakernel
+  decoder (`gemv_hz`/`hz_half` in `mega.cu`).
 - Codec: `amafloat verify` on BF16 vs `.amaf`: `286 tensors bit-identical,
   3.458 GB decoded in 1.81 s (1.91 GB/s)`; fresh `compress` `3.39 s`
   (`1.02 GB/s`), same `2.325 GB` / `67.23 %` and verify `OK`.
