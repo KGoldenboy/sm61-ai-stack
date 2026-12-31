@@ -266,7 +266,10 @@ Changes: `fast/load.rs` defaults `hz2` to `cap >= 70` (`AMAF_HZ2=1/0`
 overrides), `llama.rs:lfm3()` accepts `rope_type: "proportional"`,
 `mega.cu` shares one `u16 hz1_lut[256]` for HZ1 (`gemv_hz` and `gemv_hz_t`).
 `ptxas -arch=sm_61`: `mega_hz_sw` static smem **3,888 → 816 B**, 128 regs,
-2 blocks/SM, same 20/16 B spills. Not pushed upstream yet.
+2 blocks/SM, same 20/16 B spills. Published upstream: Issue
+[#52](https://github.com/AmaLS367/AmaFloat/issues/52) and PR
+[#53](https://github.com/AmaLS367/AmaFloat/pull/53) (branch
+`KGoldenboy:feat/pascal-hz1-lfm3-rope`).
 
 - Direct load of `models/lfm3-1.7b-bf16` with its real
   `rope_type: proportional` config, `--hz` default on Pascal: selects
