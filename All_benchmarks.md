@@ -244,13 +244,17 @@ Verified in a local `Ult` checkout (`Ult-main`, `3da0e29`, results from PR A `f7
 | `LFM3-1.7B-Q4_K_M` 512 tok f16 | `Ult-pr` | 176.0 tok/s | same as q8_0 |
 | `LFM3-1.7B-Q4_K_M` `--bench-prefill --ctx-fill 512` | `Ult-pr` | **690–696 tok/s** TC-Chunk512 (M=4 618) | **regression vs `Ult-main` 2,846.8 tok/s TC-Chunk512 (4.1× slower)** |
 | `Minico-M2.1-1.7B-Q6_K` 512 tok q8_0 | `Ult-pr` | **128.2 tok/s** (306 tok to EOS), `PARITY EXACT 512/512`, 1,452 MiB | Q6_K supported, faster than llama-server 100 tok/s |
+| `voltron-1.4-mini-Q6_K` 512 tok q8_0 | `Ult-main` | **134.2–135.4 tok/s**, `PARITY EXACT 512/512`, 1,421 MiB | Q6_K supported (Q8_0 failed); ~1.8× llama-server (~75 tok/s) |
+| `voltron-1.4-mini-Q6_K` `--bench-prefill --ctx-fill 512` | `Ult-main` | **2,939.8 tok/s** TC-Chunk512 (`cos_tc=0.9989`, `match=EXACT`) | prefill OK on Ult-main |
 | `voltron-1.4-mini-Q8_0` | `Ult-pr` | load fail: `output.weight type=8` (Q8_0) | unsupported (loader only F32/F16/Q4_K/Q5_K/Q6_K) |
 | `LFM3-1.7B-QAD-Q4_0` | `Ult-pr` | load fail: `ffn_down type=2` (Q4_0) | unsupported |
 | `LFM3-1.7B-Uncensored-AD-Q6_K` | `Ult-pr` | load fail: `token_embd type=8` (Q8_0) | unsupported (token_embd must be Q6_K) |
 | `LFM3-1.7B-Uncensored-Peymandc-V2.Q8_0` | `Ult-pr` | load fail: `token_embd type=8` (Q8_0) | unsupported |
 | `Nanbeige4.3-3B-Q4_K_M` | `Ult-pr` | load fail: `blk.1.ffn_down type=8` | unsupported by C++ runner (LFM2/LFM3 only); Python `nanbeige_engine` not tested (NVRTC/Windows paths) |
 
-**Verdict:** `Ult-pr` PR #4 gives exact decode parity on `Q4_K`/`Q6_K` LFM3 at ~177 tok/s (LFM3) and ~128 tok/s (Minico M2.1 Q6_K), but **does not add Q8_0/Q4_0/Nanbeige/Qwen4 on sm_61** (Qwen4 8 GB budgeting + NVRTC BF16 intrinsics explicitly deferred), and its **prefill TC path is 4.1× slower than `Ult-main`** — keep `Ult-main` for LFM3 prefill, don't adopt `Ult-pr` as default until that regression is fixed. `voltron-1.4` stays on `llama-server` (~75 tok/s); a Q6_K requant would be needed to try it in `Ult`.
+**PR #4 prefill diagnosis (Ult-pr vs Ult-main):** the TC-Chunk512 slowdown is **not a dispatch regression in `lfm_runner.cpp`**. Both trees call `ult_prefill_tc_q4k()` when `!has_ampere_tc()`; the only `lfm_runner.cpp` hunk between `3ce70d1` and `3da0e29` is `record_tree_verify_ops` line 1713 (`can_fuse_qkv && (M <= 8 || has_ampere_tc_ || ((H & 255) == 0))`), which is the M=4/8/16 Pulse verify graph, not prefill. The 4.1× gap comes from the Ult-main commits missing in Ult-pr: `476701a` + `283a39a` (replace the old BM=16/BN=32 `prefill_dp4a_q4k_kernel`/`dp4a_q4k_block_smem` in `prefill_tc_kquants.cu` with register-blocked 64×64 DP4A tiles + swizzled SMEM) and `ce3e13c` (quad-head SIMT FlashAttention HD=128). Minimal fix: cherry-pick `476701a 283a39a ce3e13c` (or merge the Ult-main port branch) into PR #4; no refactor needed.
+
+**Verdict:** `Ult-pr` PR #4 gives exact decode parity on `Q4_K`/`Q6_K` LFM3 at ~177 tok/s (LFM3) and ~128 tok/s (Minico M2.1 Q6_K), but **does not add Q8_0/Q4_0/Nanbeige/Qwen4 on sm_61** (Qwen4 8 GB budgeting + NVRTC BF16 intrinsics explicitly deferred), and its **prefill TC path is 4.1× slower than `Ult-main`** — keep `Ult-main` for LFM3 prefill, don't adopt `Ult-pr` as default until that regression is fixed. `voltron-1.4-mini-Q6_K` now works in `Ult-main` at ~135 tok/s (2,940 tok/s prefill); Q8_0 stays on `llama-server`.
 
 ### 1.3g New models — 2026-12-28
 
