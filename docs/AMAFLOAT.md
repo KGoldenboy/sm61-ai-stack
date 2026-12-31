@@ -279,8 +279,13 @@ overrides), `llama.rs:lfm3()` accepts `rope_type: "proportional"`,
   answered OK, `mega_hz` static 784 B.
 - `cargo test -p amafloat-core -p amafloat-cli -p amafloat-gpu --release`:
   all pass. `cargo test -p amafloat-engine --no-default-features`: 60 pass,
-  1 failure `grammar::tests::json_schema` (unrelated grammar test, untouched
-  files).
+  1 failure `grammar::tests::json_schema` — the last assertion needs
+  `models/muse-glimmer-tok/tokenizer.json`, absent locally (pre-existing
+  fixture, unrelated).
+- `cargo clippy -p amafloat-engine --no-default-features -- -D warnings` and
+  `cargo clippy -p amafloat-engine -- -D warnings`: both pass.
+- `mega_sw` (BF16) stays at **304 B** static smem (the unused `hz1_lut` is
+  dropped by nvcc in non-`HZ` builds); `mega` 272 B, `mega_dory` 240 B.
 
 ## Reproduce
 
